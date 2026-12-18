@@ -13,7 +13,21 @@ export * from './services/optimisticMatch';
 export * from './services/pentacleStreamReducer';
 export * from './services/pentacleChatModel';
 export * from './services/markdown';
+export * from './services/utcProse';
+export { buildWebTranscriptDisplayBody } from './services/webTranscriptDisplay.cjs';
+export type {
+  WebTranscriptAssistantBlock,
+  WebTranscriptBlock,
+  WebTranscriptDisplayBody,
+  WebTranscriptDisplayInput,
+  WebTranscriptInline,
+  WebTranscriptLocalFileAction,
+  WebTranscriptTextPart,
+} from './services/webTranscriptDisplay.cjs';
 export * from './services/questionAnswerFormat';
+export * from './services/questionSnooze';
+export * from './services/questionCard';
+export * from './services/questionCardTime';
 export * from './services/questionAnswerFormat.examples';
 export * from './services/questionPager';
 export * from './utils/telemetry';
@@ -33,7 +47,9 @@ export {
 
 export * from "./services/daemonUpdates";
 export * from './services/workLanes';
-export { readableLaneRowStatus } from './services/readableLanes';
+export { readableLaneRowStatus } from './services/webLaneStatus';
+export * from './services/lanesMap';
+export type { LaneViewDefaultGoal, LaneViewExternal, LaneViewGoal, LaneViewGoalState, LaneViewInventory, LaneViewLane, LaneViewLaneRef, LaneViewMember, LaneViewProject, LaneViewProjectRef, LaneViewSeat } from './types/laneViewTypes';
 
 export { buildDesignPath, parseDashboardLinkEvent } from './services/dashboardLinks';
 export type { DashboardLink, DesignPresentation, DesignTarget } from './services/dashboardLinks';

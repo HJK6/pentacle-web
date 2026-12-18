@@ -1,30 +1,31 @@
 {
-  "name": "pentacle",
+  "name": "pentacle-web",
   "version": "1.0.0",
-  "description": "Local-first agent orchestration and web workspace.",
+  "description": "Pentacle browser client and Node host.",
   "license": "MIT",
   "private": true,
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/HJK6/pentacle.git"
+    "url": "git+https://github.com/HJK6/pentacle-web.git"
   },
   "bugs": {
-    "url": "https://github.com/HJK6/pentacle/issues"
+    "url": "https://github.com/HJK6/pentacle-web/issues"
   },
-  "homepage": "https://github.com/HJK6/pentacle#readme",
+  "homepage": "https://github.com/HJK6/pentacle-web#readme",
   "scripts": {
     "build:web": "node scripts/build-web.js",
-    "test": "node scripts/run-tests.js \"test/next_*.test.js\" \"test/next_*.test.ts\" \"test/web_*.test.js\" \"test/web_*.test.ts\""
+    "test": "node scripts/run-tests.js \"test/*.test.js\" \"test/*.test.ts\"",
+    "postinstall": "node scripts/prepare-native.js",
+    "prestart": "npm run build:web",
+    "start": "node server"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-unicode11": "^0.9.0",
     "@xterm/addon-webgl": "0.18.0",
     "@xterm/xterm": "^5.5.0",
-    "ajv": "8.17.1",
     "chat-core": "file:./pentacle-chat-core",
     "pentacle-chat-core": "file:./pentacle-chat-core",
-    "three": "0.180.0",
     "ws": "^8.20.0"
   },
   "optionalDependencies": {
