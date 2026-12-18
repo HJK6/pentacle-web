@@ -55,3 +55,22 @@ test('desktop compatibility requires overlapping valid client and welcome ranges
   assert.equal(rangesOverlap({ min_protocol_version: 3, max_protocol_version: 2 }, { min_protocol_version: 2, max_protocol_version: 2 }), false);
   assert.equal(rangesOverlap(client, { min_protocol_version: 0, max_protocol_version: 2 }), false);
 });
+
+test('the hosted route check rejects a lost search or an exposed retired page', async () => {
+  const { checkRoutes } = require('./desktop-gate.cjs');
+  const base = 'https://fixture.invalid';
+  const page = fault => ({ request: { async get(url, options) {
+    assert.equal(options.maxRedirects, 0);
+    const { pathname, search } = new URL(url);
+    const alias = ['/next', '/next/'].includes(pathname);
+    const active = ['/', '/manifest.webmanifest', '/next/report.css'].includes(pathname);
+    return {
+      status: () => alias ? 302 : active || fault === pathname ? 200 : 404,
+      headers: () => alias ? { location: '/' + (fault === pathname ? '' : search) } : {},
+    };
+  } } });
+  await checkRoutes(page(), base);
+  for (const fault of ['/next', '/next/', '/legacy', '/fixture.html']) {
+    await assert.rejects(checkRoutes(page(fault), base), /unexpected response/);
+  }
+});

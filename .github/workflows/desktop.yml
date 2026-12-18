@@ -28,6 +28,20 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/desktop-unit/home" "$RUNNER_TEMP/desktop-unit/tmp" "$RUNNER_TEMP/desktop-unit/runtime"
           chmod 700 "$RUNNER_TEMP/desktop-unit" "$RUNNER_TEMP/desktop-unit/home" "$RUNNER_TEMP/desktop-unit/tmp" "$RUNNER_TEMP/desktop-unit/runtime"
+      - name: Build without a daemon checkout and compare a release archive
+        run: |
+          npm ci
+          npm run prestart
+          sha=$(git rev-parse HEAD)
+          node scripts/verify-build.cjs "$sha" > "$RUNNER_TEMP/checkout.json"
+          export_dir=$(mktemp -d)
+          git archive "$sha" | tar -x -C "$export_dir"
+          cd "$export_dir"
+          printf '%s\n' "$sha" > build-sha.txt
+          npm ci
+          npm run build:web
+          node scripts/verify-build.cjs "$sha" > "$RUNNER_TEMP/export.json"
+          cmp "$RUNNER_TEMP/checkout.json" "$RUNNER_TEMP/export.json"
       - name: Read pinned daemon for differential tests
         id: unit_pin
         run: node -e 'const p=require("./config/pentacle-daemon-pin.json"); if(p.repository!=="HJK6/pentacle" || !/^[a-f0-9]{40}$/.test(p.commit)) process.exit(1); console.log("commit="+p.commit)' >> "$GITHUB_OUTPUT"
@@ -43,20 +57,26 @@ jobs:
           printf '/daemon-oracle/\n' >> .git/info/exclude
       - name: Install daemon oracle dependencies
         run: python3 -m pip install -r daemon-oracle/services/chat-stream-v2/requirements.txt
-      - name: Verify vendored chat-core pin
-        run: node -e 'const c=require("node:child_process"),p=require("./config/pentacle-chat-core-pin.json"); const t=c.execFileSync("git",["rev-parse","HEAD:pentacle-chat-core"],{encoding:"utf8"}).trim(); if(p.schema!==2 || p.representation!=="vendored_tree" || p.path!=="pentacle-chat-core" || !/^[a-f0-9]{40}$/.test(p.tree) || t!==p.tree) process.exit(1);'
+      - name: Verify shared sources and local dependency links
+        run: node scripts/verify-pins.cjs daemon-oracle
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lsof tmux sqlite3
+      - name: Public daemon contract and thread compatibility
+        working-directory: daemon-oracle/services/chat-stream-v2
+        run: |
+          isolated="$RUNNER_TEMP/desktop-unit"
+          env -i PATH="$PATH" HOME="$isolated/home" TMPDIR="$isolated/tmp" TMUX_TMPDIR="$isolated/tmp" \
+            PENTACLE_RUNTIME_DIR="$isolated/runtime" PENTACLE_MEMORY_ROOT="$isolated/home/memory" PYTHONDONTWRITEBYTECODE=1 \
+            PYTHONPATH="$PWD:$PWD/..:$PWD/../agent-orch" python3 -m pytest -q -p no:cacheprovider \
+            tests/test_client_contract_probe.py tests/test_capabilities.py tests/test_thread_post_wire.py \
+            tests/test_thread_reply_wire.py tests/test_working_state_parity.py
       - name: Public residue guard
         run: |
           python3 scripts/check_public_residue.py > "$RUNNER_TEMP/residue.json"
           python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["passed"] and r["unexcepted_match_count"] == 0 and r["fixture_hits"] == {"test/web_auth_tailscale.test.js": 1}' "$RUNNER_TEMP/residue.json"
-      - run: npm ci --ignore-scripts
-      - run: npm rebuild node-pty
-      - run: npm run build:web
       - run: npx playwright install --with-deps chromium
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/desktop-browsers
-      - run: sudo apt-get install -y --no-install-recommends lsof tmux
-      - name: Copied unit tests
+      - name: Web host and browser units
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" \
             TMUX_TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" XDG_CONFIG_HOME="$RUNNER_TEMP/desktop-unit/home/.config" \
@@ -71,8 +91,13 @@ jobs:
         run: env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" node --test scripts/desktop-probe.test.cjs scripts/desktop-probe-integration.test.cjs
       - run: env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" node --test test/e2e/desktop-gate.test.cjs
   desktop-gate:
+    name: ${{ matrix.pin == 'commit' && 'desktop-gate' || 'previous-daemon' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        pin: [commit, previous_commit]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,7 +113,9 @@ jobs:
       - name: Read pinned daemon
         id: pin
         working-directory: desktop
-        run: node -e 'const p=require("./config/pentacle-daemon-pin.json"); if(p.repository!=="HJK6/pentacle" || !/^[a-f0-9]{40}$/.test(p.commit)) process.exit(1); console.log("commit="+p.commit)' >> "$GITHUB_OUTPUT"
+        env:
+          SELECT_PIN: ${{ matrix.pin }}
+        run: node -e 'const p=require("./config/pentacle-daemon-pin.json"), sha=p[process.env.SELECT_PIN]; if(p.repository!=="HJK6/pentacle" || !/^[a-f0-9]{40}$/.test(sha)) process.exit(1); console.log("commit="+sha)' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: HJK6/pentacle
@@ -98,7 +125,8 @@ jobs:
       - name: Install fixture dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends tmux
+          test "$(git -C daemon rev-parse HEAD)" = "${{ steps.pin.outputs.commit }}"
+          sudo apt-get install -y --no-install-recommends tmux sqlite3 openssl
           python3 -m pip install -r daemon/services/chat-stream-v2/requirements.txt
       - name: Install desktop dependencies and build
         working-directory: desktop
@@ -107,15 +135,31 @@ jobs:
           npm run build:web
           PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/desktop-browsers" npx playwright install --with-deps chromium
       - name: Desktop gate
+        env:
+          PIN: ${{ matrix.pin }}
         working-directory: desktop
         run: |
+          options=()
+          if [ "$PIN" = previous_commit ]; then options+=(--previous); fi
           isolated="$RUNNER_TEMP/desktop-fixture"
           mkdir -p "$isolated/home" "$isolated/tmp" "$isolated/runtime"
           chmod 700 "$isolated" "$isolated/home" "$isolated/tmp" "$isolated/runtime"
           env -i PATH="$PATH" HOME="$isolated/home" TMPDIR="$isolated/tmp" TMUX_TMPDIR="$isolated/tmp" PENTACLE_RUNTIME_DIR="$isolated/runtime" \
             GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" DESKTOP_FIXTURE_ROOT="$isolated" \
             XDG_CONFIG_HOME="$isolated/home/.config" PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/desktop-browsers" \
-            node test/e2e/desktop-gate.cjs "$GITHUB_WORKSPACE/daemon"
+            node test/e2e/desktop-gate.cjs "$GITHUB_WORKSPACE/daemon" "${options[@]}"
+      - name: Browser journeys, interruption and cleanup
+        if: matrix.pin == 'commit'
+        working-directory: desktop
+        run: |
+          # The Design retention journey uses the daemon-owned publisher.
+          npm ci --prefix "$GITHUB_WORKSPACE/daemon" --ignore-scripts
+          isolated=$(mktemp -d)
+          mkdir -m 700 "$isolated"/{home,tmp,runtime,memory}
+          env -i PATH="$PATH" HOME="$isolated/home" TMPDIR="$isolated/tmp" TMUX_TMPDIR="$isolated/tmp" \
+            PENTACLE_RUNTIME_DIR="$isolated/runtime" PENTACLE_MEMORY_ROOT="$isolated/memory" PYTHONDONTWRITEBYTECODE=1 \
+            PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/desktop-browsers" PENTACLE_WEB_GATE_REPORT_ROOT="$RUNNER_TEMP/journeys" \
+            node test/e2e/web_gate.js "$GITHUB_WORKSPACE/daemon"
   native-release-rehearsal:
     runs-on: macos-15
     timeout-minutes: 15
@@ -130,12 +174,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Native rollback waits for the owned job and rehearses install, after readback and put-back
+      - name: Rehearse rollback on macOS
+        env:
+          DESKTOP_REHEARSAL_REPO: ${{ github.workspace }}
         run: |
-          python3 scripts/desktop-release-test.py ReleaseRehearsal.test_native_bootout_allows_owned_job_to_finish_exiting \
-            ReleaseRehearsal.test_native_install_after_probe_and_one_command_rollback ReleaseRehearsal.test_rollback_waits_for_exiting_job_without_second_bootout \
-            ReleaseRehearsal.test_upgrade_rollback_waits_for_exiting_job_without_second_bootout ReleaseRehearsal.test_rollback_job_verify_deadline_fails_closed \
-            ReleaseRehearsal.test_rollback_job_verify_foreign_descriptor_fails_closed ReleaseRehearsal.test_native_upgrade_waits_for_exiting_previous_job
-      - name: Live daemon identity binds the serving runtime
+          command -v tmux || brew install tmux
+          npm ci
+          npm run build:web
+          python3 scripts/desktop-release-test.py
+      - name: Verify the served identity and native terminal
         if: ${{ !cancelled() }}
-        run: node --test --test-name-pattern='post readback checks every surface' scripts/desktop-probe.test.cjs
+        run: node --test scripts/desktop-probe.test.cjs scripts/desktop-probe-integration.test.cjs

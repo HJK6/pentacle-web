@@ -2,13 +2,8 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const fs = require('node:fs');
-const path = require('node:path');
-const candidate = path.join(__dirname, '../renderer/next/chat_status.js');
-const status = fs.existsSync(candidate) ? require(candidate) : null;
-// The pinned base exercises the same U1-U5 expectations via the real UI in
-// next_fluid_shell; these supplementary tests cover pure edge cases at tip.
-const edge = (name, fn) => test(name, {skip: !status && 'pure edge case: pinned-base behavior exercised via Next shell'}, fn);
+const status = require('../renderer/next/chat_status');
+const edge = test;
 
 edge('ordinary elapsed carries the authoritative start and resets across turn, idle and generation', () => {
   const {workingClock} = status;
@@ -47,6 +42,20 @@ edge('a running time counts from its first report and ignores heartbeat jitter, 
   assert.equal(clock.elapsed(composite, null, undefined, 10300, 2000), '10s', 'the assistant time is steady too');
   assert.equal(clock.elapsed(composite, null, undefined, null, 3000), '', 'and still has no fallback');
   assert.equal(workingClock().untilNextSecond(0), null, 'nothing running needs no wake');
+});
+
+edge('the assistant time restarts on each front-desk turn, even inside the smoothing tolerance', () => {
+  const {workingClock} = status;
+  const clock = workingClock();
+  const turn = start => ({stream_id:'fixture:c', session_kind:'assistant_composite', working:true,
+    working_turn_started_ms:start});
+  assert.equal(clock.elapsed(turn(88000), null, undefined, 12000, 100000), '12s');
+  assert.equal(clock.elapsed(turn(88000), null, undefined, 13400, 101000), '13s', 'one turn stays steady');
+  // Back to back, no idle between: 12 s then 1 s, then 1 s then 0 s.
+  assert.equal(clock.elapsed(turn(100500), null, undefined, 1000, 101500), '1s');
+  assert.equal(clock.elapsed(turn(102000), null, undefined, 0, 102000), '0s', 'an active 0 s still shows');
+  assert.equal(clock.elapsed(turn(102000), null, undefined, 1000, 103000), '1s');
+  assert.equal(clock.elapsed({...turn(null), working:false}, null, undefined, null, 103500), '', 'idle hides it');
 });
 
 edge('seen marks key by stream, survive temporary absence and reload, collapse identical messages and drop explicit closes', () => {

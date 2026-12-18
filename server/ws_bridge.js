@@ -26,15 +26,25 @@ function errorPayload(id, code, message) {
   return { id, ok: false, error: { code, message } };
 }
 
+function publicSessionUsageFrame(frame) {
+  if (!frame || typeof frame !== 'object' || !Array.isArray(frame.sessions)) return frame;
+  return { ...frame, sessions: frame.sessions.map((row) => {
+    if (!row || typeof row !== 'object' || !row.usage || typeof row.usage !== 'object' || Array.isArray(row.usage)) return row;
+    const { account_binding: _binding, ...usage } = row.usage;
+    return { ...row, usage };
+  }) };
+}
+
 function createWsBridge({ table, logger = console } = {}) {
   const connections = new Map();
+  const authorizedSenders = new WeakSet();
   let nextSenderId = 1;
 
   function rawSend(socket, payload) {
     try {
       socket.send(JSON.stringify(payload));
-    } catch (e) {
-      logger.warn(`[web] send failed: ${e.message}`);
+    } catch {
+      logger.warn('[web] send failed');
     }
   }
 
@@ -56,7 +66,7 @@ function createWsBridge({ table, logger = console } = {}) {
         const callbacks = listeners.get('destroyed') || [];
         listeners.clear();
         for (const fn of callbacks) {
-          try { fn(); } catch (e) { logger.warn(`[web] destroyed handler threw: ${e.message}`); }
+          try { fn(); } catch { logger.warn('[web] destroyed handler threw'); }
         }
       },
     };
@@ -67,6 +77,7 @@ function createWsBridge({ table, logger = console } = {}) {
 
     addSocket(socket, { micStartAllowed = false } = {}) {
       const sender = createSender(socket);
+      authorizedSenders.add(sender);
       connections.set(socket, { sender, event: { sender }, micStartAllowed });
       return sender;
     },
@@ -74,10 +85,13 @@ function createWsBridge({ table, logger = console } = {}) {
     removeSocket(socket) {
       const connection = connections.get(socket);
       connections.delete(socket);
+      if (connection) authorizedSenders.delete(connection.sender);
       // Tears down this tab's terminal attachments through the adapter's own
       // lifecycle hook, so a reload cannot leak them.
       connection?.sender.destroy();
     },
+
+    isAuthorizedSender(sender) { return !!sender && authorizedSenders.has(sender); },
 
     /** Handle one raw websocket frame from `socket`. */
     async handleMessage(socket, raw) {
@@ -124,17 +138,23 @@ function createWsBridge({ table, logger = console } = {}) {
       try {
         const result = await entry.handler(connection.event, ...args);
         if (entry.mode === 'send') return undefined;  // fire-and-forget, like ipcRenderer.send
-        return rawSend(socket, { id, ok: true, result: result === undefined ? null : result });
-      } catch (e) {
-        logger.warn(`[web] ${method} threw: ${e && e.message}`);
+        const outward = method === 'chat-stream:get-state' ? publicSessionUsageFrame(result) : result;
+        return rawSend(socket, { id, ok: true, result: outward === undefined ? null : outward });
+      } catch (error) {
         if (entry.mode === 'send') return undefined;
-        return rawSend(socket, errorPayload(id, 'handler_error', String((e && e.message) || e)));
+        if (method === 'pty:create' && error?.code === 'terminal_limit') {
+          return rawSend(socket, errorPayload(id, 'terminal_limit', 'Terminal limit reached'));
+        }
+        logger.warn('[web] handler threw');
+        return rawSend(socket, errorPayload(id, 'handler_error', 'Request failed'));
       }
     },
 
     /** Push an event to every connected socket. */
     broadcast(event, ...args) {
-      for (const socket of connections.keys()) rawSend(socket, { event, args });
+      const outward = event === 'chat-stream:frame' && ['snapshot', 'session.inventory'].includes(args[0]?.type)
+        ? [publicSessionUsageFrame(args[0]), ...args.slice(1)] : args;
+      for (const socket of connections.keys()) rawSend(socket, { event, args: outward });
     },
 
     /** Tear every connection down (host shutdown). */

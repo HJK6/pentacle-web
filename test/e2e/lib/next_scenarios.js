@@ -1,10 +1,32 @@
 'use strict';
 const { execFileSync } = require('node:child_process');
 const path = require('path');
-function isolated(run) { return async ctx => { try { await run(ctx); } finally { await ctx.session.send('Emulation.clearDeviceMetricsOverride'); await ctx.session.send('Page.navigate', { url: ctx.url }); await ctx.session.waitFor("document.readyState === 'complete' && !!document.getElementById('session-list')", { timeoutMs: ctx.timeoutMs }); } }; }
+function isolated(run) { return async ctx => { try { await run(ctx); } finally { await ctx.session.send('Emulation.clearDeviceMetricsOverride'); await ctx.session.send('Page.navigate', { url: ctx.url }); await ctx.session.waitFor("document.readyState === 'complete' && !!document.querySelector('.next-app')", { timeoutMs: ctx.timeoutMs }); } }; }
+const chatHistoryWindow = async ctx => {
+  const { promisify } = require('node:util');
+  const execFile = promisify(require('node:child_process').execFile);
+  for (const { width, mode, order, spare, tall } of [
+    { width: 1440 }, { width: 390 }, { width: 1440, mode: 'HISTORY_SPARSE' }, { width: 1440, mode: 'HISTORY_EVICT' }, { width: 1440, mode: 'HISTORY_RACE' },
+    { width: 1440, tall: true }, { width: 390, tall: true },
+    { width: 1440, order: 'late' }, { width: 1440, order: 'early' }, { width: 390, order: 'late' }, { width: 390, order: 'early' },
+    { width: 1440, order: 'late', spare: true }, { width: 390, order: 'late', spare: true },
+  ]) {
+    const output = path.join(ctx.report.dir, 'next-chat-history-window');
+    try {
+      await execFile(process.execPath, [path.join(__dirname, '..', 'next_chat_history_window.cjs'), output], {
+        timeout: Math.max(ctx.timeoutMs * 3, 90000),
+        env: { ...process.env, PENTACLE_TEST_BROWSER: ctx.chromeBin, HISTORY_TEST_WIDTH: String(width), ...(mode ? { [mode]: '1' } : {}),
+          ...(order ? { HISTORY_ORDER: order, HISTORY_SPARE: spare ? '1' : '0' } : {}), ...(tall ? { HISTORY_TALL_ROWS: '1' } : {}) },
+      });
+      ctx.report.ok(`history window ${mode || (order ? `${width} ${order} ${spare ? 'spare' : 'burst'}` : `${width}${tall ? ' tall' : ''}`)}`, true);
+    } catch (error) {
+      ctx.report.ok(`history window ${mode || (order ? `${width} ${order} ${spare ? 'spare' : 'burst'}` : `${width}${tall ? ' tall' : ''}`)}`, false, { error: String(error.stderr || error.message) });
+    }
+  }
+};
 async function visit(ctx, width = 1440) {
   await ctx.session.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-  await ctx.session.send('Page.navigate', { url: ctx.url + 'next/' });
+  await ctx.session.send('Page.navigate', { url: new URL('/', ctx.url).href });
   await ctx.session.waitFor("!!window.cc && !!window.PentacleChatStore && document.querySelectorAll('.rail-button').length === 7", { timeoutMs: ctx.timeoutMs });
   await ctx.session.eval("document.documentElement.dataset.theme='dark'; localStorage.setItem('pentacle.next.theme','dark'); true");
   await ctx.session.waitFor("window.cc.getChatStreamState().then(s => s.connected === true && (s.sessions || []).length > 0)", { timeoutMs: ctx.timeoutMs });
@@ -175,11 +197,11 @@ async function chatCard(ctx) {
   report.ok('opening a seeded chat displays its card beside Assistant', await session.eval("!document.querySelector('.card').hidden && !document.querySelector('.pane').hidden"));
   report.ok('the visible chat lights the chats control', await session.eval("document.querySelector('.chats-button').classList.contains('on')"));
   report.ok('the two chat panes share the stage evenly', await session.eval("Math.abs(document.querySelector('.pane').getBoundingClientRect().width-document.querySelector('.card').getBoundingClientRect().width)<20"));
-  await session.click('[aria-label="Full screen"]'); report.ok('full screen hides Assistant', await session.eval("document.querySelector('.pane').hidden"));
+  await session.click('.card [aria-label="Full screen"]'); report.ok('full screen hides Assistant', await session.eval("document.querySelector('.pane').hidden"));
   await session.screenshot(path.join(report.dir, 'next-full.png'));
   await session.send('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape', code:'Escape' });
   report.ok('Escape returns to the split view', await session.eval("!document.querySelector('.pane').hidden"));
-  await session.click('[aria-label="Full screen"]'); await session.click('.rail .brand');
+  await session.click('.card [aria-label="Full screen"]'); await session.click('.rail .brand');
   report.ok('logo brings Assistant out over full screen', await session.eval("!!document.querySelector('.assistant-overlay:not([hidden])') && !!document.querySelector('.chat-card:not([hidden]) [aria-label=\"Leave full screen\"]')"));
   await session.click('.assistant-keep');
   await session.click('.chats-button'); await session.click('.popover [data-stream-id="local:web-gate-survivor"]');
@@ -215,7 +237,7 @@ async function chatCard(ctx) {
   await session.click('.chats-button'); report.ok('closing the card leaves the session in the list', await session.eval("!!document.querySelector('.popover [data-stream-id=\"local:web-gate-survivor\"]')"));
   report.ok('closing the card does not close its daemon session', await session.eval("window.cc.getChatStreamState().then(s=>(s.sessions||[]).some(x=>x.stream_id==='local:web-gate-survivor' && x.status!=='closed' && !x.closed_at))"));
 }
-module.exports = { homeRail: isolated(homeRail), chatCard: isolated(chatCard) };
+module.exports = { homeRail: isolated(homeRail), chatCard: isolated(chatCard), chatHistoryWindow };
 async function attachmentThumbnail(ctx) {
   const { session, report, runtime } = ctx;
   const scratch = runtime?.fixtureScratch;
@@ -224,7 +246,7 @@ async function attachmentThumbnail(ctx) {
     throw new Error('thumbnail proof requires a disposable web-gate fixture');
   }
   const seeded = JSON.parse(execFileSync(ctx.python, [
-    path.join(__dirname, 'seed_web_gate.py'), '--db', path.join(scratch, 'sessions.db'),
+    require('./daemon_checkout').daemonPath('test/e2e/lib/seed_web_gate.py'), '--db', path.join(scratch, 'sessions.db'),
     '--blob-root', path.join(scratch, 'blobs'), '--next-thumbnail',
   ], { encoding: 'utf8' }));
   await visit(ctx);
@@ -285,11 +307,11 @@ async function fixedLanesWidth(ctx) {
   await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x - delta, y, button: 'left', buttons: 0, clickCount: 1 });
   const after = await session.eval(readPanes);
   await session.screenshot(path.join(report.dir, 'next-lanes-fixed-width.png'));
-  const fixed = !hit.handle && before.lanes.width === 344 && after.lanes.width === before.lanes.width &&
+  const fixed = !hit.handle && before.lanes.width === 480 && after.lanes.width === before.lanes.width &&
     after.chat.width === before.chat.width && after.assistant.width === before.assistant.width &&
     after.chat.right <= after.lanes.left;
   report.ok('Lanes stays fixed with no resize handle at the chat boundary', fixed, { before, after, hit });
-  if (!fixed) throw new Error('chat/Lanes boundary must leave Lanes fixed at 344 px');
+  if (!fixed) throw new Error('chat/Lanes boundary must leave Lanes fixed at 480 px');
 }
 module.exports.fixedLanesWidth = isolated(fixedLanesWidth);
 async function newChat(ctx) {
@@ -401,10 +423,24 @@ async function composer(ctx) {
   report.ok('Enter sends through the shared store', await session.eval("window.__nextSends[0].streamId === 'local:web-gate-1' && window.__nextSends[0].text === 'a\\nb'"));
   report.ok('the pending send is visible in the transcript', await session.eval("!!document.querySelector('.card .slot-chat-send-status.is-sending') || !!document.querySelector('.card .slot-chat-send-status.is-queued')"));
   await session.eval('window.__releaseNextSend(),true');
-  await session.eval(`(() => {const data=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a1sAAAAASUVORK5CYII='),c=>c.charCodeAt(0));const dt=new DataTransfer();dt.items.add(new File([data],'fixture.png',{type:'image/png'}));const input=document.querySelector('.card [data-next-file-input]');input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`);
-  await session.waitFor("!!document.querySelector('.card .next-composer-attachment')",{timeoutMs:ctx.timeoutMs});
-  await session.click('.card [data-next-send]'); await session.waitFor("window.__nextSends.length===2",{timeoutMs:ctx.timeoutMs});
-  report.ok('attachment uploads and is included in the outbound turn',await session.eval("window.__nextSends[1].attachments.length === 1 && !!window.__nextSends[1].attachments[0].key"));
+  const inputWidth = () => session.eval("document.querySelector('.card [data-next-message]').clientWidth");
+  const emptyWidth = await inputWidth();
+  await session.eval(`(() => {
+    const data = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a1sAAAAASUVORK5CYII='), c => c.charCodeAt(0));
+    const transfer = new DataTransfer();
+    for (let i = 0; i < 5; i++) {
+      transfer.items.add(new File([data], 'camera-picture-' + i + '.png', {type:'image/png'}));
+    }
+    const input = document.querySelector('.card [data-next-file-input]');
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+  })()`);
+  await session.waitFor("document.querySelectorAll('.card .next-composer-attachment').length === 5", {timeoutMs:ctx.timeoutMs});
+  report.ok('multiple image previews preserve the caption width', emptyWidth > 0 && await inputWidth() === emptyWidth);
+  await session.click('.card [data-next-send]');
+  await session.waitFor("window.__nextSends.length === 2", {timeoutMs:ctx.timeoutMs});
+  report.ok('all five attachments are included in the outbound turn', await session.eval(
+    "window.__nextSends[1].attachments.length === 5 && window.__nextSends[1].attachments.every(attachment => attachment.key)"));
   await cdp.sleep(100);
 
   const png = await session.eval(`(() => {
@@ -528,7 +564,7 @@ async function voice(ctx) {
         window.__nextVoice.media.at(-1).stream.getTracks().every(t=>t.readyState==='live') &&
         window.__nextVoice.sends.length===1`));
     await session.click(otherCard + ' [aria-label="Close"]');
-    await useFluid(session, '[data-pane=assistant] .thread');
+    await useFluid(session, '.assistant-head');
     await chooseChat(session, 'local:web-gate-survivor');
     await session.waitFor(`!document.querySelector(${JSON.stringify(takeCard)}) &&
       !!document.querySelector(${JSON.stringify(otherCard)}) &&
@@ -555,7 +591,9 @@ async function lanesQuestions(ctx) {
   const member = { ...fixture.show_projection.members[0], title:'Fixture release spec' };
   lane.members[0].title = member.title;
   const notice = { notification_id:'next-fixture-notice', producer:'agent_question.v1', state:'open', title:'Fixture decision', body:'Choose an answer', actions:[{kind:'yes_no'}], question:{question_id:'next-fixture-question',state:'open',producer_stream_id:'local:web-gate-1',spec_id:member.spec_id,response_mode:'single_choice',options:[{label:'Keep',value:'keep'},{label:'Change',value:'change'}]} };
-  const capture = await session.send('Page.addScriptToEvaluateOnNewDocument', { source:`(() => { const Native=window.WebSocket; window.WebSocket=class extends Native { constructor(...args) { super(...args); window.__fixtureSocket=this; } }; })()` });
+  const capture = await session.send('Page.addScriptToEvaluateOnNewDocument', { source:`(() => { const Native=window.WebSocket; window.WebSocket=class extends Native { constructor(...args) { super(...args); window.__fixtureSocket=this;
+    // The fixture owns the lane inventory: a lane push from the gate daemon must not replace it mid-scenario.
+    this.addEventListener('message', event => { let message; try { message=JSON.parse(event.data); } catch (_) { return; } if (message?.event==='chat-stream:frame' && message.args?.[0]?.type==='work_lanes.inventory' && message.fixture!==true) event.stopImmediatePropagation(); }); } }; })()` });
   try {
     await visit(ctx);
     await session.eval(`(() => {
@@ -564,14 +602,14 @@ async function lanesQuestions(ctx) {
       window.__fixtureAnswers=[];
       window.cc.notificationResolve=async (...args)=>{window.__fixtureAnswers.push(args);return {ok:true};};
       window.cc.promptList=async()=>({ok:true,questions:window.__fixtureAnswers.length?[{question_id:'next-fixture-question',state:'answered',answered_at:'2026-11-21T00:00:00Z',answer:{selections:['keep']},envelope:{spec_id:member.spec_id,options:[{label:'Keep',value:'keep'}]}}]:[]});
-      const emit=frame=>window.__fixtureSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({event:'chat-stream:frame',args:[frame]})}));
+      const emit=frame=>window.__fixtureSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({event:'chat-stream:frame',args:[frame],fixture:true})}));
       emit(${JSON.stringify(fixture.inventory_frame)}); emit({type:'notification',notification:${JSON.stringify(notice)}}); return true;
     })()`);
     await session.waitFor("document.querySelector('.next-lanes-row-title')?.textContent==='Mobile release' && document.querySelector('[data-count=\"1\"]')", { timeoutMs:ctx.timeoutMs });
     report.ok('an unversioned lane push reaches the card and one question reaches the rail', await session.eval("document.querySelector('.next-lanes-row-title').textContent==='Mobile release' && document.querySelector('[data-count=\"1\"]')!==null"));
-    report.ok('desktop lanes card keeps the mock width', await session.eval("Math.abs(document.querySelector('.lanes-card').getBoundingClientRect().width-344)<2"));
+    report.ok('desktop lanes card keeps its 480 width', await session.eval("Math.abs(document.querySelector('.lanes-card').getBoundingClientRect().width-480)<2"));
     await session.screenshot(path.join(report.dir,'next-lanes-fixture.png'));
-    await session.click('.next-lanes-row-open'); await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level==='lane' && !!document.querySelector('.next-lanes-stop-open')", {timeoutMs:ctx.timeoutMs});
+    await session.click('.next-lanes-card'); await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level==='lane' && !!document.querySelector('.next-lanes-stop-open')", {timeoutMs:ctx.timeoutMs});
     await session.screenshot(path.join(report.dir,'next-lane-fixture.png'));
     await session.click('.next-lanes-stop-open'); await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level==='goal'", {timeoutMs:ctx.timeoutMs});
     await session.screenshot(path.join(report.dir,'next-goal-fixture.png'));
@@ -589,10 +627,13 @@ async function lanesQuestions(ctx) {
     await session.screenshot(path.join(report.dir,'next-spec-fixture.png'));
     await session.send('Emulation.setDeviceMetricsOverride', {width:440,height:956,deviceScaleFactor:1,mobile:false});
     await session.waitFor("window.innerWidth===440 && document.querySelector('.pane').hidden", {timeoutMs:ctx.timeoutMs});
+    await session.eval(`window.cc.getChatStreamState().then(state => { const lanes = state.work_lanes || { lanes: [], counts: { open: 0 } }; window.__fixtureSocket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ event: 'chat-stream:frame', args: [{ ...lanes, type: 'work_lanes.inventory' }] }) })); return true; })`);
+    report.ok('a daemon lane push mid-scenario leaves the fixture spec in place', await session.eval("document.querySelector('.next-lanes-scroll')?.dataset.level==='spec' && !!document.querySelector('.next-question-card .next-question-option')"));
     report.ok('phone spec occupies the stage without horizontal overflow', await session.eval("!document.querySelector('.lanes-card').hidden && document.querySelector('.pane').hidden && document.documentElement.scrollWidth===document.documentElement.clientWidth"));
     await session.screenshot(path.join(report.dir,'next-phone-spec-fixture.png'));
-    await session.click('.next-question-card .next-question-option');
-    await session.click('.next-question-card .next-question-send');
+    await session.waitFor("!!document.querySelector('.next-question-card .next-question-option')", {timeoutMs:ctx.timeoutMs, label:'question option before answering'});
+    if (!await session.click('.next-question-card .next-question-option')) throw new Error('question option missing at click');
+    if (!await session.click('.next-question-card .next-question-send')) throw new Error('send control missing at click');
     await session.waitFor("document.querySelector('.next-question-card')?.textContent.includes('Answer sent')", {timeoutMs:ctx.timeoutMs});
     report.ok('one answer is sent and the receipt lowers the rail count', await session.eval("window.__fixtureAnswers.length===1 && window.__fixtureAnswers[0][2].selections[0]==='keep' && document.querySelector('[aria-label=Questions]')?.dataset.count==='0'"));
     await session.screenshot(path.join(report.dir,'next-answered-fixture.png'));
@@ -604,6 +645,11 @@ async function lanesQuestions(ctx) {
   } finally { await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier:capture.identifier }); }
 }
 module.exports.lanesQuestions=isolated(lanesQuestions);
+module.exports.visit=visit;
+module.exports.typedQuestions=isolated(ctx => require('./next_typed_questions_scenario').typedQuestions(ctx));
+module.exports.reportReview = isolated(ctx => require('./next_report_review_scenario').reportReview(ctx));
+module.exports.reportQuestions=isolated(ctx => require('./next_report_questions_scenario').reportQuestions(ctx));
+module.exports.secretQuestions=isolated(ctx => require('./next_secret_questions_scenario').secretQuestions(ctx));
 async function scrollAndFocus(ctx) {
   const {session,report}=ctx;
   for (const width of [1440,440]) {
@@ -623,72 +669,52 @@ async function newChatParity(ctx) {
     account_status:{accounts:[{host:'local',provider:'claude',alias:'fixture-account',active:true,enabled:true,health:'healthy'}],defaults:[{host:'local',provider:'claude',alias:'fixture-account'}]}};
   const install=`window.cc.chatSpawnCatalog=async()=>({ok:true,catalog:${JSON.stringify(catalog)}});window.cc.chatSpawnV2=async()=>{throw Error('unexpected spawn')};true`;
   for(const width of [1440,440]) {
-    await session.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
-    await session.send('Page.navigate',{url:ctx.url});
-    await session.waitFor("!!window.cc && !!document.querySelector('#btn-new')",{timeoutMs:ctx.timeoutMs});
-    await session.eval("new Promise(resolve=>setTimeout(resolve,500))");
-    await session.eval(install);
-    if(width<600) await session.click('#sidebar-toggle');
-    await session.click('#btn-new');
-    const machines=await session.eval("[...document.querySelectorAll('#new-session-location [data-loc]')].map(x=>({id:x.dataset.loc,label:x.querySelector('.new-session-option-label').textContent.trim()}))");
-    await session.click('#new-session-location [data-loc=local]');
-    await session.waitFor("document.querySelectorAll('#spawn-provider option').length===3 && /^(allowed-|auto)/.test(document.querySelector('#spawn-model option')?.value||'')",{timeoutMs:ctx.timeoutMs});
-    const expected=await session.eval("[...document.querySelectorAll('#spawn-provider option')].map(x=>x.value)");
-    const oldChoices={};
-    for(const provider of expected){
-      await session.eval(`(()=>{const e=document.querySelector('#spawn-provider');e.value=${JSON.stringify(provider)};e.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);
-      oldChoices[provider]=await session.eval("({models:[...document.querySelectorAll('#spawn-model option')].map(x=>x.value),efforts:[...document.querySelectorAll('#spawn-effort option')].map(x=>x.value),accounts:[...document.querySelectorAll('#spawn-account option')].map(x=>x.value)})");
-    }
-    await session.screenshot(path.join(report.dir,`current-repair-choices-${width}.png`));
+    const expected = ['claude', 'codex', 'cursor'];
+    const machines = [{id:'local', label:'Local'}, {id:'local2', label:'Local2'}];
+    const choices = {
+      claude:{models:['allowed-claude'], efforts:['low','high'], accounts:['fixture-account']},
+      codex:{models:['allowed-codex'], efforts:['low','medium'], accounts:[]},
+      cursor:{models:['auto'], efforts:['default'], accounts:[]},
+    };
     await visit(ctx,width); await session.eval(install);
     await session.click('.chats-button'); await session.click('[aria-label="New chat"]');
     await session.waitFor("!!document.querySelector('[data-set=provider]')",{timeoutMs:ctx.timeoutMs});
     const actual=await session.eval("[...document.querySelectorAll('[data-set=provider]')].map(x=>x.dataset.val)");
-    report.ok(`new chat providers match the current web at ${width}`,JSON.stringify(actual)===JSON.stringify(expected),{actual,expected});
+    report.ok(`new chat providers match the fixture at ${width}`,JSON.stringify(actual)===JSON.stringify(expected),{actual,expected});
     for(const provider of expected){
       await session.click(`[data-testid="set-provider-${provider}"]`);
       const models=await session.eval("[...document.querySelectorAll('[data-set=model]')].map(x=>x.dataset.val)");
-      await session.click(`[data-testid="set-model-${oldChoices[provider].models[0]}"]`);
+      await session.click(`[data-testid="set-model-${choices[provider].models[0]}"]`);
       const next=await session.eval("({efforts:[...document.querySelectorAll('[data-set=effort]')].map(x=>x.dataset.val),accounts:[...document.querySelectorAll('[data-set=account]')].map(x=>x.dataset.val),machines:[...document.querySelectorAll('[data-set=host]')].map(x=>({id:x.dataset.val,label:x.textContent.trim()}))})");
-      report.ok(`new chat ${provider} choices match the current web at ${width}`,JSON.stringify(models)===JSON.stringify(oldChoices[provider].models)&&JSON.stringify(next.efforts)===JSON.stringify(oldChoices[provider].efforts)&&JSON.stringify(next.accounts)===JSON.stringify(oldChoices[provider].accounts)&&JSON.stringify(next.machines)===JSON.stringify(machines),{models,next,expected:oldChoices[provider],machines});
+      report.ok(`new chat ${provider} choices match the fixture at ${width}`,JSON.stringify(models)===JSON.stringify(choices[provider].models)&&JSON.stringify(next.efforts)===JSON.stringify(choices[provider].efforts)&&JSON.stringify(next.accounts)===JSON.stringify(choices[provider].accounts)&&JSON.stringify(next.machines)===JSON.stringify(machines),{models,next,expected:choices[provider],machines});
     }
     await session.screenshot(path.join(report.dir,`next-repair-choices-${width}.png`));
   }
 }
 module.exports.newChatParity=isolated(newChatParity);
-
-module.exports.melody = isolated(async ctx => {
-  const { session, report } = ctx;
-  await visit(ctx);
-  await session.click('[aria-label="Dashboards"]');
-  await session.click('.popover [aria-label="Melody"]');
-  const key = '.melody-card [data-midi="60"]';
-  await session.waitFor(`!!document.querySelector('${key}')`, { timeoutMs: ctx.timeoutMs });
-  const point = await session.eval(`(() => {
-    const r = document.querySelector('${key}').getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.bottom - 8 };
-  })()`);
-  await session.eval(`document.querySelector('${key}').focus()`);
-  await session.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space' });
-  await session.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
-  await session.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space' });
-  await session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
-  await session.waitFor("document.querySelectorAll('.melody-history-note:not(:disabled)').length === 2", { timeoutMs: ctx.timeoutMs });
-  report.ok('A second attack during a held note leaves an explicit zero gap',
-    await session.eval("document.querySelector('.melody-history-gap').textContent === '0'"));
-  await session.click('.melody-history-note');
-  await session.click('.melody-history-note');
-  report.ok('Played notes append with the displayed default gap',
-    await session.eval("[...document.querySelectorAll('.melody-note')].map(n => n.textContent).join(',') === 'C4,C4' && document.querySelector('.melody-gap-caption').textContent === '250'"));
-  await session.click('.melody-gap-caption');
-  await session.type('[aria-label="Previous gap in milliseconds"]', '0');
-  await session.click('.melody-editor [data-action="raise"]');
-  report.ok('The edited pitch and zero-length rest are visible',
-    await session.eval("document.querySelector('.melody-note.is-selected').textContent === 'C♯4' && document.querySelector('.melody-gap-caption').textContent === '0'"));
-  await session.click('.melody-clear-history');
-  report.ok('Clearing history keeps the arrangement',
-    await session.eval("!document.querySelector('.melody-history-note') && document.querySelectorAll('.melody-note').length === 2"));
-});
+async function restrictedDefaultAccount(ctx) {
+  const {session,report}=ctx;
+  const catalog={catalog_version:'restricted-fixture',profiles:{desktop_manual:{codex:['allowed-codex','low']}},
+    models:{codex:{'allowed-codex':{efforts:['low','medium']}}},available_models:{codex:{'allowed-codex':{efforts:['low','medium']}}},
+    account_status:{accounts:['fixture-default','fixture-spare'].map((alias,i)=>({host:'local',provider:'codex',alias,active:true,enabled:true,health:'healthy',pool_ineligible:i?'account_pool_cap_reached':'account_pool_blocked'})),
+      defaults:[{host:'local',provider:'codex',alias:'fixture-default'}]}};
+  const install=`window.__restrictedSpawns=[];window.cc.chatSpawnCatalog=async()=>({ok:true,catalog:${JSON.stringify(catalog)}});window.cc.chatSpawnV2=async request=>{window.__restrictedSpawns.push(request);return {ok:false,error:'fixture refusal'}};true`;
+  const expected=[['fixture-default','fixture-default'],['fixture-spare','fixture-spare']];
+  await visit(ctx,1440); await session.eval(install);
+  await session.click('.chats-button'); await session.click('[aria-label="New chat"]');
+  await session.waitFor("!!document.querySelector('[data-set=provider]')",{timeoutMs:ctx.timeoutMs});
+  await session.click('[data-testid="set-provider-codex"]');
+  await session.click('[data-testid="set-model-allowed-codex"]');
+  await session.waitFor("!!document.querySelector('[data-set=account]')",{timeoutMs:ctx.timeoutMs});
+  const next=await session.eval("({options:[...document.querySelectorAll('[data-set=account]')].map(x=>[x.dataset.val,x.textContent.trim()]),selected:document.querySelector('[data-set=account][aria-checked=true]')?.dataset.val,disabled:document.querySelector('[data-testid=start-chat]').disabled})");
+  report.ok('/next/ shows a restricted default by name, preselected, with Start enabled',JSON.stringify(next.options)===JSON.stringify(expected)&&next.selected==='fixture-default'&&!next.disabled,next);
+  await session.click('[data-testid="start-chat"]');
+  await session.waitFor("window.__restrictedSpawns.length===1",{timeoutMs:ctx.timeoutMs});
+  const nextRequest=await session.eval("window.__restrictedSpawns[0]");
+  report.ok('/next/ names the restricted default on the spawn request',nextRequest.account==='fixture-default',nextRequest);
+  await session.screenshot(path.join(report.dir,'next-restricted-default-account.png'));
+}
+module.exports.restrictedDefaultAccount=isolated(restrictedDefaultAccount);
 
 const fluidA = 'local:web-gate-1';
 const fluidB = 'local:web-gate-survivor';
@@ -697,7 +723,7 @@ const activeChats = '.stage>.chat-card:not([hidden])';
 const bounds = (s, selector) => s.eval(`document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().toJSON()`);
 const railClick = (s, name) => name === 'Chats' ? s.click('.rail .chats-button') : s.click(`.rail [aria-label="${name}"]`);
 const chooseChat = async (s, id) => { await railClick(s, 'Chats'); await s.click(`.popover [data-stream-id="${id}"]`); };
-const chooseMelody = async s => { await railClick(s, 'Dashboards'); await s.click('.popover [aria-label=Melody]'); };
+const chooseDashboard = async s => { await railClick(s, 'Dashboards'); await s.click('.popover [aria-label=Design]'); };
 const closeFluid = (s, key) => s.click(`${pane(key)} [aria-label=Close]`);
 const esc = s => s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
 const mouse = (s, type, x, y, button = 'left') => s.send('Input.dispatchMouseEvent',
@@ -789,17 +815,17 @@ module.exports.fluidBartSwitch = isolated(async ctx => {
   await mark(); fluidCheck(ctx,'mark dismisses overlay', !(await read()).overlay);
   await mark(); await esc(s); fluidCheck(ctx,'Escape dismisses overlay', !(await read()).overlay);
   await mark(); await useFluid(s,`${pane('chat2')} .card-title`); fluidCheck(ctx,'outside press dismisses overlay', !(await read()).overlay);
-  await mark(); await s.click('[aria-label="Keep Assistant Fixture on screen"]');
+  await mark(); await s.click('[aria-label="Put Assistant Fixture on the page"]');
   fluidCheck(ctx,'Keep preserves the chat used last', (await read()).keys.join() === 'assistant,chat2' && (await read()).streams.chat2 === fluidB);
-  await useFluid(s,`${pane('chat2')} .card-title`); await chooseMelody(s); await mark();
+  await useFluid(s,`${pane('chat2')} .card-title`); await chooseDashboard(s); await mark();
   fluidCheck(ctx,'mark overlays chat in front of dashboard', (await read()).overlay && (await read()).keys.join() === 'chat2,dash');
-  await s.click('[aria-label="Keep Assistant Fixture on screen"]');
+  await s.click('[aria-label="Put Assistant Fixture on the page"]');
   fluidCheck(ctx,'Keep restores Assistant without losing the waiting chat', (await read()).keys.join() === 'assistant,dash');
-  await s.click('.melody-card [aria-label="Close dashboard"]');
+  await s.click('.design-card [aria-label="Close"]');
   fluidCheck(ctx,'waiting chat returns beside Assistant', (await read()).keys.join() === 'assistant,chat2');
   await s.click(`${pane('chat2')} [aria-label="Full screen"]`); await mark();
   fluidCheck(ctx,'mark overlays while card remains full screen', (await read()).overlay && (await read()).keys.join() === 'chat2');
-  await s.click('[aria-label="Keep Assistant Fixture on screen"]');
+  await s.click('[aria-label="Put Assistant Fixture on the page"]');
   fluidCheck(ctx,'Keep exits full screen without closing the chat', (await read()).keys.join() === 'assistant,chat2');
   await mark(); await closeFluid(s,'chat2');
   fluidCheck(ctx,'closing last seat brings Assistant back', (await read()).keys.join() === 'assistant');
@@ -931,7 +957,7 @@ module.exports.fluidTwoChats = isolated(async ctx => {
     await s.click('.assistant-overlay [data-next-voice-cancel]'); await s.click('.rail .brand');
   } finally { await s.eval("Promise.all(window.__fluidAudio.map(a=>{a.osc.stop();a.stream.getTracks().forEach(t=>t.stop());return a.context.close()})).then(()=>true)"); }
   await recordFluidTerminals(ctx);
-  await useFluid(s,`${pane('chat2')} .card-title`); await chooseMelody(s);
+  await useFluid(s,`${pane('chat2')} .card-title`); await chooseDashboard(s);
   fluidCheck(ctx,'dashboard replaces unused chat, keeping last-used second seat', (await fluidRead(s)).keys.join() === 'chat2,dash');
   await chooseChat(s,fluidA);
   fluidCheck(ctx,'while dashboard is last used, a new chat replaces chat', (await fluidRead(s)).streams.chat2 === fluidA && (await fluidRead(s)).keys.join() === 'chat2,dash');
@@ -955,15 +981,18 @@ module.exports.fluidTwoChats = isolated(async ctx => {
     fluidCheck(ctx, 'fixture admits two distinct chats for closing control', false);
   }
   await closeFluid(s,'chat2');
-  await chooseMelody(s);
+  await chooseDashboard(s);
   await chooseChat(s,fluidA);
   fluidCheck(ctx,'dashboard-used admission puts chat beside dashboard', (await fluidRead(s)).keys.join() === 'chat,dash');
-  await s.click('.melody-card [aria-label="Close dashboard"]');
+  await s.click('.design-card [aria-label="Close"]');
   await closeFluid(s,'chat');
-  await chooseMelody(s);
+  await chooseDashboard(s);
   await useFluid(s,'.assistant-head');
+  // Allow deferred pointer-release work to run before admitting the chat.
+  await s.eval("new Promise(resolve => setTimeout(resolve, 0))");
   await chooseChat(s,fluidA);
-  fluidCheck(ctx,'Assistant-used admission replaces dashboard', (await fluidRead(s)).keys.join() === 'assistant,chat');
+  const admission = await fluidRead(s);
+  fluidCheck(ctx,'Assistant-used admission replaces dashboard', admission.keys.join() === 'assistant,chat', admission);
 });
 
 module.exports.fluidMove = isolated(async ctx => {
@@ -1062,20 +1091,21 @@ module.exports.fluidMove = isolated(async ctx => {
 
 module.exports.fluidSides = isolated(async ctx => {
   const {session:s} = ctx;
-  await fluidVisit(ctx,1440,true);
+  // Lanes is 480 wide and the assistant keeps 280, so the right half of the stage needs a window of at least 1640.
+  await fluidVisit(ctx,1700,true);
   await chooseChat(s,fluidA);
   await noMotion(s);
   try {
     const from = await bounds(s,`${pane('chat')} .card-title`);
-    await dragFluid(s,[from.left+55,from.top+25],[1425,140]);
+    await dragFluid(s,[from.left+55,from.top+25],[1685,140]);
     const half = await fluidRead(s);
     const stage = await bounds(s,'.stage');
     fluidCheck(ctx,'deliberate right drop gives the card the right half', half.keys.at(-1)==='chat' &&
-      Math.abs(half.sizes.chat-(stage.width-12)/2)<=12 && half.sizes.lanes===344,{half,stage});
+      Math.abs(half.sizes.chat-(stage.width-12)/2)<=12 && half.sizes.lanes===480,{half,stage});
     const lane = await bounds(s,'.next-lanes-head');
     await dragFluid(s,[lane.left+90,lane.top+28],[76,140]);
     const moved=await fluidRead(s);
-    fluidCheck(ctx,'lanes move to the left edge without resizing',moved.keys[0]==='lanes'&&moved.sizes.lanes===344,moved);
+    fluidCheck(ctx,'lanes move to the left edge without resizing',moved.keys[0]==='lanes'&&moved.sizes.lanes===480,moved);
     const r=await bounds(s,`${pane('chat')} .card-head`);
     // Start inside the top strip, initially move downward, then go upward by >10px.
     await mouse(s,'mousePressed',r.left+90,24);
@@ -1100,14 +1130,14 @@ module.exports.fluidBoundaries = isolated(async ctx => {
   await dragFluid(s,[g.left+g.width/2,g.top+140],[g.left+g.width/2+90,g.top+140]);
   const moved=await fluidRead(s);
   fluidCheck(ctx,'grip changes only its two neighbours', Math.abs(moved.sizes.assistant-initial.sizes.assistant-90)<2 &&
-    Math.abs(moved.sizes.chat-initial.sizes.chat+90)<2 && moved.sizes.lanes===344,{initial,moved});
+    Math.abs(moved.sizes.chat-initial.sizes.chat+90)<2 && moved.sizes.lanes===480,{initial,moved});
   await s.send('Emulation.setDeviceMetricsOverride',{width:1600,height:900,deviceScaleFactor:1,mobile:false});
   await s.waitFor(`innerWidth===1600 && Math.abs(document.querySelector('[data-pane=chat]').getBoundingClientRect().width - ${moved.sizes.chat}) > 1`,{timeoutMs:ctx.timeoutMs});
   const resized=await fluidRead(s);
   const growth=resized.sizes.assistant+resized.sizes.chat-moved.sizes.assistant-moved.sizes.chat;
   fluidCheck(ctx,'drag shares scale when the viewport changes',
-    Math.abs(growth-160)<3 && Math.abs(resized.sizes.assistant/resized.sizes.chat-590/410)<.005 &&
-    Math.abs(moved.sizes.assistant/moved.sizes.chat-590/410)<.005 && resized.sizes.lanes===344,{moved,resized,growth});
+    Math.abs(growth-160)<3 && Math.abs(resized.sizes.assistant/resized.sizes.chat-(initial.sizes.assistant+90)/(initial.sizes.chat-90))<.005 &&
+    Math.abs(moved.sizes.assistant/moved.sizes.chat-(initial.sizes.assistant+90)/(initial.sizes.chat-90))<.005 && resized.sizes.lanes===480,{initial,moved,resized,growth});
   g=await bounds(s,'.grip:not([hidden])');
   for (const clickCount of [1,2]) {
     for (const type of ['mousePressed','mouseReleased']) await s.send('Input.dispatchMouseEvent',
@@ -1139,4 +1169,184 @@ module.exports.fluidPhone = isolated(async ctx => {
   await mouse(s,'mouseReleased',r.left+140,r.top+99);
   await s.click('.rail .brand');
   fluidCheck(ctx,'phone brand still returns to Assistant and closes the chat', (await fluidRead(s)).keys.join()==='assistant');
+});
+
+module.exports.headCopyMachine = isolated(async ctx => {
+  const {session:s} = ctx;
+  await fluidVisit(ctx);
+  await s.eval(`(() => { const store=window.PentacleChatStore; const rows=store.getState().sessions.map(r=>r.stream_id===${JSON.stringify(fluidA)} ? {...r,model:'fixture-model',effort:'high'} : r); store.applyFrame({type:'session.inventory',sessions:rows}); })()`);
+  await chooseChat(s, fluidA);
+  const card = pane('chat');
+  fluidCheck(ctx,'copy and machine controls are present',await s.eval(`!!document.querySelector('${card} .next-chat-copy') && !!document.querySelector('${card} .next-chat-machine')`));
+  const measure = () => s.eval(`(() => {const h=document.querySelector('${card}'); const a=h.querySelector('.next-chat-title').getBoundingClientRect(), b=h.querySelector('.next-chat-model').getBoundingClientRect(), c=h.querySelector('.next-chat-copy').getBoundingClientRect(), m=h.querySelector('.next-chat-machine'); return {align:Math.abs(a.left-b.left),gap:c.left-a.right,markGap:a.left-m.getBoundingClientRect().right,mark:!!m&&!m.hidden&&m.getBoundingClientRect().width>0&&m.querySelectorAll('path,circle,line,ellipse').length>0,color:getComputedStyle(m).color, dim:(()=>{const x=document.createElement('i');x.style.color='var(--dim)';document.body.append(x);const y=getComputedStyle(x).color;x.remove();return y})()}})()`);
+  for (const theme of ['dark','light','cosmic']) {
+    await s.eval(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);
+    const m=await measure(); fluidCheck(ctx, `head alignment and machine colour ${theme}`, m.align<=.5 && m.gap>=0 && m.gap<=6 && Math.abs(m.markGap-8)<=.5 && m.mark && m.color===m.dim,m);
+  }
+  await s.send('Browser.grantPermissions', {origin:new URL(ctx.url).origin,permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
+  await s.click(`${card} .next-chat-copy`);
+  fluidCheck(ctx,'copy writes the open agent ID', await s.eval(`navigator.clipboard.readText()`) === fluidA);
+  await s.waitFor(`document.querySelector('${card} .next-chat-copy')?.getAttribute('aria-label') === 'Copy agent ID'`,{timeoutMs:ctx.timeoutMs});
+  const iconBounds = await s.eval(`(() => { const p=document.querySelector('${card} [aria-label="Delete"] path'); const b=p.getBBox(); return b.x-.8>=0 && b.y-.8>=0 && b.x+b.width+.8<=24 && b.y+b.height+.8<=24; })()`);
+  fluidCheck(ctx,'delete drawing remains inside its viewbox',iconBounds);
+  const contained = await s.eval(`(() => {const b=document.querySelector('${card} [aria-label="Delete"]'),a=b.getBoundingClientRect(),r=b.querySelector('svg').getBoundingClientRect();return r.left>=a.left && r.right<=a.right && r.top>=a.top && r.bottom<=a.bottom})()`);
+  fluidCheck(ctx,'delete picture fits its head button',contained);
+  await railClick(s,'Chats');
+  const rowBounds = await s.eval(`(() => {const b=document.querySelector('.popover .next-chat-delete');b.focus();const a=b.getBoundingClientRect(),r=b.querySelector('svg').getBoundingClientRect(),p=b.querySelector('path').getBBox();return {inside:r.left>=a.left&&r.right<=a.right&&r.top>=a.top&&r.bottom<=a.bottom,path:p.x-.8>=0&&p.y-.8>=0&&p.x+p.width+.8<=24&&p.y+p.height+.8<=24}})()`);
+  fluidCheck(ctx,'list delete picture and path fit',rowBounds.inside && rowBounds.path,rowBounds); await railClick(s,'Chats');
+  await s.eval(`(() => {const store=window.PentacleChatStore;const rows=store.getState().sessions.map(r=>r.stream_id===${JSON.stringify(fluidA)}?{...r,display_name:'A deliberately very long chat title '.repeat(8)}:r);store.applyFrame({type:'session.inventory',sessions:rows});})()`);
+  for (const width of [1440,760,440]) {
+    await s.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
+    const m=await measure();
+    const clear=await s.eval(`(() => {const h=document.querySelector('${card}'), c=h.querySelector('.next-chat-copy').getBoundingClientRect(), buttons=[...h.querySelectorAll('.card-head > button:not([hidden])')].map(x=>x.getBoundingClientRect()).filter(b=>b.width>0);return c.width>0 && buttons.every(b=>c.right<=b.left+.5)})()`);
+    fluidCheck(ctx,`long title leaves copy visible and clear ${width}`,m.align<=.5 && m.mark && clear,m);
+  }
+});
+
+module.exports.assistantFull = isolated(async ctx => {
+  const {session:s}=ctx; await fluidVisit(ctx);
+  fluidCheck(ctx,'Assistant alone has no full screen action',await s.eval("document.querySelector('.assistant-head button').hidden"));
+  await railClick(s,'Lanes');
+  fluidCheck(ctx,'Assistant beside lanes alone has no full screen action',await s.eval("document.querySelector('.assistant-head button').hidden"));
+  await railClick(s,'Lanes'); await chooseChat(s,fluidA);
+  const centers=()=>s.eval(`(() => {const a=document.querySelector('.assistant-head button').getBoundingClientRect(),b=document.querySelector('${pane('chat')} [aria-label="Full screen"]').getBoundingClientRect();return Math.abs((a.top+a.bottom-b.top-b.bottom)/2)})()`);
+  let delta=await centers(); fluidCheck(ctx,'Assistant and chat buttons align with left rail',delta<=.5,{delta});
+  await railClick(s,'Settings'); await s.click('.sidebar-choice[aria-label=Top]');
+  delta=await centers(); fluidCheck(ctx,'Assistant and chat buttons align with top rail',delta<=.5,{delta});
+  await railClick(s,'Settings'); await s.click('.sidebar-choice[aria-label=Left]');
+  const head=await bounds(s,'.assistant-head');
+  await dragFluid(s,[head.left+60,head.top+35],[head.left+60,head.top+5]);
+  fluidCheck(ctx,'Assistant header carried to the top enters full screen',(await fluidRead(s)).keys.join()==='assistant');
+  await s.click('.assistant-head [aria-label="Leave full screen"]');
+  await s.click('.assistant-head [aria-label="Full screen"]');
+  let state=await fluidRead(s); fluidCheck(ctx,'Assistant fills stage',state.keys.join()==='assistant'&&state.sizes.assistant>1300,state);
+  await s.click('.assistant-head [aria-label="Leave full screen"]');
+  fluidCheck(ctx,'Assistant restores chat',(await fluidRead(s)).keys.includes('chat'));
+  await s.click('.assistant-head [aria-label="Full screen"]'); await esc(s);
+  fluidCheck(ctx,'Escape leaves Assistant full screen',(await fluidRead(s)).keys.includes('chat'));
+  await s.click('.assistant-head [aria-label="Full screen"]'); await s.click('.rail .brand');
+  fluidCheck(ctx,'mark sends full screen Assistant aside',(await fluidRead(s)).keys.join()==='chat');
+  await fluidVisit(ctx); await chooseChat(s,fluidA); await chooseChat(s,fluidB); await s.click('.rail .brand');
+  const overlay=await s.eval(`(() => {const a=document.querySelector('.assistant-head button'),b=document.querySelector('${pane('chat')} [aria-label="Full screen"]'),x=a.getBoundingClientRect(),y=b.getBoundingClientRect();return {label:a.getAttribute('aria-label'),delta:Math.abs((x.top+x.bottom-y.top-y.bottom)/2),svg:a.innerHTML}})()`);
+  fluidCheck(ctx,'overlay has aligned page action',overlay.label==='Put Assistant Fixture on the page'&&overlay.delta<=.5&&overlay.svg.includes('fill-opacity=".34"'),overlay);
+  await s.click('.assistant-head [aria-label="Put Assistant Fixture on the page"]');
+  fluidCheck(ctx,'page action seats Assistant',(await fluidRead(s)).keys.includes('assistant'));
+  await s.send('Emulation.setDeviceMetricsOverride',{width:440,height:900,deviceScaleFactor:1,mobile:false});
+  fluidCheck(ctx,'phone hides Assistant full screen button',await s.eval("getComputedStyle(document.querySelector('.assistant-head')).display==='none'"));
+});
+
+module.exports.assistantCarry = isolated(async ctx => {
+  const {session:s}=ctx; await fluidVisit(ctx); await chooseChat(s,fluidA); await chooseChat(s,fluidB); await noMotion(s);
+  try {
+  const brand=await bounds(s,'.rail .brand'), stage=await bounds(s,'.stage');
+  const from=[brand.left+brand.width/2,brand.top+brand.height/2], right=[stage.left+stage.width*.75,stage.top+stage.height*.5];
+  await mouse(s,'mousePressed',...from); await mouse(s,'mouseMoved',from[0]+3,from[1]+3); await mouse(s,'mouseReleased',from[0]+3,from[1]+3);
+  fluidCheck(ctx,'movement below threshold remains a normal switch',(await fluidRead(s)).overlay);
+  await s.click('.rail .brand');
+  await mouse(s,'mousePressed',...from); await mouse(s,'mouseMoved',from[0]+4,from[1]+3);
+  fluidCheck(ctx,'seven pixels starts a carry',await s.eval("!!document.querySelector('.assistant-carry-tag:not([hidden])')"));
+  await esc(s); await mouse(s,'mouseReleased',from[0]+4,from[1]+3);
+  await s.eval(`(() => {const store=window.PentacleChatStore; const rows=store.getState().sessions.map(r=>r.session_kind==='assistant_composite'?{...r,last_kind:'assistant',last_text:'Synthetic unread carry marker'}:r);store.applyFrame({type:'session.inventory',sessions:rows});})()`);
+  await s.waitFor("document.querySelector('.rail .brand').classList.contains('assistant-unread')",{timeoutMs:ctx.timeoutMs});
+  await mouse(s,'mousePressed',...from); await mouse(s,'mouseMoved',...right);
+  fluidCheck(ctx,'carry shows tag and right drop zone',await s.eval("!!document.querySelector('.assistant-carry-tag:not([hidden])') && document.querySelector('.fluid-zone:not([hidden])')?.dataset.type==='right'"));
+  await mouse(s,'mouseReleased',...right);
+  const after=await fluidRead(s); fluidCheck(ctx,'Assistant takes the right half',after.keys.at(-1)==='assistant' && after.keys.length===2 && after.lastFocus==='assistant' && Math.abs(after.sizes.assistant-(stage.width-12)/2)<1 && Object.values(after.streams).includes(fluidA),after);
+  fluidCheck(ctx,'Assistant unread mark clears on carry',await s.eval("!document.querySelector('.rail .brand').classList.contains('assistant-unread')"));
+  await railClick(s,'Chats');
+  const listed=await s.eval(`!!document.querySelector('.popover [data-stream-id="${fluidB}"]')`);
+  fluidCheck(ctx,'displaced chat remains in Chats',listed);
+  await railClick(s,'Chats');
+  await fluidVisit(ctx); await chooseChat(s,fluidA); await chooseChat(s,fluidB);
+  let mark=await bounds(s,'.rail .brand'), box=await bounds(s,'.stage');
+  let origin=[mark.left+mark.width/2,mark.top+mark.height/2];
+  const left=[box.left+box.width*.25,box.top+box.height*.5];
+  const rightRelease=[box.left+box.width*.75,box.top+box.height*.5];
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',...left);
+  fluidCheck(ctx,'left half is marked during carry',(await fluidRead(s)).zone==='left');
+  await mouse(s,'mouseReleased',...rightRelease);
+  fluidCheck(ctx,'release position chooses right half',(await fluidRead(s)).keys.at(-1)==='assistant');
+  await fluidVisit(ctx); await chooseChat(s,fluidA); await chooseChat(s,fluidB);
+  mark=await bounds(s,'.rail .brand'); box=await bounds(s,'.stage'); origin=[mark.left+mark.width/2,mark.top+mark.height/2];
+  await dragFluid(s,origin,[box.left+box.width*.25,box.top+box.height/2]);
+  const leftPlaced=await fluidRead(s);
+  fluidCheck(ctx,'left drop keeps the right chat and gives Assistant the left half',leftPlaced.keys[0]==='assistant'&&Object.values(leftPlaced.streams).includes(fluidB)&&Math.abs(leftPlaced.sizes.assistant-(box.width-12)/2)<1,leftPlaced);
+  await fluidVisit(ctx); await chooseChat(s,fluidA); await chooseChat(s,fluidB);
+  mark=await bounds(s,'.rail .brand'); box=await bounds(s,'.stage'); origin=[mark.left+mark.width/2,mark.top+mark.height/2];
+  const before=await fluidRead(s);
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.left+box.width*.4,box.top+200); await esc(s); await mouse(s,'mouseReleased',box.left+box.width*.4,box.top+200);
+  let cancelled=await fluidRead(s);
+  fluidCheck(ctx,'Escape cancels carry and its release',cancelled.keys.join()===before.keys.join()&&!cancelled.zone&&!cancelled.overlay,cancelled);
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.right+10,box.bottom-20); await mouse(s,'mouseReleased',box.right+10,box.bottom-20);
+  cancelled=await fluidRead(s);
+  fluidCheck(ctx,'release outside stage cancels carry',cancelled.keys.join()===before.keys.join()&&!cancelled.zone&&!cancelled.overlay,cancelled);
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.left+150,box.top+200); await mouse(s,'mouseReleased',...origin);
+  cancelled=await fluidRead(s);fluidCheck(ctx,'release over rail cancels without switching',cancelled.keys.join()===before.keys.join()&&!cancelled.zone&&!cancelled.overlay,cancelled);
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.left+150,box.top+200); await mouse(s,'mouseReleased',box.left+150,box.bottom+10);
+  cancelled=await fluidRead(s);fluidCheck(ctx,'release below stage cancels carry',cancelled.keys.join()===before.keys.join()&&!cancelled.zone&&!cancelled.overlay,cancelled);
+  await mouse(s,'mousePressed',...origin,'right'); await mouse(s,'mouseMoved',box.left+150,box.top+200,'right'); await mouse(s,'mouseReleased',box.left+150,box.top+200,'right');
+  fluidCheck(ctx,'secondary press never carries',!(await fluidRead(s)).zone && !(await s.eval("!!document.querySelector('.assistant-carry-tag:not([hidden])')")));
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.left+150,box.top+200);
+  await s.eval("document.querySelector('.rail .brand').dispatchEvent(new PointerEvent('pointercancel',{pointerId:1,bubbles:true}))");
+  await mouse(s,'mouseReleased',box.left+150,box.top+200);
+  cancelled=await fluidRead(s); fluidCheck(ctx,'pointer cancellation removes carry',cancelled.keys.join()===before.keys.join()&&!cancelled.zone&&!cancelled.overlay,cancelled);
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.left+150,box.top+200);
+  await s.eval("document.querySelector('.rail .brand').releasePointerCapture(1)");
+  // Chrome can defer lostpointercapture until the next pointer event.
+  // Keep the button down so pointerup cannot satisfy the cancellation check.
+  await mouse(s,'mouseMoved',box.left+151,box.top+200);
+  await s.waitFor("!document.querySelector('.fluid-zone:not([hidden])')",{timeoutMs:ctx.timeoutMs});
+  await mouse(s,'mouseReleased',box.left+150,box.top+200);
+  cancelled=await fluidRead(s); fluidCheck(ctx,'lost capture cancels carry',cancelled.keys.join()===before.keys.join()&&!cancelled.zone&&!cancelled.overlay,cancelled);
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.left+150,box.top+200);
+  await s.send('Emulation.setDeviceMetricsOverride',{width:1300,height:900,deviceScaleFactor:1,mobile:false});
+  await s.waitFor('window.innerWidth===1300',{timeoutMs:ctx.timeoutMs});
+  await mouse(s,'mouseReleased',box.left+150,box.top+200);
+  cancelled=await fluidRead(s); fluidCheck(ctx,'resize cancels carry',cancelled.keys.join()===before.keys.join()&&!cancelled.zone&&!cancelled.overlay,cancelled);
+  await s.send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
+  await s.eval(`(() => {const b=document.querySelector('.rail .brand');b.dispatchEvent(new PointerEvent('pointerdown',{pointerId:7,pointerType:'touch',button:0,bubbles:true,clientX:80,clientY:80}));b.dispatchEvent(new PointerEvent('pointermove',{pointerId:7,pointerType:'touch',bubbles:true,clientX:400,clientY:300}));b.dispatchEvent(new PointerEvent('pointerup',{pointerId:7,pointerType:'touch',bubbles:true,clientX:400,clientY:300}));})()`);
+  fluidCheck(ctx,'touch never carries',!(await fluidRead(s)).zone && !(await s.eval("!!document.querySelector('.assistant-carry-tag:not([hidden])')")));
+  await railClick(s,'Chats');
+  await mouse(s,'mousePressed',...origin); await mouse(s,'mouseMoved',box.left+160,box.top+200);
+  fluidCheck(ctx,'starting carry closes the open list',await s.eval("document.querySelector('.popover').hidden"));
+  await esc(s); await mouse(s,'mouseReleased',box.left+160,box.top+200);
+  fluidCheck(ctx,'the list stays closed after cancellation',await s.eval("document.querySelector('.popover').hidden"));
+  for (const target of ['chat','dash']) {
+    await fluidVisit(ctx); await chooseChat(s,fluidA); await useFluid(s,`${pane('chat')} .card-title`); await chooseDashboard(s);
+    mark=await bounds(s,'.rail .brand'); box=await bounds(s,'.stage'); const selected=await bounds(s,pane(target));
+    origin=[mark.left+mark.width/2,mark.top+mark.height/2];
+    const dest=[selected.left+selected.width/2,box.top+box.height/2]; await dragFluid(s,origin,dest);
+    const placed=await fluidRead(s);
+    if (target==='chat') {
+      fluidCheck(ctx,'chat-side drop keeps the dashboard',placed.keys.includes('assistant')&&placed.keys.includes('dash'),placed);
+      await s.click('.design-card [aria-label="Close"]');
+      fluidCheck(ctx,'linked chat returns when dashboard closes',(await fluidRead(s)).streams.chat===fluidA);
+    } else fluidCheck(ctx,'dashboard-side drop keeps chat and closes dashboard',placed.keys.includes('assistant')&&placed.keys.includes('chat')&&!placed.keys.includes('dash'),placed);
+  }
+  await fluidVisit(ctx); await chooseChat(s,fluidA); await s.click('.rail .brand');
+  await railClick(s,'Settings'); await s.click('.sidebar-choice[aria-label=Top]');
+  mark=await bounds(s,'.rail .brand'); box=await bounds(s,'.stage'); origin=[mark.left+mark.width/2,mark.top+mark.height/2];
+  await dragFluid(s,origin,[box.left+box.width*.75,box.top+box.height/2]);
+  fluidCheck(ctx,'rail mark carries from the top rail',(await fluidRead(s)).keys.at(-1)==='assistant');
+  await railClick(s,'Settings'); await s.click('.sidebar-choice[aria-label=Left]');
+  await fluidVisit(ctx,440); await chooseChat(s,fluidA);
+  mark=await bounds(s,'.rail .brand'); box=await bounds(s,'.stage'); origin=[mark.left+mark.width/2,mark.top+mark.height/2];
+  await dragFluid(s,origin,[box.left+box.width/2,box.top+box.height/2]);
+  fluidCheck(ctx,'phone rail mark does not carry',!(await fluidRead(s)).zone && !(await s.eval("!!document.querySelector('.assistant-carry-tag:not([hidden])')")));
+  } finally {
+    if (await s.eval("document.documentElement.dataset.rail === 'top'")) { await railClick(s,'Settings'); await s.click('.sidebar-choice[aria-label=Left]'); }
+    await noMotion(s,false);
+  }
+});
+
+module.exports.headOneMachine = isolated(async ctx => {
+  if (!ctx.configureSingleHost) throw new Error('single-host scratch profile required');
+  await ctx.configureSingleHost();
+  await fluidVisit(ctx);
+  await railClick(ctx.session, 'Chats');
+  await ctx.session.waitFor(`!!document.querySelector('.popover [data-stream-id="${fluidB}"]')`, { timeoutMs: ctx.timeoutMs });
+  if (!await ctx.session.click(`.popover [data-stream-id="${fluidB}"]`)) throw new Error('single-host fixture chat is missing');
+  await ctx.session.waitFor("!!document.querySelector('.chat-card:not([hidden]) .card-head')", { timeoutMs: ctx.timeoutMs });
+  const one = await ctx.session.eval("(() => {const h=document.querySelector('.chat-card:not([hidden]) .card-head'),m=h.querySelector('.next-chat-machine'),t=h.querySelector('.next-chat-title');return {hidden:m.hidden,left:t.getBoundingClientRect().left-h.getBoundingClientRect().left}})()");
+  fluidCheck(ctx,'one known machine has no mark and title begins at the mark position',one.hidden && Math.abs(one.left-18)<.5,one);
 });

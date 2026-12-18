@@ -33,7 +33,7 @@ function seed(ctx) {
   const scratch = ctx.runtime?.fixtureScratch;
   assert.ok(ctx.fixture && ctx.runtime.fixtureDaemonPort && scratch && path.isAbsolute(scratch)
     && path.basename(scratch).startsWith('pentacle-web-gate-'), 'pictures require a disposable web-gate fixture');
-  execFileSync(ctx.python, [path.join(__dirname, 'seed_web_gate.py'), '--db',
+  execFileSync(ctx.python, [require('./daemon_checkout').daemonPath('test/e2e/lib/seed_web_gate.py'), '--db',
     path.join(scratch, 'sessions.db'), '--blob-root', path.join(scratch, 'blobs'), '--next-pictures']);
 }
 
@@ -75,7 +75,7 @@ function isolated(run, { seedPictures = true } = {}) {
       await H.cleanupHook(ctx, hook);
       await ctx.session.send('Emulation.clearDeviceMetricsOverride');
       await ctx.session.send('Page.navigate', { url: ctx.url });
-      await wait(ctx, '!!document.getElementById("session-list")', 'restore current web');
+      await wait(ctx, '!!document.querySelector(".next-app")', 'restore current web');
     }
   };
 }

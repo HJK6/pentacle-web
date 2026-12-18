@@ -1,5 +1,7 @@
-// Copy this file outside the repository and select it with PENTACLE_CONFIG.
-// Start the daemon and issue desktop.token using README.md's local setup.
+// Reference defaults for the web host. For deployment, use --config or
+// PENTACLE_DESKTOP_CONFIG to select one private JSON descriptor. Its profile
+// must contain only module.exports = <JSON>; with absolute catalogRoot,
+// designLibraryRoot and tokenPath values. Keep credentials outside asset roots.
 // The daemon controls provider executables, working directories and spawning.
 // Optional private backends remain disabled until their adapters are configured.
 // For a remote terminal host, add hosts: { workstation: { host: 'host.example',
@@ -7,7 +9,7 @@
 // chatStream.hosts, and use the daemon's matching machine identity.
 // On Windows with the daemon and tmux inside WSL, add localWsl: { distro:
 // 'Ubuntu-24.04', user: 'operator' } so local terminals attach through wsl.exe.
-// Full reference: docs/desktop_config.md. Missing maps use the defaults below.
+// Missing maps use the defaults below.
 // hostNames: { workstation: 'Workstation' }, // default: capitalise host identity
 // hostColors: { workstation: 'royal-blue' }, // default: indexed palette, wrapping
 // localHostId: 'local', // default: chatStream.hostMap.local, then chatStream.localHost
@@ -102,15 +104,14 @@ module.exports = {
     // openedByLocal: false, // default false; true filters by hostMap.local
     // snapshot: true, // default true; false omits the initial inventory snapshot
     // accountLabels: { codex: { primary: 'operator', secondary: 'collaborator' } }, // private display labels; default {}
-    // token: '', // legacy inline token; v2 credentials must use tokenPath
-    // tokenPath: '~/.config/pentacle/desktop.token', // example path; absent falls back to ~/.config/pentacle-stream/token
+    // tokenPath must match the descriptor's credential path.
 
     "url": "ws://127.0.0.1:7791",
     "hosts": [
       "local"
     ],
     "localHost": "local",
-    "tokenPath": "~/.config/pentacle/desktop.token"
+    "tokenPath": "/path/to/private/desktop.token"
   },
   "tmux": "tmux"
 };

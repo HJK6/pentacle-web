@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { delimiter, isAbsolute } from 'node:path';
+import { dirname } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import {
@@ -30,12 +30,9 @@ print(json.dumps({"projection": projected, "page": page, "goal_page": goal_page}
 `;
 
 function runDaemonProjector(input: unknown): { projection: any; page: any; goal_page: any } {
-  const paths = process.env.PYTHONPATH?.split(delimiter);
-  assert.ok(paths && paths.length === 2 && paths.every(isAbsolute),
-    'Set PYTHONPATH to the pinned daemon services/chat-stream-v2 and services directories');
-  const result = spawnSync(process.env.PYTHON || 'python3', ['-P', '-c', PROJECTOR_ORACLE, paths[0]], {
+  const service = dirname(dirname(require('./daemon-fixtures.cjs')));
+  const result = spawnSync(process.env.PYTHON || 'python3', ['-P', '-c', PROJECTOR_ORACLE, service], {
     input: JSON.stringify(input), encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-    env: { ...process.env, PYTHONPATH: paths.join(delimiter) },
   });
   assert.equal(result.status, 0, result.stderr || result.error?.message || 'daemon projector oracle exited without status');
   return JSON.parse(result.stdout) as { projection: any; page: any; goal_page: any };

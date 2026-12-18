@@ -37,7 +37,8 @@ function registerTerminalIpc(ipcMain, config, client, { pty = null, execute = ru
     // genuinely new slot is capped, and the cap is checked before close() so a
     // rejected create never tears down a live terminal.
     if (!slots.has(key(event, slot)) && connectionSlotCount(event) >= perConnectionCap) {
-      throw new Error(`This connection has reached its terminal limit (${perConnectionCap})`);
+      throw Object.assign(new Error(`This connection has reached its terminal limit (${perConnectionCap})`),
+        { code: 'terminal_limit' });
     }
     close(event, slot);
     const record = { process: null, sessionName, host, paneId: null, copyMode: true };

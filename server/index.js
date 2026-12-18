@@ -6,14 +6,12 @@
 // `window.cc` surface over a websocket, owning the tmux attachments and the
 // single chat-stream connection to the daemon.
 //
-//   node server --profile <name> [--port 0] [--bind 127.0.0.1]
+//   node server --config /absolute/host.json [--validate-desktop-config]
 //
-// Loopback only by default. Auth is a token cookie, or Tailscale identity
-// headers behind `tailscale serve` (`--auth tailscale`); multi-user isolation is
-// out of scope. See server/README.md § Security.
+// The CLI validates the private deployment descriptor before starting. Tests
+// may embed the host with main(argv, snapshot) and synthetic fixture profiles.
 
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -27,13 +25,13 @@ const { createMicRequest } = require('../main/mic_request');
 const { createCcHandlers, createCollector } = require(path.join(ROOT, 'main', 'cc_handlers'));
 const { createWsBridge } = require('./ws_bridge');
 const { freezeWebDist, webHealthIdentity } = require('./web_build_id');
-const { serveFeaturedScore } = require('./melody');
-const { createPrivateDashboardRoute } = require('./private_dashboards');
+const { createPrivateDashboardRoute, ROUTE_PREFIX: PRIVATE_FILES_PREFIX } = require('./private_dashboards');
 const { createDesignRoutes } = require('./designs');
 const { parseDesignRoute } = require('../lib/design_routes.cjs');
-const { parseForgeRoute } = require('../lib/forge_routes.cjs');
 const chatStreamClient = require(path.join(ROOT, 'main', 'chat_stream_client'));
+const { createLocalFileRoute } = require('./local_file_routes');
 
+const { canonicalOrigin, validateDesktopConfig, desktopArgs, desktopStartup } = require('./desktop_config');
 const DEFAULT_PORT = 0;
 const DEFAULT_BIND = '127.0.0.1';
 const WEB_DIST = path.join(ROOT, 'renderer', 'dist', 'web');
@@ -61,8 +59,8 @@ const CONTENT_TYPES = {
   '.wasm': 'application/wasm',
 };
 
-const { createForgeEntitlement } = require('./forge_entitlement');
-const { createModelRoutes, isModelPath } = require('./models');
+const { createOperatorViewer } = require('./operator_viewer');
+const { createPrivateModules } = require('./private_modules');
 const upgradedViewers = new WeakMap();
 
 function parseArgs(argv) {
@@ -102,8 +100,7 @@ function parseArgs(argv) {
     else if (a.startsWith('--allow-login=')) throw new Error('use --allow-login followed by one or more logins');
     else if (a.startsWith('--operator-login=')) throw new Error('use --operator-login followed by one login');
     else if (a === '--origin') args.origin = operand();
-    else if (a === '--help' || a === '-h') args.help = true;
-    else throw new Error('unknown argument (see --help)');
+    else throw new Error('unknown argument');
   }
   if (!Number.isInteger(args.port) || args.port < 0 || args.port > 65535) {
     throw new Error('invalid --port: expected an integer from 0 through 65535');
@@ -127,7 +124,7 @@ function parseArgs(argv) {
 // token once at /login; the reply sets an HttpOnly, SameSite=Strict cookie
 // carrying sha256(token) (never the token itself), and every page, api call and
 // websocket upgrade is gated on that cookie. No `Secure` attribute: the tailnet
-// is the transport boundary, or a TLS proxy fronts a loopback bind (see server/README).
+// is the transport boundary, or a TLS proxy fronts a loopback bind.
 
 function isLoopbackBind(bind) {
   // Fail CLOSED: an empty/whitespace/unspecified bind makes node listen on the
@@ -143,10 +140,10 @@ function readTokenFile(tokenFile) {
   try {
     raw = fs.readFileSync(tokenFile, 'utf8');
   } catch (e) {
-    throw new Error(`cannot read --token-file ${tokenFile}: ${e.code || e.message}`);
+    throw new Error('cannot read --token-file');
   }
   const token = raw.trim();
-  if (!token) throw new Error(`--token-file ${tokenFile} is empty`);
+  if (!token) throw new Error('--token-file is empty');
   return token;
 }
 
@@ -171,7 +168,7 @@ function parseCookies(header) {
 
 const COOKIE_NAME = 'pentacle_web';
 
-function createAuth(token) {
+function createAuth(token, origin) {
   const cookieValue = crypto.createHash('sha256').update(token).digest('hex');
   return {
     mode: 'token',
@@ -181,6 +178,7 @@ function createAuth(token) {
     },
     originAllowed(req) {
       const values = headerValues(req, 'origin');
+      if (origin) return values.length === 1 && values[0] === origin;
       if (values.length === 0) return isLoopbackPeer(req.socket && req.socket.remoteAddress);
       const authority = singleHeader(req, 'host');
       return values.length === 1 && !!authority
@@ -207,7 +205,7 @@ function hostedDashboardAuthMode(auth) {
 //
 // Trust boundary: any local process can reach the loopback port and send any
 // headers, so this mode is only as strong as the host's guarantee that no
-// other local principal can connect to the port (see server/README § Security).
+// other local principal can connect to the port.
 
 const TAILNET_V4_BASE = 0x64400000;   // 100.64/10 (Tailscale CGNAT)
 const TAILNET_V4_MASK = 0xffc00000;
@@ -285,15 +283,6 @@ function loopbackRequestAllowed(req) {
   if (!fetchSiteAllowed(req)) return false;
   const origins = headerValues(req, 'origin');
   return origins.length === 0 || (origins.length === 1 && origins[0] === target.origin);
-}
-
-function canonicalOrigin(origin) {
-  let u;
-  try { u = new URL(origin); } catch { throw new Error('invalid --origin: an https origin is required'); }
-  if (u.protocol !== 'https:' || u.username || u.password || u.search || u.hash || u.pathname !== '/' || u.origin !== String(origin).replace(/\/$/, '')) {
-    throw new Error('invalid --origin: use the bare https origin, e.g. https://host.tailnet.ts.net');
-  }
-  return u.origin;
 }
 
 function createTailscaleAuth({ allowLogins, origin }) {
@@ -402,7 +391,6 @@ function resolveProfilePath(profile) {
 }
 
 const DESIGN_EMBED_ENTRY = '/next/design-embed.html';
-const FORGE_EMBED_ENTRY = '/next/forge-embed.html';
 
 function classifyDesignPath(pathname) {
   // Reserve malformed paths in the Design namespaces and the internal HTML
@@ -413,15 +401,8 @@ function classifyDesignPath(pathname) {
   return match[1] || match[2] ? 'embed' : 'workspace';
 }
 
-function classifyForgePath(pathname) {
-  const match = /^\/+next\/+(?:(embed\/+)?forge(?=\/|$)|(forge-embed\.html)$)/
-    .exec(pathname.replace(/\\/g, '/'));
-  if (!match) return null;
-  return match[1] || match[2] ? 'embed' : 'workspace';
-}
-
 function serveStatic(res, urlPath, configJson, frozen) {
-  const rel = urlPath === '/designs/' ? 'designs.html' : urlPath === '/next/' ? 'next/index.html' : urlPath.replace(/^\/+/, '');
+  const rel = urlPath === '/' ? 'next/index.html' : urlPath.replace(/^\/+/, '');
   // Path traversal guard — a request must not escape the frozen bundle.
   if (path.isAbsolute(rel) || rel.split('/').includes('..')) {
     res.writeHead(403).end('forbidden');
@@ -431,6 +412,11 @@ function serveStatic(res, urlPath, configJson, frozen) {
   // id computed over them (no old-page/new-id skew mid-deploy).
   let body = frozen && frozen.files ? frozen.files.get(rel) : null;
   if (!body) {
+    if (rel === 'next/index.html') {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
+        .end('The web bundle is not built yet. Run `npm run build:web`.');
+      return;
+    }
     res.writeHead(404).end('not found');
     return;
   }
@@ -440,7 +426,7 @@ function serveStatic(res, urlPath, configJson, frozen) {
     // config-loader shim can answer synchronously exactly like the preload does.
     body = Buffer.from(String(body).replace(
       '<!--PENTACLE_CONFIG-->',
-      `<script>window.__PENTACLE_CONFIG__=${JSON.stringify(configJson).replace(/</g, '\\u003c')};</script>`,
+      () => `<script>window.__PENTACLE_CONFIG__=${JSON.stringify(configJson).replace(/</g, '\\u003c')};</script>`,
     ));
   }
   res.writeHead(200, {
@@ -449,95 +435,11 @@ function serveStatic(res, urlPath, configJson, frozen) {
   }).end(body);
 }
 
-// A store may be provisioned after host startup. Resolve every existing
-// ancestor rather than trusting a lexical comparison or requiring the leaf
-// to exist. Unresolvable aliases (including dangling links) fail closed.
-function canonicalStorePath(input) {
-  let current = path.resolve(input);
-  const suffix = [];
-  for (;;) {
-    try { return path.resolve(fs.realpathSync.native(current), ...suffix); }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
-    try {
-      fs.lstatSync(current);
-      throw new Error('unresolvable path');
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
-    const parent = path.dirname(current);
-    if (parent === current) throw new Error('unresolvable path');
-    suffix.unshift(path.basename(current));
-    current = parent;
-  }
+async function main(argv, snapshot) {
+  return startHost(parseArgs(argv), snapshot);
 }
 
-function checkedModelRoot(input) {
-  if (!input) return null;
-  let root, publicRoot;
-  try {
-    root = canonicalStorePath(input);
-    publicRoot = canonicalStorePath(WEB_DIST);
-  } catch {
-    throw new Error('could not resolve the model library or public web directory');
-  }
-  const within = (base, target) => {
-    const rel = path.relative(base, target);
-    return !rel || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
-  };
-  if (within(WEB_DIST, path.resolve(input)) || within(publicRoot, root)) {
-    throw new Error('model library root must be outside the public web directory');
-  }
-  return root;
-}
-
-function desktopRoute(urlPath) {
-  if (urlPath === '/') return { status: 302, location: '/next/' };
-  if (urlPath === '/legacy' || urlPath.startsWith('/legacy/')) return { status: 404 };
-  return null;
-}
-function validateDesktopConfig(configPath) {
-  const privateFile = file => {
-    if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error('desktop private input unavailable');
-    const parent = fs.lstatSync(path.dirname(file)), info = fs.lstatSync(file);
-    if (parent.isSymbolicLink() || !parent.isDirectory() || parent.uid !== process.getuid() || (parent.mode & 0o077) ||
-        info.isSymbolicLink() || !info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) || info.size > 1024 * 1024)
-      throw new Error('desktop private input unavailable');
-    return fs.readFileSync(file, 'utf8');
-  };
-  const config = JSON.parse(privateFile(configPath));
-  if (!['127.0.0.1', '::1'].includes(config.bind) || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535 ||
-      !['tailscale', 'token'].includes(config.identity)) throw new Error('desktop configuration invalid');
-  if (config.identity === 'tailscale') {
-    if (typeof config.allowed_login !== 'string' || !config.allowed_login.trim() || !config.origin) throw new Error('desktop configuration invalid');
-    canonicalOrigin(config.origin);
-  } else if (!privateFile(config.token_file).trim()) throw new Error('desktop configuration invalid');
-  const source = privateFile(config.profile), match = /^module\.exports = ([\s\S]*);\s*$/.exec(source);
-  if (!match) throw new Error('desktop profile invalid');
-  const profile = JSON.parse(match[1]);
-  const stream = profile.chatStream || {};
-  if (typeof stream.url !== 'string' || !/^wss?:\/\//.test(stream.url) || stream.tokenPath !== config.credential ||
-      Object.hasOwn(stream, 'token') || !privateFile(config.credential).trim()) throw new Error('desktop profile invalid');
-  for (const root of [profile.dashboards?.catalogRoot, profile.dashboards?.designLibraryRoot]) {
-    if (typeof root !== 'string' || !path.isAbsolute(root) || !fs.statSync(root).isDirectory()) throw new Error('desktop profile invalid');
-    fs.accessSync(root, fs.constants.R_OK);
-  }
-  loadConfig(ROOT, { ...process.env, PENTACLE_CONFIG: config.profile });
-  return config;
-}
-function desktopArgs(config) {
-  const args = ['--profile', config.profile, '--token-path', config.credential, '--auth', config.identity,
-    '--bind', config.bind, '--port', String(config.port)];
-  if (config.identity === 'tailscale') args.push('--allow-login', config.allowed_login, '--origin', config.origin);
-  else args.push('--token-file', config.token_file);
-  return args;
-}
-
-async function main(argv = process.argv.slice(2), { strictProfile = false } = {}) {
-  const args = parseArgs(argv);
-  if (args.help) {
-    console.log('usage: node server --profile <name> [--port 0] [--bind 127.0.0.1] [--token-file <path>] [--token-path <path>]\n'
-      + '       [--auth tailscale --allow-login <login>[,<login>…] --origin https://<host>.<tailnet>.ts.net [--operator-login <login>]]');
-    return 0;
-  }
-
+async function startHost(args, snapshot, desktop) {
   // Bind guard, before anything is allocated: a routable bind without a token
   // is a refusal, not a warning. Loopback stays open (single-user); a token on
   // loopback opts that instance into auth anyway.
@@ -555,42 +457,25 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
     if (requireAuth && !args.tokenFile) {
       throw new Error('refusing to bind routable address without --token-file (a loopback bind needs no token)');
     }
-    auth = createAuth(readTokenFile(args.tokenFile));
+    auth = createAuth(desktop?.token ?? readTokenFile(args.tokenFile), desktop?.tokenOrigin);
   }
 
-  const profilePath = resolveProfilePath(args.profile);
-  const env = profilePath ? { ...process.env, PENTACLE_CONFIG: profilePath } : process.env;
-  let CONFIG;
-  let configError = null;
-  let configWarnings = [];
-  let configPath = null;
-  try {
-    const loaded = loadConfig(ROOT, env);
-    CONFIG = loaded.config;
-    configPath = loaded.path;
-    configWarnings = loaded.warnings || [];
-  } catch (error) {
-    configError = error;
-    CONFIG = { appName: 'Pentacle', features: { mic: false }, hosts: { local: { kind: 'local' } }, agents: {} };
+  // Only the programmatic fixture entry point loads JS profiles. The CLI
+  // supplies the already validated data, including its exact credential path.
+  let CONFIG = desktop?.profile;
+  if (!CONFIG) {
+    const profilePath = resolveProfilePath(args.profile);
+    if (!profilePath) throw new Error('missing --profile');
+    try { CONFIG = loadConfig(ROOT, { PENTACLE_CONFIG: profilePath }).config; }
+    catch { throw new Error('invalid --profile'); }
+    if (args.tokenPath) CONFIG = { ...CONFIG, chatStream: { ...CONFIG.chatStream, tokenPath: args.tokenPath } };
   }
-
-  if (strictProfile && configError) throw new Error('desktop profile invalid');
-
-  // The same handler set main.js registers on ipcMain, collected into a table.
-  // The chat-stream v2 operator auth refuses an *implicit* credential path
-  // (error `operator_auth_v2_private_path_required`), so a web host talking to a
-  // credentialed daemon must name the credential explicitly: `--token-path`, or
-  // `chatStream.tokenPath` in the profile. It stays server-side — `publicConfig`
-  // strips `token`/`tokenPath`, so it never reaches the browser.
-  if (args.tokenPath) {
-    CONFIG.chatStream = { ...(CONFIG.chatStream || {}), tokenPath: args.tokenPath };
-  }
-
-  const modelRoot = checkedModelRoot(process.env.PENTACLE_MODEL_LIBRARY_ROOT);
 
   // Freeze the served dist and derive the build id once, before any request.
-  const frozen = freezeWebDist(WEB_DIST);
-  const ccHandlers = createCcHandlers({ CONFIG, chatStreamClient, configError, configWarnings,
+  const frozen = snapshot ?? freezeWebDist(WEB_DIST);
+  let bridge;
+  const ccHandlers = createCcHandlers({ CONFIG, chatStreamClient,
+    authorizeLaneShow: sender => bridge?.isAuthorizedSender(sender) === true,
     hostedDashboardAuthMode: hostedDashboardAuthMode(auth),
     startMicServer: createMicStarter(CONFIG),
     micRequest: createMicRequest(CONFIG),
@@ -598,7 +483,7 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
     terminalOptions: { maxPtysPerConnection: MAX_PTYS_PER_CONNECTION } });
   const collector = createCollector();
   const stopTerminals = ccHandlers.register(collector);
-  const bridge = createWsBridge({ table: collector.table });
+  bridge = createWsBridge({ table: collector.table });
 
   // One daemon connection per host process, exactly as the desktop does; every
   // browser tab shares it and receives the frames as `chat-stream:frame` pushes.
@@ -612,37 +497,49 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
     catalogRoot: CONFIG.dashboards?.catalogRoot || null,
     log: (line) => console.warn(line),
   });
-  const designs = createDesignRoutes({ libraryRoot: CONFIG.dashboards?.designLibraryRoot || process.env.PENTACLE_DESIGN_LIBRARY_ROOT || null });
-  const forge = createForgeEntitlement(args.operatorLogin);
-  const models = createModelRoutes(args.operatorLogin && modelRoot, forge.canReadForge);
-  const loginLimiter = createLoginLimiter();
+  const designs = createDesignRoutes({ libraryRoot: CONFIG.dashboards?.designLibraryRoot || process.env.PENTACLE_DESIGN_LIBRARY_ROOT || null, pollMs: CONFIG.dashboards?.designLibraryPollMs, sweepMs: CONFIG.dashboards?.designLibrarySweepMs });
+  const viewers = createOperatorViewer(args.operatorLogin);
   const identityAuth = auth?.mode === 'tailscale';
+  // Profile-declared private server modules load only on an identity host with
+  // an operator login (server/private_modules.js).
+  const privateModules = createPrivateModules({
+    entries: CONFIG.dashboards?.serverModules,
+    enabled: identityAuth && Boolean(args.operatorLogin),
+    isOperator: viewers.isOperator,
+    originAllowed: req => auth.originAllowed(req),
+    log: (line) => console.warn(line),
+  });
+  // Linked host files are operator-only on an identity host, like private files.
+  const localFileRoute = createLocalFileRoute({
+    CONFIG, chatStreamClient,
+    authorize: req => identityAuth ? viewers.isOperator(viewers.viewerFor(req, auth))
+      : auth ? auth.isAuthed(req) : loopbackRequestAllowed(req),
+  });
+  const loginLimiter = createLoginLimiter();
   const server = http.createServer((req, res) => {
     // Keep a malformed Design path from normalizing into another route. Also
     // reserve normalized aliases so they cannot reach the static file lookup.
     const rawPath = req.url.split(/[?#]/, 1)[0].replace(/^https?:\/\/[^/\\]*/i, '');
+    // The private-api namespace keeps its cache policy on every answer, denials included.
+    if (privateModules.matches(rawPath)) privateModules.pin(res);
     if (!auth && !loopbackRequestAllowed(req)) {
-      if (isModelPath(rawPath)) res.writeHead(401, { 'content-type': CONTENT_TYPES['.json'], 'cache-control': 'private, no-store' })
-        .end(JSON.stringify({ error: 'authentication required' }));
-      else res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }).end('origin_refused');
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }).end('origin_refused');
       return;
     }
     const rawDesignMode = classifyDesignPath(rawPath);
-    const rawForgeMode = classifyForgePath(rawPath);
-    const urlPath = rawDesignMode || rawForgeMode ? rawPath : new URL(req.url, 'http://localhost').pathname;
+    let urlPath;
+    try { urlPath = rawDesignMode ? rawPath : new URL(req.url, 'http://localhost').pathname; }
+    catch { res.writeHead(400).end('bad request'); return; }
     const designMode = rawDesignMode || classifyDesignPath(urlPath);
-    const forgeMode = rawForgeMode || classifyForgePath(urlPath);
-    const modelPath = isModelPath(rawPath) ? rawPath : isModelPath(urlPath) ? urlPath : null;
-    const viewer = forge.viewerFor(req, auth);
-    if (modelPath) res.setHeader('cache-control', 'private, no-store');
-    if ((designMode === 'embed' || forgeMode === 'embed') && !identityAuth) {
+    const viewer = viewers.viewerFor(req, auth);
+    if (designMode === 'embed' && !identityAuth) {
       res.writeHead(404).end('not found');
       return;
     }
     // Token-authenticated navigation uses the existing login flow.
     if (identityAuth) {
       if (!viewer) {
-        res.writeHead(401, { 'content-type': CONTENT_TYPES['.json'], 'cache-control': modelPath ? 'private, no-store' : 'no-store' })
+        res.writeHead(401, { 'content-type': CONTENT_TYPES['.json'], 'cache-control': 'no-store' })
           .end(JSON.stringify({ error: 'tailnet identity required' }));
         return;
       }
@@ -650,7 +547,7 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
     } else if (auth) {
       if (urlPath === '/login') { handleLogin(req, res, auth, loginLimiter); return; }
       if (!auth.isAuthed(req)) {
-        if (req.method === 'GET' && !modelPath && !urlPath.startsWith('/api/')) {
+        if (req.method === 'GET' && !urlPath.startsWith('/api/')) {
           res.writeHead(302, { location: '/login', 'cache-control': 'no-store' }).end();
         } else {
           res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' }).end('authentication required');
@@ -658,19 +555,8 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
         return;
       }
     }
-    const desktop = desktopRoute(urlPath);
-    if (desktop) { res.writeHead(desktop.status, desktop.location ? { location: desktop.location } : {}).end(); return; }
-    if (modelPath) { models(req, res, modelPath, viewer); return; }
-    if (forgeMode) {
-      const route = parseForgeRoute(req.url);
-      if (!route) { res.writeHead(404).end('not found'); return; }
-      if (route.mode === 'embed' && req.method !== 'GET') {
-        res.writeHead(405, { allow: 'GET' }).end('method not allowed');
-        return;
-      }
-      serveStatic(res, route.mode === 'embed' ? FORGE_EMBED_ENTRY : '/next/', configJson, frozen);
-      return;
-    }
+    // Matched on the raw path only: a normalized alias falls through to the static 404.
+    if (privateModules.matches(rawPath)) { void privateModules.handle(req, res, rawPath, viewer); return; }
     if (designMode) {
       const route = parseDesignRoute(req.url);
       if (!route) { res.writeHead(404).end('not found'); return; }
@@ -678,11 +564,7 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
         res.writeHead(405, { allow: 'GET' }).end('method not allowed');
         return;
       }
-      serveStatic(res, route.mode === 'embed' ? DESIGN_EMBED_ENTRY : '/next/', configJson, frozen);
-      return;
-    }
-    if (urlPath === '/api/melody/featured') {
-      void serveFeaturedScore(req, res, auth && process.env.PENTACLE_MELODY_FEATURED_FILE);
+      serveStatic(res, route.mode === 'embed' ? DESIGN_EMBED_ENTRY : '/', configJson, frozen);
       return;
     }
     if (urlPath === '/api/config') {
@@ -697,8 +579,18 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
       return;
     }
     if (designs.handle(req, res, urlPath)) return;
-    if (urlPath === '/designs') { res.writeHead(302, { location: '/designs/' }).end(); return; }
-    if (urlPath === '/next') { res.writeHead(302, { location: '/next/' }).end(); return; }
+    if (localFileRoute.handle(req, res, urlPath)) return;
+    if (urlPath === '/next' || urlPath === '/next/') {
+      const { search } = new URL(req.url, 'http://localhost');
+      res.writeHead(302, { location: '/' + search, 'cache-control': 'no-store' }).end();
+      return;
+    }
+    // An identity host serves private catalog files to the operator viewer only.
+    // Token and loopback hosts are single-user by construction.
+    if (identityAuth && urlPath.startsWith(PRIVATE_FILES_PREFIX) && !viewers.isOperator(viewer)) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }).end('not found');
+      return;
+    }
     if (privateDashboards.handle(req, res, urlPath)) return;
     serveStatic(res, urlPath, configJson, frozen);
   });
@@ -714,7 +606,7 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
     // other origin cannot ride the operator's cookie or tailnet identity.
     verifyClient: auth
       ? (info, done) => {
-        if (!(identityAuth ? forge.viewerFor(info.req, auth) : auth.isAuthed(info.req))) return done(false, 401, 'authentication required');
+        if (!(identityAuth ? viewers.viewerFor(info.req, auth) : auth.isAuthed(info.req))) return done(false, 401, 'authentication required');
         if (!auth.originAllowed(info.req)) return done(false, 403, 'origin_refused');
         return done(true);
       }
@@ -722,7 +614,7 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
         ? done(true) : done(false, 403, 'origin_refused'),
   });
   wss.on('connection', (socket, req) => {
-    upgradedViewers.set(socket, forge.viewerFor(req, auth));
+    upgradedViewers.set(socket, viewers.viewerFor(req, auth));
     bridge.addSocket(socket, { micStartAllowed: micStartSameOrigin(req) });
     socket.on('message', (raw) => { bridge.handleMessage(socket, raw.toString()); });
     socket.on('close', () => bridge.removeSocket(socket));
@@ -741,6 +633,7 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
   const close = async () => {
     try { await stopTerminals(); } catch {}
     try { chatStreamClient.destroy(); } catch {}
+    try { await designs.close(); } catch {}
     bridge.closeAll();
     for (const socket of wss.clients) { try { socket.terminate(); } catch {} }
     await new Promise((resolve) => wss.close(resolve));
@@ -755,18 +648,24 @@ async function main(argv = process.argv.slice(2), { strictProfile = false } = {}
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  return { server, wss, bridge, handlers: collector.table, close, canReadForge: forge.canReadForge, port: actual.port, url: `http://${args.bind}:${actual.port}` };
+  return { server, wss, bridge, handlers: collector.table, close, isOperator: viewers.isOperator, port: actual.port, url: `http://${args.bind}:${actual.port}` };
 }
 
-module.exports = { main, validateDesktopConfig, desktopArgs, desktopRoute, parseArgs, resolveProfilePath, serveStatic, WEB_DIST, isLoopbackBind, createAuth, COOKIE_NAME,
+module.exports = { main, validateDesktopConfig, desktopArgs, parseArgs, resolveProfilePath, serveStatic, WEB_DIST, isLoopbackBind, createAuth, COOKIE_NAME,
   createTailscaleAuth, isTailnetAddress, hostedDashboardAuthMode, createLoginLimiter,
   viewerForSocket: socket => upgradedViewers.get(socket) ?? null };
 
 if (require.main === module) {
   try {
-    const config = validateDesktopConfig(process.env.PENTACLE_DESKTOP_CONFIG);
-    if (process.argv[2] !== '--validate-desktop-config') {
-      main(desktopArgs(config), { strictProfile: true }).catch(() => { console.error('[desktop] startup failed'); process.exitCode = 1; });
+    const desktop = desktopStartup(process.argv.slice(2), process.env);
+    if (!desktop.validate) {
+      startHost(parseArgs(desktopArgs(desktop.config)), undefined, desktop).catch(() => {
+        console.error('[desktop] startup failed');
+        process.exit(1);
+      });
     }
-  } catch (_) { console.error('[desktop] configuration invalid'); process.exitCode = 1; }
+  } catch {
+    console.error('[desktop] configuration invalid');
+    process.exitCode = 1;
+  }
 }

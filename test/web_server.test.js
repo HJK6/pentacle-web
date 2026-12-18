@@ -12,6 +12,22 @@ const TMUX = (() => {
   try { execFileSync('tmux', ['-V'], { stdio: 'ignore' }); return true; } catch { return false; }
 })();
 
+// Each test owns its entire tmux server. A concurrent test killing its last
+// session must not take this fixture's socket or clients with it.
+function isolatedTerminalHome() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-pty-'));
+  const previous = { HOME: process.env.HOME, TMUX: process.env.TMUX, TMUX_TMPDIR: process.env.TMUX_TMPDIR };
+  process.env.HOME = dir;
+  process.env.TMUX_TMPDIR = dir;
+  delete process.env.TMUX;
+  return { dir, restore() {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  } };
+}
+
 // A throwaway profile: loopback-only, no daemon (the client just retries in the
 // background), no dashboard hub. The host must serve and dispatch regardless.
 function writeProfile(dir) {
@@ -69,23 +85,19 @@ function connect(port) {
 }
 
 test('the headless host serves the cc surface over a websocket', { skip: !TMUX && 'tmux is not installed' }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pentacle-web-test-'));
-  const home = path.join(dir, 'home');
-  fs.mkdirSync(home);
-  const realHome = process.env.HOME;
-  process.env.HOME = home;                    // keep state files out of the real profile
+  const { dir, restore } = isolatedTerminalHome();
   const host = await main(['--profile', writeProfile(dir), '--port', '0']);
   const { port } = host;
   const client = connect(port);
-  await client.ready;
 
   const sessionName = `ptest-web-unit-${process.pid}`;
   t.after(async () => {
     client.close();
     try { execFileSync('tmux', ['kill-session', '-t', `=${sessionName}`], { stdio: 'ignore' }); } catch {}
-    await host.close();
-    if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
+    try { await host.close(); } finally { restore(); }
   });
+
+  await client.ready;
 
   // get-config answers with the computed config, matching GET /api/config.
   const cfg = await client.call('get-config');
@@ -153,13 +165,9 @@ test('an unbuilt bundle answers with a build hint instead of a stack trace', asy
 });
 
 test('two concurrent connections keep their local tmux sessions isolated', {
-  skip: 'Owner: front desk. Reason: fixture-server loss. Expires: 2026-12-09 UTC.',
+  skip: !TMUX && 'tmux is not installed',
 }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pentacle-web-test-'));
-  const home = path.join(dir, 'home');
-  fs.mkdirSync(home);
-  const realHome = process.env.HOME;
-  process.env.HOME = home;
+  const { dir, restore } = isolatedTerminalHome();
   const host = await main(['--profile', writeProfile(dir), '--port', '0']);
   const { port } = host;
 
@@ -167,15 +175,15 @@ test('two concurrent connections keep their local tmux sessions isolated', {
   const sessB = `ptest-web-b-${process.pid}`;
   const a = connect(port);
   const b = connect(port);
-  await Promise.all([a.ready, b.ready]);
 
   t.after(async () => {
     a.close();
     b.close();
     for (const s of [sessA, sessB]) { try { execFileSync('tmux', ['kill-session', '-t', `=${s}`], { stdio: 'ignore' }); } catch {} }
-    await host.close();
-    if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
+    try { await host.close(); } finally { restore(); }
   });
+
+  await Promise.all([a.ready, b.ready]);
 
   // Two real local tmux sessions, each attached over its own connection.
   execFileSync('tmux', ['new-session', '-d', '-s', sessA, 'sh', '-c', 'stty raw -echo; exec cat']);

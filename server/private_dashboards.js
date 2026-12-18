@@ -111,7 +111,7 @@ function createPrivateDashboardRoute({ catalogRoot, log = () => {} } = {}) {
       return true;
     }
     if (sha256(body) !== expected) {
-      log(`[web] private dashboard file hash mismatch: ${version}/${file}`);
+      log('[web] private dashboard file hash mismatch');
       notFound(res);
       return true;
     }

@@ -201,7 +201,7 @@ async function enterNext(ctx, width = 1440) {
     await ctx.session.send('Emulation.setDeviceMetricsOverride', {
       width, height: width < 600 ? 956 : 900, deviceScaleFactor: 1, mobile: false,
     });
-    await ctx.session.send('Page.navigate', { url: `${ctx.url}next/` });
+    await ctx.session.send('Page.navigate', { url: new URL('/', ctx.url).href });
     await ctx.session.waitFor(`window.__nextLanesDocumentMarker === ${json(hook.documentMarker)} && !!window.cc && !!window.PentacleChatStore
       && document.querySelectorAll('.rail-button').length === 7`, { timeoutMs: ctx.timeoutMs });
     await ctx.session.eval("document.documentElement.dataset.theme='dark'; localStorage.setItem('pentacle.next.theme','dark'); true");
@@ -538,8 +538,8 @@ function questionFixtureToken(runtime, producerStreamId) {
   return null;
 }
 
-async function seedQuestion(ctx, ownedIds, { key, specId = null, title, options,
-  producerStreamId = PRODUCER } = {}) {
+async function seedQuestion(ctx, ownedIds, { key, specId = null, title, body, options, responseMode = 'single_choice',
+  producerStreamId = PRODUCER, card = null } = {}) {
   const token = questionFixtureToken(ctx.runtime || {}, producerStreamId);
   if (!ctx.runtime?.fixtureDaemonPort || !token) throw new Error(`isolated web-gate question producer unavailable: ${producerStreamId}`);
   const questionId = `${QUESTION_PREFIX}${String(key || 'fixture').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
@@ -551,10 +551,11 @@ async function seedQuestion(ctx, ownedIds, { key, specId = null, title, options,
   const fixture = questionFixture(questionId, specId, {
     producerStreamId,
     title: title || `Synthetic question ${String(key || 'fixture')}`,
+    ...(body ? { body } : {}),
     options,
     allowCustom: true,
   });
-  const actions = fixture.options.map((option, index) => ({
+  const actions = (responseMode === 'free_text' ? [] : fixture.options).map((option, index) => ({
     kind: 'yes_no',
     action_id: `next-lanes-fixture-choice-${index + 1}`,
     label: option.label,
@@ -569,9 +570,10 @@ async function seedQuestion(ctx, ownedIds, { key, specId = null, title, options,
     title: fixture.title,
     body: fixture.body,
     ...(specId ? { spec_id: specId } : {}),
-    response_mode: fixture.response_mode,
+    response_mode: responseMode,
     allow_custom: true,
-    options: fixture.options,
+    options: responseMode === 'free_text' ? [] : fixture.options,
+    ...(card ? { card } : {}),
   };
   const result = await fixtureRequest(authority, producerStreamId, { type: 'prompt.ask', envelope, actions });
   if (result?.ok !== true || result.question?.question_id !== questionId) {
@@ -674,13 +676,41 @@ async function notificationFor(ctx, questionId) {
 }
 
 async function waitForQuestion(ctx, questionId) {
-  const selector = `.next-question-list-item[data-question-id="${questionId}"]`;
+  // A lone waiting question opens directly, with no row.
+  const selector = `.questions-face .nq-row[data-question-id="${questionId}"], .questions-face .nq-page[data-question-id="${questionId}"]`;
   await ctx.session.waitFor(`!!document.querySelector(${json(selector)})`, { timeoutMs: ctx.timeoutMs });
 }
 
+// Opens the Questions card on its list: the question mark opens the seat on Questions, and a shown question goes back.
 async function openQuestionList(ctx) {
-  const opened = await ctx.session.eval("document.querySelector('[aria-label^=Questions]')?.classList.contains('open')");
-  if (!opened) await ctx.session.click('[aria-label^="Questions"]');
+  const state = await ctx.session.eval(`(() => {
+    const face = document.querySelector('.questions-face');
+    const open = !!face && !face.hidden && !document.querySelector('.lanes-card')?.hidden;
+    return { open, list: open && !face.querySelector('.nq-back') };
+  })()`);
+  if (!state.open) await ctx.session.click('[aria-label^="Questions"]');
+  await ctx.session.waitFor(`!!document.querySelector('.questions-face:not([hidden]) .nq-card-head')`, { timeoutMs: ctx.timeoutMs });
+  // The card keeps its place while Lanes shows, so it may come back on a question.
+  if (await ctx.session.eval(`!!document.querySelector('.questions-face .nq-back')`)) await ctx.session.click('.questions-face .nq-back');
+  await ctx.session.waitFor(`!document.querySelector('.questions-face:not([hidden]) .nq-back')`, { timeoutMs: ctx.timeoutMs });
+}
+
+// Shows one question in the Questions card: its typed or plain form, receipt and source line.
+async function openQuestion(ctx, questionId) {
+  const page = `.questions-face:not([hidden]) .nq-page[data-question-id="${questionId}"]`;
+  const shown = () => ctx.session.eval(`!!document.querySelector(${json(page)}) && !document.querySelector('.lanes-card').hidden`);
+  if (await shown()) return;
+  const open = await ctx.session.eval(`!!document.querySelector('.questions-face:not([hidden])') && !document.querySelector('.lanes-card').hidden`);
+  if (!open) {
+    await ctx.session.click('[aria-label^="Questions"]');
+    await ctx.session.waitFor(`!!document.querySelector('.questions-face:not([hidden]) .nq-card-head')`, { timeoutMs: ctx.timeoutMs });
+    if (await shown()) return;
+  }
+  if (await ctx.session.eval("!!document.querySelector('.questions-face .nq-back')")) await ctx.session.click('.questions-face .nq-back');
+  const row = `.questions-face .nq-row[data-question-id="${questionId}"]`;
+  await ctx.session.waitFor(`!!document.querySelector(${json(row)})`, { timeoutMs: ctx.timeoutMs });
+  await ctx.session.click(row);
+  await ctx.session.waitFor(`!!document.querySelector(${json(page)})`, { timeoutMs: ctx.timeoutMs });
 }
 
 async function cleanupQuestions(ctx, ownedIds, report) {
@@ -742,6 +772,7 @@ module.exports = {
   matchesOptionalGoalId,
   notificationFor,
   openQuestionList,
+  openQuestion,
   questionFixtureToken,
   reconnectAndReplaceSubscription,
   seedQuestion,

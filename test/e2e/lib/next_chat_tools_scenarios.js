@@ -57,7 +57,7 @@ async function waitCall(ctx, predicate) {
 
 async function enter(ctx, width) {
   await ctx.session.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-  await ctx.session.send('Page.navigate', { url: ctx.url + 'next/' });
+  await ctx.session.send('Page.navigate', { url: new URL('/', ctx.url).href });
   await wait(ctx, `!!${query(rail)} && [...window.PentacleChatStore.getState().sessions].some(s=>s.stream_id==='local:${A}')`, 'fixture inventory loaded');
 }
 
@@ -91,12 +91,12 @@ async function restoreFixtureBaseline(ctx, baseline, restoreNextAfterNavigation)
       {name:'prefers-reduced-motion',value:baseline.reduced?'reduce':'no-preference'},
     ]});
   }
-  // Let the restored old Web render at natural metrics before judging those
+  // Let the restored root render at natural metrics before judging those
   // metrics. If Chrome's new frame acquired different browser chrome, restore
   // the actual baseline content dimensions rather than passing a drift on.
   await s.send('Emulation.clearDeviceMetricsOverride');
   await s.send('Page.navigate',{url:ctx.url});
-  await wait(ctx,"document.readyState === 'complete' && !!document.getElementById('session-list') && !document.querySelector('.next-app')",'old web layout restored');
+  await wait(ctx,"document.readyState === 'complete' && !!document.querySelector('.next-app')",'root layout restored');
   try {
     await clearAndSettle(s,baseline.viewport,{timeoutMs:2000});
   } catch (error) {
@@ -109,7 +109,7 @@ async function restoreFixtureBaseline(ctx, baseline, restoreNextAfterNavigation)
     Object.entries(baseline.storage).filter(([key]) => key.startsWith('pentacle.next.'))
   ));
   if (restoreNextAfterNavigation) {
-    // Next can write on page exit. Reapply only its keys once the old Web page has settled.
+    // Next can write on page exit. Reapply only its keys once the root page has settled.
     await s.eval(`(() => {
       const expected = ${nextStorage};
       for (const key of Object.keys(localStorage).filter(k => k.startsWith('pentacle.next.'))) {
@@ -131,7 +131,7 @@ async function restoreFixtureBaseline(ctx, baseline, restoreNextAfterNavigation)
     return true;
   })()`, 'viewport, media and Next storage restored', restoreNextAfterNavigation ? Math.max(ctx.timeoutMs, 120000) : ctx.timeoutMs);
 }
-function isolated(run, { width = 1440, restoreNextAfterNavigation = false } = {}) {
+function isolated(run, { width = 1440, restoreNextAfterNavigation = true } = {}) {
   return async ctx => {
     await wait(ctx, `location.origin === ${JSON.stringify(new URL(ctx.url).origin)} && document.readyState === 'complete'`, 'initial web origin loaded');
     const baseline = await saveFixtureBaseline(ctx);
@@ -580,4 +580,4 @@ const phone = isolated(async ctx => {
   await wait(ctx, shown('[data-pane=chat] .slot-chat-send-status .stream'), 'phone send status visible');
 }, { width: 440 });
 
-module.exports = { switching, head, renaming, deleting, headerTools, headerCover, headerSnapshot, headerBareSnapshot, unread, work, sendStatus, sendDelivery, phone };
+module.exports = { command, switching, head, renaming, deleting, headerTools, headerCover, headerSnapshot, headerBareSnapshot, unread, work, sendStatus, sendDelivery, phone };
