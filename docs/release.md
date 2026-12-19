@@ -1,20 +1,90 @@
-# Desktop install and put-back draft
+# Shared web release and recovery
 
-Prerequisites: the exact candidate is merged or otherwise accepted for promotion; the one independent final QA has accepted it; the hosted desktop gate and release rehearsal are green; the FD has granted the installation window. Resolve all private paths and service values from the private deployment configuration. Confirm the candidate SHA and that the config and profile are finalized, private and readable.
+The web repository owns the browser and Node host. The daemon stays on its own release. This procedure upgrades one existing macOS LaunchAgent behind the current HTTPS identity proxy. It never creates a production job, changes a proxy mapping, edits a profile or deletes an old package.
 
-1. Capture the pre-install readback from the accepted candidate with `node scripts/desktop-probe.cjs before "$PRIVATE_CONFIG"`, saving the receipt as `before-receipt.json` next to the private deployment config, with mode 0600 inside a private directory. Verify its `ok` and `live` verdicts and retain its digests.
-2. Run `python3 scripts/desktop-release.py install "$PRIVATE_CONFIG" "$CANDIDATE_CHECKOUT" "$CANDIDATE_SHA"`. The release command performs collision and ownership checks before service mutation, builds an immutable release, records its preimages privately and verifies its job, listener and publication.
-3. Run the installed release's `scripts/desktop-probe.cjs after "$PRIVATE_CONFIG" "$BEFORE_RECEIPT" "$CANDIDATE_SHA"`. Require every verdict to pass. Record the digest-only result and the candidate/release identity; do not copy private configuration values into the receipt.
-4. On a failed install or readback, stop promotion and run `python3 scripts/desktop-release.py rollback "$PRIVATE_CONFIG"` if transaction state remains. The script verifies ownership before restoring the previous release or removing a first release's own job, plist and publication. If ownership cannot be proven, stop and route the conflict to the FD; do not clear another service or mapping.
+## Rehearse before requesting a window
 
-Preimages are the private transaction state, prior plist bytes and prior owned publication mapping; for a first release the recorded preimages are absence. The before receipt binds the existing web and daemon identities and liveness. A successful source build alone is not a deployed readback. This draft is not an installation authorization.
+Use a clean checkout of the accepted web commit with Node 22, Python 3.13, npm, OpenSSL, tmux and lsof. Keep npm lifecycle scripts enabled so the Darwin terminal helper is executable. Require the hosted `unit-and-build`, `desktop-gate` and `native-release-rehearsal` results. The hosted archive tests require GitHub-hosted runners and the checkout path supplied by the workflow. Do not emulate those environment variables locally.
 
-The private deployment config must remain unchanged until put-back; ownership verification depends on it. For an upgrade put-back, the current profile must pass the previous release’s host validation before any change. If it is missing or invalid, the command refuses without changing the service or publication; the profile owner repairs it. First-release removal does not require the profile.
+Run the following from the checkout on the serving Mac, in a disposable login context with no private configuration or provider credentials.
 
-The service serves the new web at `/next/` and redirects `/` there. Its copied shell bridge and host use the configured desktop origin; the existing web host retains its own origin and legacy routes until retirement.
+```sh
+npm ci
+npm run build:web
+node --test scripts/desktop-probe.test.cjs scripts/desktop-probe-integration.test.cjs
+python3 scripts/desktop-release-test.py --disposable-macos
+```
 
-Builds install locked dependencies without lifecycle scripts, then rebuild the locked native terminal dependency before the web build.
+The local Mac rehearsal creates a unique label, alternate loopback ports, private temporary home and runtime, placeholder operator, isolated tmux server, synthetic daemon protocol fixture and local TLS proxy. It stages the exact Git archive and builds a distinct previous package with the legacy CLI. It checks a real native spawn, marker and exit, then exercises create, resize, write, read and exit over `/cc`. It switches, restarts, corrupts one served bundle response, proves automatic recovery, switches again and executes the saved put-back. Require changed PIDs, restored descriptor bytes, build ID, bundle and injected entry, accepted and refused viewers, matching history after reconnect, unchanged daemon and complete cleanup. Retain the receipt and command exit codes privately. The synthetic daemon complements the pinned daemon and browser gates. Linux developers can run `python3 scripts/desktop-release-test.py --loopback` after the build for a local fixture with simulated job control and synthetic SHAs. Only the Mac run exercises launchd.
 
-Rollback records each ownership, mutation and verification step in a private transaction journal, including command exit status and stderr. The journal and the private before receipt remain outside the release tree. Use the reviewed, clean caller checkout as the working directory, even if invoking the rollback script from an installed release; the continuity checker is loaded only from that caller checkout after cleanup. The checkout must be clean and tree-equal to the reviewed candidate, with its locked `ws` dependency installed in the checkout; the checker must be tracked there and outside the release root.
+## Prepare the real switch
 
-A first-release rollback verifies that its job, listener, publication, plist and release root are absent. Upgrade rollback verifies the owned previous release and publication. The final result is `pass` only when the applicable desktop readback and the existing web/daemon continuity check against the private before receipt both pass. `fail` identifies the unsuccessful step. `continuity_unproven` has a distinct nonzero exit when cleanup completed but the private profile, receipt or trusted caller checker is unavailable. Missing profile never prevents first-release cleanup. A service-removal status of 113 is accepted only after a separate absent-service readback. After a permitted removal, rollback polls that readback while the owned job finishes exiting. The provisional 113 confirmation, every readback and every pause share one deadline; a readback that stalls or reports after it fails, and once the job has been seen still present, a readback the deadline cuts off reports the rollback as not verified; it never repeats the removal and fails on a foreign service descriptor, an unexpected status or persistent presence. An upgrade stops the previous job the same way before it activates the new release. The after readback binds the desktop daemon snapshot to the unchanged serving runtime recorded before installation; equality to the pinned daemon checkout is enforced by the hosted fixture gate.
+The release owner coordinates the web, phone, Threads and daemon windows with the front desk. Before activation record the recovery owner, the rehearsed 15-second job exit and 60-second listener deadlines, final review, CI, merged SHA and fresh runtime identity. Stop on drift or a missing receipt. Keep the existing host serving until the window is granted.
+
+Use a fresh private transaction directory outside both releases and served data. Set `HOST_CONFIG` to its absolute, canonical JSON file. Use owner-only directories (0700), files (0600) and no symlinks. Keep the existing executable profile untouched. Supply a release-local data-only mapping for the new host, outside the immutable app, using the existing separate credential. Use `module.exports = <JSON>;` with `chatStream.url` naming the existing local daemon by IPv4 loopback and port, `chatStream.tokenPath` naming the separate credential, and `dashboards.catalogRoot` and `dashboards.designLibraryRoot` naming the existing data directories. Keep private server modules outside served data. Never copy these inputs into Git, the package or public evidence.
+
+The JSON combines the validated host settings with deployment metadata.
+
+| Fields | Required values |
+| --- | --- |
+| `bind`, `port`, `origin`, `https_port` | Existing IPv4 loopback address, listener port, bare HTTPS origin and public port |
+| `identity`, `allowed_login`, `operator_login` | `tailscale` and the same single existing login in both fields |
+| `legacy_profile` | Absolute path from the existing `--profile` argument. The legacy file must be regular, single-link, mode 0444, with a 0555 parent, both owned by the service user. No symlinks |
+| `profile`, `credential` | Separate canonical paths to the private data-only mapping and existing credential |
+| `label`, `plist`, `release_root` | Existing label, absolute plist path and absolute parent of the immutable `<full-sha>-web` directories |
+| `node`, `npm`, `launchctl`, `lsof`, `tailscale` | Absolute tool paths. Node must match the loaded job |
+| `probe_stream` | An authorized, quiet session with existing history. Use a different controlled stream for the send journey |
+
+**The release owner must verify equivalence before staging or changing the job.** Compare the mapped settings with the authorized private inventory, including host IDs and routing, daemon endpoint and credential, identity and origin, features, local and remote readers, dashboard catalog, private boards and their server modules, and Design root. Confirm that the legacy descriptor uses exactly `--profile`, `--bind`, `--port`, `--auth`, `--allow-login`, `--operator-login` and `--origin`. Do not execute, import, copy or chmod the legacy profile to make the mapping. Stop if any setting is unaccounted for.
+
+After that review, privately record `equivalence.json` beside the config with mode 0600. Replace each placeholder with the lowercase SHA-256 of the exact file bytes, including any final newline. Hash the legacy file in place. These are explicit owner confirmations. The tool cannot determine semantic equivalence from hashes.
+
+```json
+{
+  "settings_verified": true,
+  "boards_verified": true,
+  "credential_verified": true,
+  "sha256": {
+    "legacy_profile": "<existing profile digest>",
+    "config": "<host config digest>",
+    "profile": "<data-only mapping digest>",
+    "credential": "<existing credential digest>"
+  }
+}
+```
+
+Read `launchctl print` for the precise GUI job, the actual plist, listening PID and owner, authenticated health and bundle. Set `OLD_SHA` from those consistent observations and `WEB_SHA` to the full accepted web commit. Ignore staging aliases. Set `CHECKOUT` to the reviewed checkout. Keep it and both immutable packages available throughout recovery.
+
+```sh
+umask 077
+cd "$CHECKOUT"
+python3 scripts/desktop-release.py stage "$HOST_CONFIG" "$CHECKOUT" "$WEB_SHA"
+python3 scripts/desktop-release.py prepare "$HOST_CONFIG" "$OLD_SHA" "$WEB_SHA"
+```
+
+Staging uses a fresh Git archive in `<release_root>/<WEB_SHA>-web/app`, stamps the SHA, installs the lockfile, builds and tests native PTY, writes the asset manifest beside the app and removes write permissions. Never reuse a partial directory. Preparation validates the candidate and maps the current server arguments to `--config` only if all seven arguments match and the reviewed input digests agree. It preserves the other plist keys. The original job keeps its own profile and arguments for recovery. Resolve divergent settings with the host owner before proceeding.
+
+Inspect the private `staged.json`, `transaction.json` and executable `put-back` beside the config. The transaction contains the exact previous plist, both tree fingerprints, external input fingerprints, loaded descriptor digest, listener owner and PID, health, asset hashes and daemon welcome identity. Keep the entire journal private. Never use an old transaction for another release.
+
+## Switch and verify
+
+During the granted window run the following from the reviewed checkout.
+
+```sh
+python3 scripts/desktop-release.py switch "$HOST_CONFIG"
+python3 scripts/desktop-release.py verify "$HOST_CONFIG"
+```
+
+The switch rechecks the preimage, boots out only the owned job, waits for exit, repoints the working directory and server argument, then bootstraps and binds a new PID to the configured listener. The readback checks authenticated HTTPS, direct loopback health, identity refusals, root bytes, query-preserving redirects, retired routes, config projection, asset hashes, dashboard and Design samples, socket origin, history and reconnect. It compares the direct daemon welcome and socket runtime independently of the web SHA and CI pin. Require the journal phase `active` and review timings.
+
+On the original URL also verify the browser and phone journeys. Follow a direct chat link, send one controlled message, match one reply, reconnect without duplicates and check retained preferences. Verify the operator dashboard, a disposable terminal session and unchanged mobile and daemon service. Record digest-only results. The command does not send chat messages or establish mobile continuity.
+
+## Put back immediately on failure
+
+A failed activation or post-switch verification attempts restoration automatically. On any missing proof, unexpected identity, failed journey or timeout, check the private journal. If restoration is still needed, run the saved executable once.
+
+```sh
+"$(dirname "$HOST_CONFIG")/put-back"
+```
+
+It checks unchanged external inputs, the previous package and current job ownership, restores the exact plist and mode, starts the previous app and repeats the readbacks. Require `restored`, matching original served bytes and history, the original proxy, a verified listener and unchanged daemon. Repeat the browser, terminal and mobile checks. If ownership is unclear, an input changed or recovery fails, halt, preserve both releases and all evidence and notify the front desk immediately. Never boot out a foreign job. Keep the prior package until the release owner confirms live acceptance and separately authorizes retirement.

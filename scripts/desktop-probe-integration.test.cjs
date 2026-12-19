@@ -26,7 +26,7 @@ test('releaseIdentity reads the real built client range and checks live host hea
   assert.equal(health.max_protocol_version, metadata.max_protocol_version);
 });
 
-test('real built host health reports the desktop client range without daemon schema', async t => {
+test('real built host health reports the desktop client range with pinned daemon schema', async t => {
   const root = path.join(__dirname, '..');
   const metadata = JSON.parse(fs.readFileSync(path.join(root, 'renderer/dist/web/build-commit.json')));
   const source = fs.readFileSync(path.join(root, 'main/chat_stream_client.js'), 'utf8');
@@ -47,5 +47,9 @@ test('real built host health reports the desktop client range without daemon sch
   assert.equal(health.release_sha, metadata.build_commit);
   assert.equal(health.min_protocol_version, metadata.min_protocol_version, 'health minimum must match built client range');
   assert.equal(health.max_protocol_version, metadata.max_protocol_version, 'health maximum must match built client range');
-  assert.equal(health.schema_version, null);
+  assert.equal(health.schema_version, require('../config/pentacle-daemon-pin.json').schema_version);
+});
+
+test('native node-pty can spawn, read a marker and exit', async () => {
+  await require('./desktop-pty.cjs').nativePty();
 });

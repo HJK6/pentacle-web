@@ -110,6 +110,7 @@ function assetMessage(type, args) {
   if (a.session_name !== undefined) payload.session_name = a.session_name;
   if (a.sessionName !== undefined) payload.session_name = a.sessionName;
   if (a.asset_id !== undefined) payload.asset_id = a.asset_id;
+  if (a.expected_revision !== undefined) payload.expected_revision = a.expected_revision;
   if (a.assetId !== undefined) payload.asset_id = a.assetId;
   if (a.spec_id !== undefined) payload.spec_id = a.spec_id;
   if (a.specId !== undefined) payload.spec_id = a.specId;
@@ -130,27 +131,11 @@ function _backoff(attempt) {
   return (base + jitter) * 1000;
 }
 
-// Resolve this host's build SHA from available release metadata:
-//  1. an explicit `pentacleBuildSha` in package.json;
-//  2. a deployed web release — built with `git archive <sha>`, which has no
-//     `.git` and no packaged metadata, so `build-sha.txt` carries the SHA via
-//     the `export-subst` rule in `.gitattributes`;
-//  3. a source checkout (dev / E2E gate) — fall back to `git rev-parse HEAD`.
-// Returns a 40-char lowercase SHA, or '' when none is resolvable.
+const { sourceCommit } = require('../lib/web_source.cjs');
+
 function resolveBuildSha() {
-  const fromPackage = String(require('../package.json').pentacleBuildSha || '').trim();
-  if (/^[0-9a-f]{40}$/.test(fromPackage)) return fromPackage;
-  try {
-    const stamped = fs.readFileSync(path.resolve(__dirname, '..', 'build-sha.txt'), 'utf8').trim();
-    if (/^[0-9a-f]{40}$/.test(stamped)) return stamped;
-  } catch (_) { /* no export-subst stamp in a source checkout */ }
-  try {
-    const fromGit = execFileSync('git', ['-C', path.resolve(__dirname, '..'), 'rev-parse', 'HEAD'], {
-      encoding: 'utf8',
-    }).trim();
-    if (/^[0-9a-f]{40}$/.test(fromGit)) return fromGit;
-  } catch (_) { /* git unavailable */ }
-  return '';
+  try { return sourceCommit(); }
+  catch { return ''; }
 }
 
 class ChatStreamClient {
@@ -162,6 +147,7 @@ class ChatStreamClient {
     this._events = [];
     this._drafts = {};
     this._sessions = [];
+    this._sessionsFromInventory = false;
     this._capabilities = {};
     this._hostedDashboardPolicy = null;
     this._schedules = [];
@@ -229,6 +215,9 @@ class ChatStreamClient {
       // Chat views fetch their own history with requestStreamEvents instead.
       events: includeEvents ? this._events.slice(-500) : [],
       drafts: { ...this._drafts },
+      // A new tab may never get a duplicate of the latest inventory. Preserve
+      // its origin so the tab can compare the next push on this connection.
+      sessions_from_inventory: this._sessionsFromInventory,
       // Inventories contain active sessions. Summary wire rows omit persistence
       // status; preserve any explicit value, including null or closed.
       sessions: this._sessions.map(session => session && typeof session === 'object'
@@ -544,15 +533,16 @@ try {
     }
     if (!msg || typeof msg.request_id !== 'string') return false;
     const type = String(msg.type || '');
+    const pending = this._pending.get(msg.request_id);
     // `close` replies with `close.already_closed` (success) or an honest
     // `close.failed` (row left open); both must settle the pending promise.
     const isSendReceipt = type === 'send.result' || type === 'send.indeterminate';
-    const isOk = type.endsWith('.ok') || type.endsWith('.already_closed') || isSendReceipt;
+    const isOk = type.endsWith('.ok') || type.endsWith('.already_closed') || isSendReceipt
+      || (type === 'work_lanes.show.delta' && pending?.prefix === 'work_lanes.show');
     const isError = type.endsWith('.error') || type.endsWith('.failed');
     if (!isOk && !isError) return false;
     const upload = this._uploadRefusals?.get(msg.request_id);
     if (isError && upload) upload.error = msg;
-    const pending = this._pending.get(msg.request_id);
     if (!pending) return false;
     if (pending.prefix === 'send.receipt.get' && !['send.receipt.get.ok', 'send.receipt.get.error'].includes(type)) {
       if (isSendReceipt) { this._forwardFrame(msg); return true; }
@@ -1036,7 +1026,7 @@ try {
     });
   }
 
-  async requestStreamEvents({ streamId, generation, limit, beforeDaemonSeq, chunkLimit } = {}) {
+  async requestStreamEventsRaw({ streamId, generation, limit, beforeDaemonSeq, chunkLimit } = {}) {
     const stream_id = String(streamId || '');
     if (!stream_id) {
       return { ok: false, error: 'streamId is required' };
@@ -1048,8 +1038,15 @@ try {
     payload.limit = effectiveLimit;
     if (Number.isFinite(beforeDaemonSeq)) payload.before_daemon_seq = Number(beforeDaemonSeq);
     if (Number.isFinite(chunkLimit)) payload.chunk_limit = Number(chunkLimit);
+    return this.sendCommand(payload, 'request_stream_events', { rawResponse: true });
+  }
+
+  async requestStreamEvents({ streamId, generation, limit, beforeDaemonSeq, chunkLimit } = {}) {
+    const stream_id = String(streamId || '');
+    const effectiveLimit = Number.isFinite(limit) ? Math.min(Number(limit), HISTORY_REQUEST_MAX_EVENTS) : HISTORY_REQUEST_MAX_EVENTS;
     try {
-      const reply = await this.sendCommand(payload, 'request_stream_events');
+      const reply = await this.requestStreamEventsRaw({ streamId, generation, limit, beforeDaemonSeq, chunkLimit });
+      if (reply?.ok === false) return reply;
       const events = Array.isArray(reply?.events) ? reply.events : [];
       // The lifecycle the daemon read this history from; older daemons omit it.
       const generationField = typeof reply?.session_generation === 'string' && reply.session_generation
@@ -1068,11 +1065,13 @@ try {
   }
 
   /** Read first-class lane detail without reshaping the daemon's reply. */
-  workLanesShow(laneId, { goalId, membersAfter, membersLimit } = {}) {
+  workLanesShow(laneId, { goalId, membersAfter, membersLimit, changedAfter, eventsAfter } = {}) {
     const payload = { type: 'work_lanes.show', lane_id: laneId };
     if (goalId !== undefined && goalId !== null) payload.goal_id = goalId;
     if (membersAfter !== undefined && membersAfter !== null) payload.members_after = membersAfter;
     if (membersLimit !== undefined && membersLimit !== null) payload.members_limit = membersLimit;
+    if (changedAfter !== undefined && changedAfter !== null) payload.changed_after = changedAfter;
+    if (eventsAfter !== undefined && eventsAfter !== null) payload.events_after = eventsAfter;
     return this.sendCommand(payload, 'work_lanes.show', { rawResponse: true, timeoutMs: 120000 });
   }
 
@@ -1176,6 +1175,16 @@ try {
     return this.sendCommand(payload, 'prompt.list');
   }
 
+  promptSnooze({ question_id, until } = {}) {
+    return this.sendCommand({ type: 'prompt.snooze', question_id, until }, 'prompt.snooze');
+  }
+
+  // secret.put: the values of a secret entry card, to the daemon's store. Nothing here logs the payload.
+  secretPut({ question_id, values } = {}) {
+    // The store writes can be slow; a reply that never comes leaves the outcome unknown, not failed.
+    return this.sendCommand({ type: 'secret.put', question_id, values }, 'secret.put', { timeoutMs: 90000 });
+  }
+
   notificationResolve(args) {
     const a = args && typeof args === 'object' ? args : {};
     const payload = {
@@ -1218,6 +1227,9 @@ try {
 
   assetGet(args) {
     const payload = assetMessage('asset.get', args);
+    if (args?.report_schema === 2) {
+      Object.assign(payload, { report_schema: 2, client_name: args.client_name, client_build: args.client_build });
+    }
     return this.sendCommand(payload, 'asset', { timeoutMs: this._assetRpcTimeoutMs });
   }
 
@@ -1227,10 +1239,20 @@ try {
     return this.sendCommand(payload, 'asset', { timeoutMs: this._assetRpcTimeoutMs });
   }
 
+  assetSectionAccept(args) {
+    const payload = assetMessage('asset.section.accept', args);
+    return this.sendCommand({ ...payload, section_id: args.section_id, accepted: args.accepted }, 'asset');
+  }
+
+  assetReviewSubmit(args) {
+    const payload = assetMessage('asset.review.submit', args);
+    return this.sendCommand({ ...payload, question_id: args.question_id, submit_id: args.submit_id }, 'asset');
+  }
+
   assetCommentAdd(args) {
     const a = args && typeof args === 'object' ? args : {};
     const payload = assetMessage('asset.comment.add', a);
-    for (const key of ['section_id', 'block_id', 'run_index', 'excerpt', 'body', 'author', 'parent_comment_id', 'comment_id']) {
+    for (const key of ['section_id', 'block_id', 'part', 'run_index', 'excerpt', 'body', 'author', 'parent_comment_id', 'comment_id']) {
       if (a[key] !== undefined) payload[key] = a[key];
     }
     return this.sendCommand(payload, 'asset');
@@ -1408,6 +1430,7 @@ try {
 
   _setConnected(connected) {
     const next = !!connected;
+    if (!next) this._sessionsFromInventory = false;
     if (this.connected !== next) {
       this.connected = next;
       this._stateVersion += 1;
@@ -1573,13 +1596,13 @@ try {
     try {
       ws = new WebSocket(url);
     } catch (e) {
-      console.error('[ChatStream] constructor error:', e.message);
+      console.error('[ChatStream] connection setup failed');
       this._scheduleReconnect();
       return;
     }
     this._ws = ws;
     this._handshakeState = 'idle';
-    perf.record('chat-stream:ws-connect-attempt', { url, attempt: this._reconnectAttempt });
+    perf.record('chat-stream:ws-connect-attempt', { attempt: this._reconnectAttempt });
     ws.on('open', () => {
       perf.record('chat-stream:ws-open');
       this._setConnected(false);
@@ -1673,6 +1696,7 @@ try {
         this._events = Array.isArray(msg.events) ? msg.events.slice(-this._recentLimit) : [];
         this._drafts = msg.drafts || {};
         this._sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+        this._sessionsFromInventory = false;
         this._capabilities = msg.capabilities && typeof msg.capabilities === 'object' ? { ...msg.capabilities } : {};
         this._hostedDashboardPolicy = msg.hostedDashboardPolicy || null;
         this._workLanes = msg.work_lanes && typeof msg.work_lanes === 'object' ? msg.work_lanes : null;
@@ -1706,8 +1730,9 @@ try {
           this._limitsHealth = health.value;
         }
       } else if (msg.type === 'session.inventory' && Array.isArray(msg.sessions)) {
-        this._forwardFrame(msg);
         this._sessions = msg.sessions;
+        this._sessionsFromInventory = true;
+        this._forwardFrame(msg);
       } else if (msg.type === 'work_lanes.inventory' && Array.isArray(msg.lanes)) {
         this._workLanes = msg;
         this._forwardFrame(msg);
@@ -1757,7 +1782,7 @@ try {
     });
     ws.on('error', (err) => {
       if (ws !== this._ws) return;
-      console.error('[ChatStream] WS error:', err.message);
+      console.error('[ChatStream] connection failed');
     });
   }
 

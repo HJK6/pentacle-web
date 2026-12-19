@@ -17,7 +17,7 @@ const ids = { assistant: 'fixture:assistant', first: 'fixture:one', second: 'fix
 
 function start({ decode = async () => {} } = {}) {
   const dom = new JSDOM('<!doctype html><main id="app"></main>', {
-    url: 'https://fixture.invalid/next/', runScripts: 'outside-only', pretendToBeVisual: true,
+    url: 'https://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
   });
   const { window } = dom;
   window.innerWidth = 1440;
@@ -61,7 +61,7 @@ function start({ decode = async () => {} } = {}) {
     '../sidebar_filter': { filterSidebarSessions: rows => rows },
     '../workspace_layout': { uniqueAssistantComposite: rows => rows[0] },
     './lane_reads': { createLaneReads: () => ({ subscribe: noop }) },
-    './questions': { createQuestions: () => ({ subscribe: noop, update: noop }) },
+    './questions': { createQuestions: () => ({ subscribe: noop, update: noop, mountCard: noop, leaveCard: noop, openCard: noop, showQuestion: noop }) },
     './question_notifications': { createQuestionNotifications: () => ({ frame: noop, refreshIdentities: async () => {} }) },
     './lanes': { mountLanesCard: () => ({ render: noop }) },
     './design_viewer': {
@@ -135,7 +135,7 @@ test('real entry clears pictures and Design on switching, and rail exits a pictu
     click('.pane .slot-chat-media-button');
     assert.ok(find('.design-card[hidden]'));
     assert.equal(closes(), 1);
-    assert.equal(dom.window.location.pathname, '/next/');
+    assert.equal(dom.window.location.pathname, '/');
     click('.rail [aria-label="Dashboards"]');
     click('.popover [aria-label="Design"]');
     assert.ok(find('.picture-card[hidden]'));

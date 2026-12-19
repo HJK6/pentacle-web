@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { delimiter, resolve } from 'node:path';
+import { dirname } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import {
@@ -12,18 +12,10 @@ import {
 import * as F from './e2e/lib/next_lanes_fixtures.js';
 
 const PROJECTOR_ORACLE = `
-import json, sys, types
-try:
-    import yaml
-except ModuleNotFoundError:
-    # The projection path does not parse YAML. Keep the oracle runnable in the
-    # source-only test environment where the optional parser dependency is absent.
-    yaml = types.ModuleType("yaml")
-    yaml.SafeLoader = type("SafeLoader", (), {})
-    yaml.BaseLoader = type("BaseLoader", (), {})
-    yaml.AliasEvent = type("AliasEvent", (), {})
-    yaml.load = lambda *args, **kwargs: None
-    sys.modules["yaml"] = yaml
+import json, sys
+from pathlib import Path
+import work_lanes_projection
+assert Path(work_lanes_projection.__file__).resolve() == Path(sys.argv[1]).resolve() / 'work_lanes_projection.py'
 from work_lanes_projection import page_lane_detail, project_lane
 value = json.load(sys.stdin)
 projected = project_lane(value["lane"], None, value["now_iso"], index_available=True,
@@ -38,11 +30,9 @@ print(json.dumps({"projection": projected, "page": page, "goal_page": goal_page}
 `;
 
 function runDaemonProjector(input: unknown): { projection: any; page: any; goal_page: any } {
-  const paths = [resolve(process.cwd(), 'services/chat-stream-v2'), resolve(process.cwd(), 'services'), process.env.PYTHONPATH]
-    .filter((value): value is string => Boolean(value));
-  const result = spawnSync(process.env.PYTHON || 'python3', ['-c', PROJECTOR_ORACLE], {
+  const service = dirname(dirname(require('./daemon-fixtures.cjs')));
+  const result = spawnSync(process.env.PYTHON || 'python3', ['-P', '-c', PROJECTOR_ORACLE, service], {
     input: JSON.stringify(input), encoding: 'utf8', timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
-    env: { ...process.env, PYTHONPATH: paths.join(delimiter) },
   });
   assert.equal(result.status, 0, result.stderr || result.error?.message || 'daemon projector oracle exited without status');
   return JSON.parse(result.stdout) as { projection: any; page: any; goal_page: any };

@@ -1,4 +1,6 @@
 {
   "repository": "HJK6/pentacle",
-  "commit": "05cbf4d02702efdd29b9a3d7d011835dbb21e942"
+  "commit": "d02c27fac9f8cd78f6ea44a1f2eb2adc40c569c1",
+  "schema_version": 2,
+  "previous_commit": "4424e73d53868ea17b68c653b9336cfae714902d"
 }

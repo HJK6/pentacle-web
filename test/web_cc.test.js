@@ -125,6 +125,7 @@ test('chat send/spawn reach the bridge with the right method and host mapping', 
   cc.chatSpawn('claude');
   cc.chatSpawn('codex', 'host-a.example');
   cc.chatSpawnV2({ host: 'local', provider: 'claude' });
+  cc.chatSpawnV2({ host: 'local', provider: 'claude', account: 'restricted' });
   cc.chatSend(undefined, 'sess', 'hi');
   cc.chatSend('host-a.example', 'sess2', 'yo');
   cc.chatInterrupt(undefined, 'sess');
@@ -134,6 +135,7 @@ test('chat send/spawn reach the bridge with the right method and host mapping', 
     ['chat-stream:spawn', ['claude', 'local']],
     ['chat-stream:spawn', ['codex', 'host-a.example']],
     ['chat-stream:spawn', [{ host: 'local', provider: 'claude' }]],
+    ['chat-stream:spawn', [{ host: 'local', provider: 'claude', account: 'restricted' }]],
     ['chat-stream:send', ['local', 'sess', 'hi']],
     ['chat-stream:send', ['host-a.example', 'sess2', 'yo']],
     ['chat-stream:interrupt', ['local', 'sess', undefined]],

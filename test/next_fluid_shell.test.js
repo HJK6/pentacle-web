@@ -21,7 +21,6 @@ function openShell(t, width = 1440, storedRail = null, storageUnavailable = fals
   if (storageUnavailable) Object.defineProperty(window, 'localStorage', {
     get() { throw new window.DOMException('Storage unavailable', 'SecurityError'); },
   });
-  configure(window);
   window.requestAnimationFrame = fn => setImmediate(fn);
   window.ResizeObserver = class { observe() {} disconnect() {} };
   if (!window.HTMLElement.prototype.setPointerCapture) {
@@ -87,6 +86,7 @@ function openShell(t, width = 1440, storedRail = null, storageUnavailable = fals
     getBuild: async () => window.servedBuild || null, reloadApp: () => calls.push(['reload']),
   };
   if (wire) { rows.length = 0; Object.assign(window.cc, wire); }
+  configure(window);
   onData = (slot, data) => ptyData?.(slot, data);
   window.Function('require', fs.readFileSync(entry,'utf8'))(id => {
     if (id === '../web_cc') return { installWebCc() {} };
@@ -177,7 +177,7 @@ test('fluid shell sidebar reads storage and mark preserves the hidden chat benea
   assert.equal(mark.getAttribute('aria-pressed'),'true');
   assert.equal(s.$('.assistant-overlay').hidden,false);
   assert.equal(s.shown().length,2);
-  s.$('[aria-label="Keep Fixture Assistant on screen"]').click();
+  s.$('[aria-label="Put Fixture Assistant on the page"]').click();
   assert.equal(s.shown().length,1);
   assert.equal(s.shown()[0].querySelector('.thread-inner').dataset.streamId,'fixture:b');
 });
@@ -205,7 +205,7 @@ test('narrow Keep puts Assistant on stage without losing the session in Chats', 
   s.choose('a');
   s.$('.rail .brand').click();
   assert.equal(s.$('.assistant-overlay').hidden, false);
-  s.$('[aria-label="Keep Fixture Assistant on screen"]').click();
+  s.$('[aria-label="Put Fixture Assistant on the page"]').click();
   assert.equal(s.$('[data-pane=assistant]').hidden, false);
   assert.equal(s.shown().length, 0);
   s.choose('a');
@@ -402,8 +402,9 @@ test('a chat opens on its latest 120 rows and each earlier step adds 48 above th
   const select = s.window.PentacleChatStore.selectSessionDetail;
   s.window.PentacleChatStore.selectSessionDetail = (id, options) => {
     if (id !== 'fixture:a') return select(id, options);
-    shown = Math.min(total, options.visibleCount);
-    return { transcriptItems: Array.from({ length: shown }, (_, i) => ({ id: 'm' + (total - shown + i) })), remainingCount: total - shown };
+    const count = options.visibleCount === 'all' ? total : Math.min(total, options.visibleCount);
+    if (options.visibleCount !== 'all') shown = count;
+    return { transcriptItems: Array.from({ length: count }, (_, i) => ({ id: 'm' + (total - count + i) })), remainingCount: total - count };
   };
   s.window.PentacleChatView.renderTranscriptTimelineHtml = detail => `<p>${detail?.transcriptItems?.length ?? 0} rows</p>`;
   const thread = s.$('[data-pane=chat] .thread');
@@ -412,6 +413,9 @@ test('a chat opens on its latest 120 rows and each earlier step adds 48 above th
   s.update();
   assert.equal(shown, 120);
   assert.match(s.$('[data-pane=chat] .thread-inner').textContent, /120 rows/);
+  thread.scrollTop = 500; thread.dispatchEvent(new s.window.Event('scroll'));
+  thread.scrollTop = 20; thread.dispatchEvent(new s.window.Event('scroll'));
+  assert.equal(shown, 120, 'scrolling near the top does not expand history');
   thread.scrollTop = 500; thread.dispatchEvent(new s.window.Event('scroll'));
   const earlier = () => s.$('[data-pane=chat] .next-history-earlier');
   earlier().click();
@@ -597,7 +601,7 @@ test('title switching trades two sessions with draft and scroll, resetting both 
 });
 
 test('rename suppresses Escape/blur saves, rejects empty names and rolls back a refusal; confirm closes the right seat', async t => {
-  const s = openShell(t);
+  const s = retirementShell(t);
   await flush(); s.choose('a'); s.choose('b');
   s.$('[aria-label=Chats]').click();
   const row = id => s.$(`.next-chat-row:has([data-stream-id="fixture:${id}"])`);
@@ -629,7 +633,9 @@ test('rename suppresses Escape/blur saves, rejects empty names and rolls back a 
 });
 
 test('an open chat renames and deletes from its header with the list rules and confirm', async t => {
-  const s = openShell(t);
+  const s = retirementShell(t);
+  const a = s.rows.find(row => row.session_name === 'a');
+  a.session_generation = 'first';
   await flush(); s.choose('a'); s.choose('b');
   const head = pane => s.$(`[data-pane=${pane}] .card-head`);
   const key = (el, key) => el.dispatchEvent(new s.window.KeyboardEvent('keydown',{key,bubbles:true}));
@@ -660,6 +666,15 @@ test('an open chat renames and deletes from its header with the list rules and c
   assert.deepEqual(JSON.parse(JSON.stringify(s.calls.filter(c => c[0] === 'close'))), [['close', 'local', 'a', {operatorConfirm: true, force: true}]]);
   assert.equal(s.$('[data-pane=chat]').hidden, true, 'the deleted chat leaves the screen');
   assert.equal(s.$('[data-pane=chat2]').hidden, false, 'the other chat stays');
+  const current = () => s.window.PentacleChatStore.getState().sessions.find(row => row.session_name === 'a');
+  assert.equal(current(), undefined);
+  s.inventory();
+  assert.equal(current(), undefined, 'a lagging inventory cannot restore the deleted generation');
+  s.rows[s.rows.indexOf(a)] = { ...a, session_generation: 'second' };
+  s.inventory();
+  assert.equal(current()?.session_generation, 'second');
+  s.choose('a');
+  assert.equal(s.shown().length, 2);
 });
 
 test('a chat closed elsewhere leaves the screen; the other card stays', async t => {
@@ -682,6 +697,65 @@ test('a chat closed elsewhere leaves the screen; the other card stays', async t 
   assert.ok(!shown('fixture:b'), 'a chat whose row says closed closes its card');
   assert.ok(shown('fixture:a'));
   assert.equal(s.calls.filter(c => c[0] === 'close').length, 0, 'closing the card sends no close of its own');
+});
+
+test('queued retirement follows the closed stream, never a replacement in its seat', async t => {
+  const s = openShell(t);
+  await flush(); s.choose('a'); s.choose('b');
+  s.inventory();
+  s.frame({ type: 'session.inventory', sessions: s.rows.filter(row => row.session_name !== 'a') });
+  s.choose('c');
+  await flush();
+  assert.equal(s.$('[data-pane=chat] .thread-inner').dataset.streamId, 'fixture:c');
+  assert.equal(s.shown().length, 2);
+});
+
+function retirementShell(t, getState) {
+  const shell = openShell(t, 1440, null, false, window => {
+    window.structuredClone = structuredClone;
+    window.eval(chatCoreBundle);
+    t.after(() => window.PentacleChatStore.dispose());
+    if (getState) window.cc.getChatStreamState = getState;
+  });
+  for (const row of shell.rows) row.provider = 'claude';
+  return shell;
+}
+
+test('a delayed snapshot cannot overwrite a live inventory or undo retirement', async t => {
+  let resolve;
+  const s = retirementShell(t, () => new Promise(done => { resolve = done; }));
+  s.inventory(); s.choose('a');
+  const rows = () => s.window.PentacleChatStore.getState().sessions;
+  s.frame({ type: 'session.inventory', sessions: s.rows.filter(row => row.session_name !== 'a') });
+  resolve({ connected: true, sessions: s.rows });
+  await flush();
+  assert.equal(s.$('[data-pane=chat]').hidden, true);
+  assert.ok(!rows().some(row => row.session_name === 'a'));
+});
+
+test('a new generation survives queued removal, a stale closed row and a delayed Delete reply', async t => {
+  const s = retirementShell(t);
+  const a = s.rows.find(row => row.session_name === 'a');
+  a.session_generation = 'first';
+  await flush(); s.choose('a'); s.inventory();
+  let acknowledge;
+  s.window.cc.chatClose = () => new Promise(resolve => { acknowledge = resolve; });
+  s.$('[data-pane=chat] [aria-label=Delete]').click();
+  s.$('[data-pane=chat] .next-chat-confirm').click();
+  const closed = { ...a, status: 'closed' };
+  s.frame({ type: 'session.inventory', sessions: s.rows.filter(row => row !== a) });
+  s.rows[s.rows.indexOf(a)] = { ...a, session_generation: 'second' };
+  s.inventory(); await flush();
+  const pane = s.$('[data-pane=chat]');
+  assert.equal(pane.hidden, false, 'queued retirement');
+  s.frame({ type: 'session.inventory', sessions: s.rows.map(row => row.session_name === 'a' ? closed : row) });
+  await flush();
+  assert.equal(pane.hidden, false, 'old closed row');
+  acknowledge({ ok: true }); await flush();
+  assert.equal(pane.hidden, false, 'late close.ok');
+  assert.equal(s.window.PentacleChatStore.getState().sessions.find(row => row.session_name === 'a')?.session_generation, 'second');
+  s.$('.chats-button').click();
+  assert.ok(s.$('.popover [data-stream-id="fixture:a"]'));
 });
 
 test('a chat missing after a reconnect or in a snapshot is a new view, not a close', async t => {
@@ -967,4 +1041,461 @@ test('real bridge mismatch reaches open and late tabs and clears after compatibl
     assert.ok(!late.window.document.body.textContent.includes(copy));
     client._connect();
   }
+});
+
+test('chat copy writes the selected card id and Assistant can toggle full screen', async t => {
+  let copied;
+  const s = openShell(t, 1440, null, false, window => {
+    window.__PENTACLE_CONFIG__ = { hostIds: ['local', 'other'] };
+  });
+  s.window.cc.writeClipboard = async value => { copied = value; };
+  await flush(); s.choose('a');
+  const card = s.$('[data-pane=chat]');
+  const copy = card.querySelector('.next-chat-copy');
+  assert.equal(copy.getAttribute('aria-label'), 'Copy agent ID');
+  copy.click(); await flush();
+  assert.equal(copied, 'fixture:a'); assert.equal(copy.getAttribute('aria-label'), 'Copied');
+  assert.equal(copy.querySelector('path').getAttribute('d'),'M5 12.5l4.5 4.5L19 7.5');
+  const assistant = s.$('[data-pane=assistant]');
+  assistant.querySelector('[aria-label="Full screen"]').click();
+  assert.equal(card.hidden, true);
+  assistant.querySelector('[aria-label="Leave full screen"]').click();
+  assert.equal(card.hidden, false);
+});
+
+test('copy feedback belongs to the card selection and ignores a late write', async t => {
+  const writes = []; let settle;
+  const s = openShell(t);
+  s.window.cc.writeClipboard = id => { writes.push(id); return new Promise(resolve => { settle = resolve; }); };
+  await flush(); s.choose('a');
+  const copy = s.$('[data-pane=chat] .next-chat-copy');
+  copy.click(); copy.click(); assert.deepEqual(writes, ['fixture:a']);
+  s.$('[data-pane=chat] .next-chat-title').click();
+  s.$('.popover:not([hidden]) [data-stream-id="fixture:b"]').click();
+  assert.equal(copy.getAttribute('aria-label'), 'Copy agent ID');
+  s.$('[data-pane=chat] .next-chat-title').click();
+  s.$('.popover:not([hidden]) [data-stream-id="fixture:a"]').click();
+  assert.equal(copy.getAttribute('aria-label'), 'Copy agent ID');
+  settle(); await flush();
+  assert.equal(copy.getAttribute('aria-label'), 'Copy agent ID');
+});
+
+test('machine marks use the product sigils and react to a newly known host', async t => {
+  const esbuild = require('esbuild');
+  const bundle = esbuild.buildSync({ entryPoints:[require.resolve('../renderer/next/machine_sigil.ts')], bundle:true, format:'iife', globalName:'PentacleCosmic', platform:'browser', write:false }).outputFiles[0].text;
+  const s = openShell(t, 1440, null, false, window => { window.__PENTACLE_CONFIG__ = { hostIds:['local'], hostColors:{ local:'forest-green', other:'red' } }; window.eval(bundle); });
+  await flush(); s.choose('a');
+  let mark = s.$('[data-pane=chat] .next-chat-machine'); assert.equal(mark.hidden, true);
+  s.frame({type:'hosts.stats', hosts:{local:{},other:{}}});
+  mark = s.$('[data-pane=chat] .next-chat-machine'); assert.equal(mark.hidden, false);
+  assert.equal(mark.getAttribute('aria-label'),'Local'); assert.equal(mark.style.color,'');
+  const shape = svg => [...svg.querySelectorAll('*')].map(el => [el.localName, ...[...el.attributes].map(a=>[a.name,a.value])]);
+  assert.deepEqual(shape(mark.querySelector('svg')), shape(s.window.PentacleCosmic.machineSigil('djinni',{size:22,color:'currentColor'})));
+  s.rows.find(row=>row.stream_id==='fixture:b').host='other'; s.update(); s.choose('b');
+  const second=s.$('[data-pane=chat2] .next-chat-machine svg');
+  assert.deepEqual(shape(second),shape(s.window.PentacleCosmic.machineSigil('sun',{size:22,color:'currentColor'})));
+  assert.notDeepEqual(shape(second),shape(mark.querySelector('svg')));
+  s.frame({type:'hosts.stats',hosts:{local:{}}});
+  s.rows.find(row=>row.stream_id==='fixture:b').host='local'; s.update();
+  assert.equal(mark.hidden,true);
+});
+
+test('copy feedback is isolated per card and recovers after a refused write', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const s=openShell(t); const writes=[];
+  s.window.cc.writeClipboard=async id=>{writes.push(id); if(id==='fixture:b') throw Error('refused');};
+  await flush(); s.choose('a'); s.choose('b');
+  const a=s.$('[data-pane=chat] .next-chat-copy'), b=s.$('[data-pane=chat2] .next-chat-copy');
+  a.click(); b.click(); await flush();
+  assert.deepEqual(writes,['fixture:a','fixture:b']);
+  assert.equal(a.getAttribute('aria-label'),'Copied'); assert.equal(b.getAttribute('aria-label'),'Copy failed');
+  assert.equal(s.$('.popover').hidden,true);
+  t.mock.timers.tick(1199);
+  assert.equal(a.getAttribute('aria-label'),'Copied'); assert.equal(b.getAttribute('aria-label'),'Copy failed');
+  t.mock.timers.tick(1);
+  assert.equal(a.getAttribute('aria-label'),'Copy agent ID'); assert.equal(b.getAttribute('aria-label'),'Copy agent ID');
+});
+
+test('copy is hidden while renaming or creating and stays during delete confirmation', async t => {
+  const s=openShell(t); await flush(); s.choose('a');
+  const card=s.$('[data-pane=chat]'); const copy=card.querySelector('.next-chat-copy');
+  card.querySelector('[aria-label="Rename"]').click(); assert.equal(copy.hidden,true);
+  card.querySelector('.next-chat-edit').dispatchEvent(new s.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(copy.hidden,false);
+  card.querySelector('[aria-label="Delete"]').click(); assert.equal(copy.hidden,false);
+  card.querySelector('.next-chat-cancel').click();
+  card.querySelector('.next-chat-title').click(); s.$('.popover .next-chat-new').click();
+  assert.equal(copy.hidden,true); assert.equal(card.querySelector('.next-chat-machine').hidden,true);
+});
+
+test('copying again during feedback writes again and restarts its timer', async t => {
+  t.mock.timers.enable({apis:['setTimeout']}); const s=openShell(t); const calls=[];
+  s.window.cc.writeClipboard=async value=>{calls.push(value);}; await flush(); s.choose('a');
+  const copy=s.$('[data-pane=chat] .next-chat-copy'); copy.click(); await flush();
+  t.mock.timers.tick(600); copy.click(); await flush();
+  assert.deepEqual(calls,['fixture:a','fixture:a']); t.mock.timers.tick(600);
+  assert.equal(copy.getAttribute('aria-label'),'Copied'); t.mock.timers.tick(600);
+  assert.equal(copy.getAttribute('aria-label'),'Copy agent ID');
+});
+
+test('the same corrected delete drawing is used in the head and both chat lists', async t => {
+  const s=openShell(t);await flush();s.choose('a');
+  const expected='M4.5 6.5h15M9.5 6.5V5A1.5 1.5 0 0 1 11 3.5h2A1.5 1.5 0 0 1 14.5 5v1.5M6.5 6.5l.8 11.7a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8l.8-11.7M10.2 10.5v5.5M13.8 10.5v5.5';
+  assert.equal(s.$('[data-pane=chat] [aria-label="Delete"] path').getAttribute('d'),expected);
+  s.$('.rail .chats-button').click(); assert.equal(s.$('.popover .next-chat-delete path').getAttribute('d'),expected);
+  s.$('.rail .chats-button').click();s.$('[data-pane=chat] .next-chat-title').click();
+  assert.equal(s.$('.popover .next-chat-delete path').getAttribute('d'),expected);
+});
+
+test('a chat with no identifiable host has no machine mark', async t => {
+  const s=openShell(t,1440,null,false,window=>{window.__PENTACLE_CONFIG__={hostIds:['local','other']};});
+  await flush();const row=s.rows.find(x=>x.stream_id==='fixture:a');row.stream_id='unknown';delete row.host;s.update();
+  s.$('.rail .chats-button').click();s.$('.popover [data-stream-id="unknown"]').click();
+  assert.equal(s.$('[data-pane=chat] .next-chat-machine').hidden,true);
+});
+
+test('chat switch restores a visible keyed row after the pane reflows', async t => {
+  const s=openShell(t); await flush(); s.choose('a');
+  const thread=s.$('[data-pane=chat] .thread'); let scale=1;
+  Object.defineProperty(thread,'clientHeight',{configurable:true,get:()=>400});
+  Object.defineProperty(thread,'scrollHeight',{configurable:true,get:()=>3000});
+  thread.getBoundingClientRect=()=>({top:100,bottom:500,width:500,height:400,left:0,right:500});
+  const native=s.window.Element.prototype.getBoundingClientRect;
+  s.window.Element.prototype.getBoundingClientRect=function() {
+    if (this.hasAttribute('data-transcript-key')) {
+      const top=100+Number(this.dataset.y)*scale-thread.scrollTop;
+      return {top,bottom:top+150,width:400,height:150,left:0,right:400};
+    }
+    return native.call(this);
+  };
+  s.window.PentacleChatView.renderTranscriptTimelineHtml=detail=>`<div data-transcript-key="row-one" data-y="0">one</div><div data-transcript-key="row-two" data-y="400">two</div><div data-transcript-key="row-three" data-y="800">three</div>`;
+  s.update();thread.scrollTop=300;thread.dispatchEvent(new s.window.Event('scroll'));
+  const show=id=>{s.$('[data-pane=chat] .next-chat-title').click();s.$(`.popover:not([hidden]) [data-stream-id="fixture:${id}"]`).click();};
+  show('b');scale=2;show('a');
+  assert.equal(thread.scrollTop,700,'row two keeps its 100 px viewport offset');
+});
+
+test('an unavailable saved row falls back once to the old offset', async t => {
+  const s=openShell(t);await flush();s.choose('a'); const thread=s.$('[data-pane=chat] .thread');let absent=false, max=2600, currentTop=0;
+  Object.defineProperty(thread,'clientHeight',{configurable:true,get:()=>400});Object.defineProperty(thread,'scrollHeight',{configurable:true,get:()=>max+400});
+  Object.defineProperty(thread,'scrollTop',{configurable:true,get:()=>currentTop,set:value=>{currentTop=Math.max(0,Math.min(max,value));}});
+  thread.getBoundingClientRect=()=>({top:100,bottom:500,width:500,height:400,left:0,right:500});
+  const native=s.window.Element.prototype.getBoundingClientRect;
+  s.window.Element.prototype.getBoundingClientRect=function(){if(this.hasAttribute('data-transcript-key')){const top=100+400-thread.scrollTop;return {top,bottom:top+150,width:400,height:150,left:0,right:400};}return native.call(this);};
+  s.window.PentacleChatView.renderTranscriptTimelineHtml=()=>absent?'<p>row expired</p>':'<div data-transcript-key="survivor">row</div>';
+  s.update();thread.scrollTop=300;thread.dispatchEvent(new s.window.Event('scroll'));
+  const show=id=>{s.$('[data-pane=chat] .next-chat-title').click();s.$(`.popover:not([hidden]) [data-stream-id="fixture:${id}"]`).click();};
+  show('b');absent=true;max=200;show('a');assert.equal(thread.scrollTop,200,'missing key uses the old offset clamped to the new bounds');
+  thread.scrollTop=50;thread.dispatchEvent(new s.window.Event('scroll'));absent=false;s.update();
+  assert.equal(thread.scrollTop,50,'a later repaint does not consume the saved place again');
+});
+
+test('the protected Assistant host and a local alias do not create a second machine', async t => {
+  const s=openShell(t,1440,null,false,window=>{window.__PENTACLE_CONFIG__={hostIds:['local'],chatStream:{localHost:'primary',hostMap:{local:'primary',alias:'primary'}}};});
+  await flush();s.rows[0].host='other';s.rows.find(row=>row.stream_id==='fixture:a').host='alias';s.update();s.choose('a');
+  assert.equal(s.$('[data-pane=chat] .next-chat-machine').hidden,true);
+});
+
+test('a tall message spanning the viewport remains anchored after reflow', async t => {
+  const s=openShell(t);await flush();s.choose('a');const thread=s.$('[data-pane=chat] .thread');let scale=1;
+  Object.defineProperty(thread,'clientHeight',{configurable:true,get:()=>400});Object.defineProperty(thread,'scrollHeight',{configurable:true,get:()=>3000});
+  thread.getBoundingClientRect=()=>({top:100,bottom:500,width:500,height:400,left:0,right:500});
+  const native=s.window.Element.prototype.getBoundingClientRect;
+  s.window.Element.prototype.getBoundingClientRect=function(){if(this.hasAttribute('data-transcript-key')){const top=100+200*scale-thread.scrollTop;return {top,bottom:top+1000,width:400,height:1000,left:0,right:400};}return native.call(this);};
+  s.window.PentacleChatView.renderTranscriptTimelineHtml=()=>'<div data-transcript-key="tall">long message</div>';
+  s.update();thread.scrollTop=300;thread.dispatchEvent(new s.window.Event('scroll'));
+  const show=id=>{s.$('[data-pane=chat] .next-chat-title').click();s.$(`.popover:not([hidden]) [data-stream-id="fixture:${id}"]`).click();};
+  show('b');scale=2;show('a');assert.equal(thread.scrollTop,500);
+});
+
+test('copy does not start a card drag and feedback resets when its card switches', async t => {
+  const s=openShell(t);let captured=0;s.window.cc.writeClipboard=async()=>{};
+  s.window.HTMLElement.prototype.setPointerCapture=function(){captured++;};
+  await flush();s.choose('a');const copy=s.$('[data-pane=chat] .next-chat-copy');
+  const down=new s.window.Event('pointerdown',{bubbles:true});Object.assign(down,{button:0,pointerType:'mouse',pointerId:1,clientX:100,clientY:100});copy.dispatchEvent(down);
+  assert.equal(captured,0);copy.click();await flush();assert.equal(copy.getAttribute('aria-label'),'Copied');
+  s.$('[data-pane=chat] .next-chat-title').click();s.$('.popover:not([hidden]) [data-stream-id="fixture:b"]').click();
+  assert.equal(copy.getAttribute('aria-label'),'Copy agent ID');
+});
+
+test('a press on the machine mark starts the same header grab', async t => {
+  const s=openShell(t,1440,null,false,window=>{window.__PENTACLE_CONFIG__={hostIds:['local','other']};});let captured=0;
+  s.window.HTMLElement.prototype.setPointerCapture=function(){captured++;};await flush();s.choose('a');
+  const mark=s.$('[data-pane=chat] .next-chat-machine');assert.equal(mark.hidden,false);
+  const down=new s.window.Event('pointerdown',{bubbles:true});Object.assign(down,{button:0,pointerType:'mouse',pointerId:2,clientX:200,clientY:100});mark.dispatchEvent(down);
+  assert.equal(captured,1);
+});
+
+test('each conversation has its own hidden scroll-to-bottom control when it does not overflow', async t => {
+  const s=openShell(t); await flush(); s.choose('a');
+  const assistant=s.$('[data-pane=assistant] .next-scroll-bottom');
+  const chat=s.$('[data-pane=chat] .next-scroll-bottom');
+  assert.ok(assistant && chat && assistant!==chat);
+  for (const button of [assistant,chat]) { assert.equal(button.getAttribute('aria-label'),'Scroll to bottom'); assert.equal(button.title,'Scroll to bottom'); assert.equal(button.hidden,true); }
+});
+
+test('the scroll-to-bottom control affects only its own conversation', async t => {
+  const s=openShell(t); await flush(); s.choose('a'); s.choose('b'); await flush();
+  const first=s.$('[data-pane=chat] .thread'), second=s.$('[data-pane=chat2] .thread');
+  for (const thread of [first,second]) {
+    Object.defineProperty(thread,'clientHeight',{configurable:true,value:400});
+    Object.defineProperty(thread,'scrollHeight',{configurable:true,value:1400});
+    thread.scrollTop=1000; thread.dispatchEvent(new s.window.Event('scroll'));
+  }
+  first.scrollTop=600; first.dispatchEvent(new s.window.Event('scroll'));
+  const own=s.$('[data-pane=chat] .next-scroll-bottom'), other=s.$('[data-pane=chat2] .next-scroll-bottom');
+  assert.equal(own.hidden,false); assert.equal(other.hidden,true);
+  own.click(); assert.equal(first.scrollTop,1400); assert.equal(second.scrollTop,1000); assert.equal(own.hidden,true);
+});
+
+test('a live paint respects an upward viewport move before its scroll event', async t => {
+  const s=openShell(t); await flush(); s.choose('a'); await flush();
+  const thread=s.$('[data-pane=chat] .thread'); let top=0;
+  Object.defineProperty(thread,'clientHeight',{configurable:true,value:400});
+  Object.defineProperty(thread,'scrollHeight',{configurable:true,value:2000});
+  Object.defineProperty(thread,'scrollTop',{configurable:true,get:()=>top,set:value=>{top=Math.min(1600,Math.max(0,value));}});
+  thread.getBoundingClientRect=()=>({width:700,height:400,top:0,bottom:400});
+  s.sendState('queued',false); assert.equal(top,1600);
+  thread.scrollTop=1200; // Native offset moved, but its scroll event has not fired yet.
+  s.sendState('sending',false);
+  assert.equal(top,1200,'live paint does not force the stale pinned position');
+});
+
+const chatCoreBundle = require('esbuild').buildSync({
+  entryPoints: [require.resolve('../renderer/src/chat_core_entry.ts')],
+  bundle: true, format: 'iife', platform: 'browser', write: false,
+}).outputFiles[0].text;
+
+async function openCustomLater(t, sendBridge) {
+  const attempts = [];
+  const streamId = 'fixture:front-desk';
+  const question = {
+    question_id: 'later-question', title: 'Which option?', body: 'Review the fixture.',
+    producer_stream_id: 'fixture:asker', spec_id: null, state: 'open', snoozed_until: null,
+    response_mode: 'single_choice', options: [{ label: 'Approve', value: 'yes' }],
+  };
+  const snooze = t.mock.fn(async () => ({ ok: true }));
+  let frames;
+  const s = openShell(t, 1440, null, false, window => {
+    window.structuredClone = structuredClone;
+    window.eval(chatCoreBundle);
+    t.after(() => window.PentacleChatStore.dispose());
+  }, {
+    async chatSendCorrelated(host, session, text, requestId, optimisticId) {
+      const args = { streamId: host + ':' + session, text, requestId, optimisticId };
+      attempts.push(args);
+      return sendBridge?.(args, attempts.length) ?? { ok: true };
+    },
+    async chatSendReceipt() { return { ok: true, state: 'unknown' }; },
+    onChatStreamFrame(listener) { frames = listener; },
+    getChatStreamState: async () => ({
+      connected: true,
+      sessions: [{ stream_id: streamId, host: 'fixture', provider: 'composite', session_kind: 'assistant_composite' }],
+      events: [],
+      notifications: [{
+        notification_id: 'later-notice', producer: 'agent_question.v1', title: question.title,
+        state: 'open', answer_to_stream_id: question.producer_stream_id, question,
+      }],
+    }),
+    promptList: async () => ({ ok: true, questions: [question] }),
+    promptSnooze: snooze,
+  });
+  const controller = s.window.PentacleChatStore;
+  await flush();
+  s.$('button[aria-label="Questions (1)"]').click();
+  const action = label => [...s.window.document.querySelectorAll('.questions-face button')]
+    .find(button => button.textContent === label);
+  action('Later').click();
+  action('Something else').click();
+  const input = s.$('.questions-face .next-question-later textarea');
+  input.value = 'After the review';
+  input.dispatchEvent(new s.window.Event('input', { bubbles: true }));
+  action('Send to front desk').click();
+  await flush();
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].streamId, streamId);
+  assert.equal(attempts[0].text, 'Later for question later-question "Which option?": After the review');
+  assert.equal(snooze.mock.callCount(), 0);
+  assert.ok(s.$('button[aria-label="Questions (1)"]'));
+  let sequence = 42;
+  function echo(attempt, optimisticId = attempt.optimisticId) {
+    frames({ type: 'chat.event', event: {
+      stream_id: streamId, provider: 'composite', kind: 'USER', text: attempt.text,
+      optimistic_id: optimisticId, message_id: optimisticId, daemon_seq: sequence++,
+      timestamp: new Date().toISOString(),
+      raw: { assistant_composite: true, input_identity: optimisticId, input_request_id: attempt.requestId },
+    } });
+  }
+  function assertSent() {
+    const id = attempts[0].optimisticId;
+    const state = controller.getState();
+    assert.equal(state.optimisticSends[id], undefined);
+    const delivered = state.events.filter(event => event.optimistic_id === id);
+    assert.equal(delivered.length, 1, 'the rendered thread has one logical send');
+    assert.equal(delivered[0].client_origin, true);
+    assert.equal(delivered[0].receiptDirectMatch, true);
+    assert.ok(Number.isFinite(delivered[0].correlatedDaemonSeq));
+    assert.equal(s.$('.questions-face .next-question-later [role="status"]')?.textContent, 'Message sent');
+    assert.equal(s.$('.questions-face .next-question-later [role="alert"]'), null);
+    assert.equal(action('Sending…'), undefined);
+  }
+  return { action, attempts, echo, frames, assertSent, $: s.$ };
+}
+
+test('custom Later confirms a correlated assistant USER event after the send row is pruned', async t => {
+  const later = await openCustomLater(t);
+  const [attempt] = later.attempts;
+  assert.equal(later.action('Sending…')?.disabled, true, 'a local optimistic event is pending');
+  later.echo(attempt);
+  later.frames({ type: 'send.result', request_id: attempt.requestId, state: 'landed', delivery: 'landed' });
+  later.assertSent();
+});
+
+test('custom Later clears a definitive error after retrying the same optimistic ID', async t => {
+  const later = await openCustomLater(t, async (_, count) =>
+    count === 1 ? { ok: false, error: 'Fixture send refused' } : { ok: true });
+  assert.equal(later.$('.questions-face .next-question-later [role="alert"]')?.textContent, 'Fixture send refused');
+  later.action('Retry').click();
+  await flush();
+  const [original, retry] = later.attempts;
+  assert.equal(later.attempts.length, 2);
+  assert.equal(retry.optimisticId, original.optimisticId);
+  assert.notEqual(retry.requestId, original.requestId);
+  later.frames({ type: 'send.result', request_id: original.requestId, delivery: 'not_landed' });
+  assert.equal(later.action('Sending…')?.disabled, true, 'the failed attempt cannot affect the retry');
+  later.echo(retry);
+  later.assertSent();
+});
+
+test('custom Later reconciles a timeout using the original request and confirms delivery', async t => {
+  const later = await openCustomLater(t, async (_, count) => {
+    if (count === 1) throw new Error('Fixture dispatch timed out');
+    return { ok: true };
+  });
+  const [original] = later.attempts;
+  const retryButton = later.action('Retry');
+  assert.equal(retryButton?.disabled, false);
+  retryButton.click();
+  await flush();
+  assert.equal(later.attempts.length, 2);
+  const retry = later.attempts[1];
+  assert.equal(retry.optimisticId, original.optimisticId);
+  assert.equal(retry.requestId, original.requestId);
+  later.echo(retry);
+  later.assertSent();
+});
+
+test('custom Later keeps the matching landed frame over a different USER and late transport error', async t => {
+  let finishDispatch;
+  const later = await openCustomLater(t, () => new Promise(resolve => { finishDispatch = resolve; }));
+  const [attempt] = later.attempts;
+  later.echo(attempt, 'another-optimistic-id');
+  assert.equal(later.action('Sending…')?.disabled, true, 'matching text on another ID is insufficient');
+  later.echo(attempt);
+  const beforeReply = later.$('.questions-face .next-question-later [role="status"]')?.textContent;
+  finishDispatch({ ok: false, error: 'Reply lost after commit' });
+  await flush();
+  later.assertSent();
+  assert.equal(beforeReply, 'Message sent', 'confirmation does not wait for the transport reply');
+  assert.equal(later.attempts.length, 1);
+});
+
+// ---- Questions is a face of the Lanes seat (spec_pentacle__web_question_card_types_2026_12, item 1)
+async function openSeatShell(t, questionCount = 2, width = 1440) {
+  const streamId = 'fixture:front-desk';
+  const notifications = Array.from({ length: questionCount }, (_, index) => ({
+    notification_id: `seat-notice-${index}`, producer: 'agent_question.v1', title: `Seat question ${index + 1}`,
+    state: 'open', answer_to_stream_id: 'fixture:asker',
+    question: {
+      question_id: `seat-question-${index}`, title: `Seat question ${index + 1}`, body: 'Pick one.', producer_stream_id: 'fixture:asker',
+      spec_id: null, state: 'open', snoozed_until: null, response_mode: 'single_choice', options: [{ label: 'Approve', value: 'yes' }],
+    },
+  }));
+  const transport = { version: 1, onNavigate: cb => { transport.navigate = cb; }, onShowing: () => {}, ready: () => {}, setAttention: () => {} };
+  const s = openShell(t, width, null, false, window => {
+    window.structuredClone = structuredClone;
+    window.eval(chatCoreBundle);
+    window.pentacleShell = transport;
+    t.after(() => window.PentacleChatStore.dispose());
+  }, {
+    onChatStreamFrame() {},
+    getChatStreamState: async () => ({
+      connected: true,
+      sessions: [{ stream_id: streamId, host: 'fixture', provider: 'composite', session_kind: 'assistant_composite' }],
+      events: [], notifications,
+    }),
+    promptList: async () => ({ ok: true, questions: notifications.map(item => item.question) }),
+    promptSnooze: async () => ({ ok: true }),
+  });
+  await flush(); await flush();
+  const shown = selector => { const node = s.$(selector); return !!node && !node.hidden && !node.closest('[hidden]'); };
+  const all = selector => [...s.window.document.querySelectorAll(selector)];
+  return { s, transport, shown, all, label: name => s.$(`button[aria-label^="${name}"]`) };
+}
+
+test('the question mark and the Lanes button open, swap and close one seat; no question popover exists', async t => {
+  const { s, shown, label, all } = await openSeatShell(t);
+  assert.equal(s.$('.questions-popover'), null);
+  if (shown('.lanes-card')) label('Lanes').click();
+  assert.equal(shown('.lanes-card'), false);
+  label('Questions').click();
+  assert.equal(shown('.lanes-card'), true);
+  assert.equal(shown('.questions-face'), true);
+  assert.equal(shown('.lanes-face'), false);
+  assert.equal(label('Questions').classList.contains('on'), true);
+  assert.equal(s.$('.popover')?.hidden !== false, true, 'no popover opens');
+  label('Lanes').click();
+  assert.equal(shown('.lanes-card'), true);
+  assert.equal(shown('.lanes-face'), true);
+  assert.equal(shown('.questions-face'), false);
+  assert.equal(label('Lanes').classList.contains('on'), true);
+  assert.equal(label('Questions').classList.contains('on'), false);
+  label('Lanes').click();
+  assert.equal(shown('.lanes-card'), false, 'pressing the showing face closes the seat');
+  label('Questions').click();
+  assert.equal(shown('.questions-face'), true);
+  label('Questions').click();
+  assert.equal(shown('.lanes-card'), false);
+  assert.equal(all('.lanes-card').length, 1, 'one seat, not two');
+});
+
+test('each face keeps its place while the other shows or the seat is closed', async t => {
+  const { s, shown, label, all } = await openSeatShell(t);
+  label('Questions').click();
+  all('.nq-row')[1].click();
+  assert.equal(s.$('.nq-title').textContent, 'Seat question 2');
+  label('Lanes').click();
+  label('Questions').click();
+  assert.equal(s.$('.nq-title').textContent, 'Seat question 2');
+  label('Questions').click();
+  assert.equal(shown('.lanes-card'), false);
+  label('Questions').click();
+  assert.equal(s.$('.nq-title').textContent, 'Seat question 2');
+  assert.equal(label('Questions').dataset.count, '2', 'the rail count is unchanged');
+});
+
+test('a shell navigation to questions opens the seat on Questions, to lanes swaps, and repeating either leaves it open', async t => {
+  const { s, transport, shown } = await openSeatShell(t);
+  transport.navigate('questions');
+  assert.equal(shown('.questions-face'), true);
+  transport.navigate('questions');
+  assert.equal(shown('.questions-face'), true);
+  assert.equal(shown('.lanes-card'), true);
+  transport.navigate('lanes');
+  assert.equal(shown('.lanes-face'), true);
+  assert.equal(shown('.questions-face'), false);
+  transport.navigate('lanes');
+  assert.equal(shown('.lanes-face'), true);
+  transport.navigate('questions');
+  assert.equal(shown('.questions-face'), true);
+  assert.equal(s.$('.questions-popover'), null);
+});
+
+test('under 600 px the Questions face takes the stage like Lanes and the seat shows Lanes after a reload', async t => {
+  const phone = await openSeatShell(t, 2, 480);
+  phone.label('Questions').click();
+  assert.equal(phone.shown('.questions-face'), true);
+  const reloaded = await openSeatShell(t);
+  assert.equal(reloaded.s.$('.lanes-face').hidden, false);
+  assert.equal(reloaded.s.$('.questions-face').hidden, true);
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Draft hosted-only gate: fixture helpers are always from the pinned checkout.
+// Hosted-only gate: fixture helpers are always from the pinned checkout.
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 let WebSocket, chromium;
 
+const { headlessChromeArgs } = require('./lib/chrome_launch.cjs');
 const desktop = path.resolve(__dirname, '../..');
 const host = '127.0.0.1';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -97,13 +98,30 @@ async function stop(proc) {
   }
 }
 
+async function checkRoutes(page, base) {
+  const check = async (route, status, location) => {
+    const reply = await page.request.get(base + route, { maxRedirects: 0 });
+    assert(reply.status() === status && reply.headers().location === location, 'unexpected response for ' + route);
+  };
+  await check('/', 200);
+  for (const alias of ['/next', '/next/']) await check(alias + '?probe=1', 302, '/?probe=1');
+  for (const retired of ['/legacy', '/legacy/', '/web.html', '/fixture.html', '/bundle.js', '/asset-popout.html']) {
+    await check(retired, 404);
+  }
+  await check('/manifest.webmanifest', 200);
+  await check('/next/report.css', 200);
+}
+
 async function main() {
   assert(validFixtureEnv(process.env), 'fixture isolation assertion failed');
   ({ WebSocket } = require('ws')); ({ chromium } = require('playwright'));
   const daemon = fs.realpathSync(process.argv[2]);
-  const pin = require(path.join(desktop, 'config/pentacle-daemon-pin.json'));
+  const pins = require(path.join(desktop, 'config/pentacle-daemon-pin.json'));
+  assert(process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === '--previous'), 'unexpected gate argument');
+  const pin = { ...pins, commit: process.argv[3] === '--previous' ? pins.previous_commit : pins.commit };
   const sha = execFileSync('git', ['-C', daemon, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   assert(pin.repository === 'HJK6/pentacle' && /^[0-9a-f]{40}$/.test(pin.commit) && sha === pin.commit, 'daemon pin assertion failed');
+  assert(!execFileSync('git', ['-C', daemon, 'status', '--porcelain', '--untracked-files=no'], { encoding: 'utf8' }).trim(), 'dirty daemon checkout');
   console.log(`daemon pin ${pin.commit}; checkout ${sha}`);
   const scratch = fs.mkdtempSync(path.join(fs.realpathSync(process.env.TMPDIR), 'desktop-gate-'));
   fs.chmodSync(scratch, 0o700);
@@ -142,13 +160,22 @@ async function main() {
       chatStream: { url: `ws://${host}:${daemonPort}`, localHost: 'local', hosts: ['local'], tokenPath: credential } })};\n`, { mode: 0o600 });
     const privateConfig = path.join(scratch, 'desktop.json');
     fs.writeFileSync(privateConfig, JSON.stringify({ bind: host, port: desktopPort, identity: 'token',
-      allowed_login: 'fixture@example.com', origin: `http://${host}:${desktopPort}`, profile,
+      origin: `http://${host}:${desktopPort}`, profile,
       credential, token_file: loginFile }), { mode: 0o600 });
     hostProc = spawn(process.execPath, [path.join(desktop, 'server/index.js')],
       { cwd: desktop, env: { ...process.env, PENTACLE_DESKTOP_CONFIG: privateConfig }, stdio: ['ignore', log, log], detached: true });
     hostProc.on('error', () => {});
-    browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+    browser = await chromium.launch({ headless: true, args: headlessChromeArgs([], { playwright: true }) });
     const page = await browser.newPage();
+    // Hold a reference so the test can interrupt a real authenticated socket.
+    await page.addInitScript(() => {
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args);
+          if (new URL(this.url).pathname === '/cc') window.fixtureBridge = this;
+        }
+      };
+    });
     const base = `http://${host}:${desktopPort}`;
     const end = Date.now() + 30000;
     for (;;) {
@@ -156,8 +183,10 @@ async function main() {
       try { await page.goto(base + '/login'); break; }
       catch (_) { if (Date.now() >= end) throw new GateError('desktop host did not become ready'); await delay(250); }
     }
+    const denied = await page.request.get(base + '/api/health');
+    assert(denied.status() === 401, 'unauthenticated health was available');
     await page.locator('input[name=token]').fill(loginToken);
-    await Promise.all([page.waitForURL('**/next/'), page.locator('button[type=submit]').click()]);
+    await Promise.all([page.waitForURL(base + '/'), page.locator('button[type=submit]').click()]);
     await page.waitForFunction(() => !!window.cc && !!window.PentacleChatStore);
     try {
       await page.waitForFunction(async () => {
@@ -165,11 +194,34 @@ async function main() {
         return state.connected === true && (state.sessions || []).some(row => row.stream_id === 'local:desktop-fixture');
       }, null, { timeout: 15000 });
     } catch (_) { throw new GateError('desktop compatibility assertion failed'); }
+    await checkRoutes(page, base);
     const snapshot = await page.evaluate(() => window.cc.getChatStreamState());
     const clientRange = JSON.parse(fs.readFileSync(path.join(desktop, 'renderer/dist/web/build-commit.json'), 'utf8'));
+    const shaWeb = execFileSync('git', ['-C', desktop, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const health = await (await page.request.get(base + '/api/health')).json();
+    assert(clientRange.build_commit === shaWeb && health.release_sha === shaWeb && health.build_commit === shaWeb &&
+      health.build_id && health.min_protocol_version === clientRange.min_protocol_version &&
+      health.max_protocol_version === clientRange.max_protocol_version, 'served web identity mismatch');
     assert(rangesOverlap(clientRange, frame), 'desktop compatibility assertion failed');
     assert(snapshot.runtime_sha === pin.commit, 'desktop runtime identity assertion failed');
-    console.log('desktop compatibility assertion passed; seeded snapshot observed');
+    await page.locator('.chats-button').first().click();
+    await page.locator('.popover [data-stream-id="local:desktop-fixture"]').first().click();
+    const transcript = page.locator('.thread').filter({ hasText: 'fixture assistant reply for the web gate' });
+    await transcript.first().waitFor();
+    await page.evaluate(() => {
+      window.disconnectedBridge = window.fixtureBridge;
+      window.disconnectedBridge.close();
+    });
+    await page.waitForFunction(async expected => {
+      if (window.fixtureBridge === window.disconnectedBridge || window.fixtureBridge.readyState !== 1) return false;
+      const current = await window.cc.getChatStreamState();
+      return current.connected && current.runtime_sha === expected &&
+        current.sessions.some(row => row.stream_id === 'local:desktop-fixture');
+    }, pin.commit, { timeout: 15000 });
+    await transcript.first().waitFor();
+    assert((await transcript.first().textContent()).split('fixture assistant reply for the web gate').length === 2,
+      'seeded reply missing or duplicated after reconnect');
+    console.log('desktop compatibility assertion passed with seeded transcript', shaWeb, health.build_id);
   } catch (error) {
     primaryError = error;
   } finally {
@@ -195,4 +247,4 @@ async function main() {
 if (require.main === module) {
   main().catch(error => { console.error(error instanceof GateError ? error.message : 'desktop gate failed'); process.exitCode = 1; });
 }
-module.exports = { validFixtureEnv, validWelcome, welcomeReady, rangesOverlap };
+module.exports = { validFixtureEnv, validWelcome, welcomeReady, rangesOverlap, checkRoutes };

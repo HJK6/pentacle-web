@@ -60,12 +60,6 @@ const PUSH_EVENTS = [
 const UNIMPLEMENTED = {
   'chat-stream:chat-pop-out': 'no handler on either transport; web popout (window.open) deferred to the web-mode popout follow-up spec',
   'chat-stream:chat-dock': 'no handler on either transport; paired with chat-pop-out, deferred to the web-mode popout follow-up spec',
-  'dashboard:pipeline-stats': 'no dashboard provider in the public desktop',
-  'dashboard:business-stats': 'no dashboard provider in the public desktop',
-  'dashboard:pentacle-mobile-testing-stats': 'no dashboard provider in the public desktop',
-  'dashboard:set-batch-gate': 'no dashboard provider in the public desktop',
-  'dashboard:0dte-stats': 'no dashboard provider in the public desktop',
-  'dashboard:0dte-list-traders': 'no dashboard provider in the public desktop',
 };
 
 // Handlers with no `window.cc` caller. `dashboard:list` is the board-discovery
@@ -113,6 +107,24 @@ async function command(action) {
   }
 }
 
+const LANE_SHOW_ERROR_REASONS = ['disconnected', 'send_rejected', 'timeout', 'daemon_error', 'invalid_full', 'sync_throw', 'other'];
+const LANE_SHOW_DISCONNECTED = new Set(['Stream disconnected', 'Chat stream is not connected', 'Chat stream client stopped']);
+const LANE_SHOW_SEND_REJECTED = new Set(['Server is busy. Try sending again.',
+  'Request exceeds the client request window', 'Request is already pending']);
+const LANE_SHOW_MAX_ERROR_CODES = 8;
+
+// Name a rejected lane read from the shape the stream client rejects with. A
+// daemon code wins; the rest are the client's own fixed strings. Never throws.
+function classifyLaneShowError(error) {
+  const code = error?.error_code;
+  if (typeof code === 'string' && code) return { reason: 'daemon_error', code };
+  const text = error?.error;
+  if (text === 'timed_out') return { reason: 'timeout' };
+  if (LANE_SHOW_DISCONNECTED.has(text)) return { reason: 'disconnected' };
+  if (LANE_SHOW_SEND_REJECTED.has(text)) return { reason: 'send_rejected' };
+  return { reason: 'other' };
+}
+
 /**
  * Build the portable half of the `window.cc` surface.
  *
@@ -124,18 +136,57 @@ function createCcHandlers({
   CONFIG,
   chatStreamClient,
   assetPopouts = null,
-  configError = null,
-  configWarnings = [],
   harness = process.env.PENTACLE_HARNESS === '1',
   terminalOptions = undefined,
   startMicServer = null,
   micRequest = null,
   buildId = null,
   hostedDashboardAuthMode = 'unknown',
+  authorizeLaneShow = () => false,
   monotonicNow = () => performance.now(),
+  wallNow = () => Date.now(),
 }) {
   const telemetry = [];
-  const laneShowsBySender = new WeakMap();
+  const laneShows = new Map();
+  let laneShowSummary = null;
+  function ensureLaneShowSummary() {
+    if (!laneShowSummary) {
+      laneShowSummary = { calls: 0, joins: 0, reuse: 0, shared_hits: 0,
+        misses: { cold: 0, revision_changed: 0, version_changed: 0, expired: 0, unknown_revision: 0, error: 0 },
+        window_start: new Date(wallNow()).toISOString(), window_end: null, delta_replies: 0, full_replies: 0,
+        error_reasons: Object.fromEntries(LANE_SHOW_ERROR_REASONS.map(reason => [reason, 0])), daemon_error_codes: {},
+        senders: new Set(), lanes: new Set() };
+      const timer = setTimeout(() => {
+        const { senders, lanes, ...counts } = laneShowSummary;
+        laneShowSummary = null;
+        console.info({ subsystem: 'work_lanes', event: 'lane_show_summary', ...counts,
+          window_end: new Date(wallNow()).toISOString(), senders: senders.size, lanes: lanes.size });
+      }, 60000);
+      timer.unref?.();
+    }
+  }
+  function laneShowCall(sender, laneId) {
+    ensureLaneShowSummary();
+    laneShowSummary.calls++;
+    if (sender) laneShowSummary.senders.add(sender);
+    laneShowSummary.lanes.add(laneId);
+  }
+  function laneShowError(error, forcedReason) {
+    ensureLaneShowSummary();
+    laneShowSummary.misses.error++;
+    const { reason, code } = forcedReason ? { reason: forcedReason } : classifyLaneShowError(error);
+    laneShowSummary.error_reasons[reason]++;
+    if (reason !== 'daemon_error') return;
+    const codes = laneShowSummary.daemon_error_codes;
+    const key = /^[a-z][a-z0-9_.:-]{0,39}$/i.test(code) && (Object.hasOwn(codes, code) || Object.keys(codes).length < LANE_SHOW_MAX_ERROR_CODES)
+      ? code : 'other_codes';
+    codes[key] = (Object.hasOwn(codes, key) ? codes[key] : 0) + 1;
+  }
+  function laneShowReply(reply) {
+    ensureLaneShowSummary();
+    if (reply?.type === 'work_lanes.show.delta') laneShowSummary.delta_replies++;
+    else if (reply?.type === 'work_lanes.show.ok') laneShowSummary.full_replies++;
+  }
   let unknownRevisionCount = 0;
   let unknownRevisionLastLog = -Infinity;
   let unknownRevisionTimer = null;
@@ -165,15 +216,30 @@ function createCcHandlers({
     }
   }
 
+  // This single projection feeds HTML injection, /api/config and /cc. A new
+  // host setting must remain private until the renderer explicitly needs it.
   function publicConfig() {
-    const { token, tokenPath, ...chatStream } = CONFIG.chatStream || {};
-    const { startCommand, ...mic } = CONFIG.mic || {};
-    // The private catalog root is a host filesystem path; the browser only
-    // needs the catalog spec id.
-    const { catalogRoot, designLibraryRoot, ...dashboards } = CONFIG.dashboards || {};
-    return { ...CONFIG, mic, chatStream, ...(CONFIG.dashboards ? { dashboards } : {}), hostIds: CONFIG.chatStream?.hosts || ['local'], platform: process.platform,
-      hostname: os.hostname(), isClient: Boolean(CONFIG.remote), configError: configError?.message || null, configWarnings,
-      buildId, hostedDashboardAuthMode };
+    const text = value => typeof value === 'string' ? value : undefined;
+    const strings = map => Object.fromEntries(Object.entries(map || {}).filter(([, v]) => typeof v === 'string'));
+    const stream = CONFIG.chatStream || {};
+    const hosts = Array.isArray(stream.hosts) ? stream.hosts.filter(id => typeof id === 'string') : ['local'];
+    const features = { assistantRole: text(CONFIG.features?.assistantRole) };
+    for (const key of ['chatUi', 'dashboards', 'mic', 'usage']) {
+      if (typeof CONFIG.features?.[key] === 'boolean') features[key] = CONFIG.features[key];
+    }
+    return {
+      appName: text(CONFIG.appName), features, mic: {},
+      chatStream: {
+        hosts, localHost: text(stream.localHost), hostMap: strings(stream.hostMap),
+        accountLabels: Object.fromEntries(Object.entries(stream.accountLabels || {})
+          .map(([provider, labels]) => [provider, strings(labels)])),
+      },
+      dashboards: { catalogSpecId: text(CONFIG.dashboards?.catalogSpecId) },
+      hostIds: hosts, localHostId: text(CONFIG.localHostId),
+      hostNames: strings(CONFIG.hostNames), hostColors: strings(CONFIG.hostColors),
+      platform: process.platform, hostname: os.hostname(), isClient: Boolean(CONFIG.remote),
+      buildId, hostedDashboardAuthMode,
+    };
   }
 
   function protectedAssistantRenameError(host, sessionName) {
@@ -206,19 +272,21 @@ function createCcHandlers({
       ]);
       return { catalog: accounts ? { ...catalog, account_status: accounts } : catalog };
     }));
-    target.handle('chat-stream:spawn', async (_event, request, legacyHostId) => {
+    target.handle('chat-stream:spawn', (_event, request, legacyHostId) => spawnChat(request, legacyHostId));
+    async function spawnChat(request, legacyHostId) {
       const input = request && typeof request === 'object' ? request : { provider: request, host: legacyHostId };
       const spawnProfile = input.spawnProfile || input.spawn_profile;
       if (spawnProfile === 'desktop_manual' && (!input.model || !input.effort)) return resultError('A model and effort are required');
       return command(async () => {
-        const response = await chatStreamClient.spawnSession({ ...input, host: input.hostId || input.host || 'local', spawnProfile });
+        const response = await chatStreamClient.spawnSession(
+          { ...input, host: input.hostId || input.host || 'local', spawnProfile });
         if (response?.state === 'queued') return { ...response, streamId: response.stream_id };
         const session = response.session || response;
         return { ...response, session, streamId: response.stream_id || session?.stream_id,
           requested: session?.requested_launch_tuple, resolved: session?.resolved_launch_tuple,
           actualLaunch: session?.actual_launch_tuple };
       });
-    });
+    }
     target.handle('chat-stream:send', (_event, host, sessionName, text, requestId, optimisticId, attachments, reply = {}) =>
       command(async () => {
         // Operator IPC always uses ordinary intake, including requests from stale tabs.
@@ -238,37 +306,63 @@ function createCcHandlers({
     target.handle('chat-stream:work-lanes-show', (event, laneId, options = {}) => {
       const page = options || {};
       const sender = event?.sender;
-      const value = chatStreamClient.snapshot?.({ includeEvents: false }).work_lanes?.lanes
-        ?.find(lane => lane.lane_id === laneId)?.detail_revision;
+      // Web senders enter the bridge only after the authenticated upgrade;
+      // verify that the connection is still registered before any cache access.
+      if (!authorizeLaneShow(sender)) return Promise.reject(new Error('Lane show unauthorized'));
+      laneShowCall(sender, laneId);
+      const lane = chatStreamClient.snapshot?.({ includeEvents: false }).work_lanes?.lanes
+        ?.find(item => item.lane_id === laneId);
+      const value = lane?.detail_revision;
+      const version = lane?.version ?? null;
       const revision = typeof value === 'string' && /^[a-f0-9]{64}$/.test(value) ? value : null;
       if (!sender || (typeof sender !== 'object' && typeof sender !== 'function')) {
+        laneShowSummary.misses[revision === null ? 'unknown_revision' : 'cold']++;
         if (revision === null) countUnknownRevision();
-        return chatStreamClient.workLanesShow(laneId, page);
+        try { return Promise.resolve(chatStreamClient.workLanesShow(laneId, page)).catch(error => { laneShowError(error); throw error; }); }
+        catch (error) { laneShowError(error, 'sync_throw'); throw error; }
       }
-      let entries = laneShowsBySender.get(sender);
-      if (!entries) { entries = new Map(); laneShowsBySender.set(sender, entries); }
-      const key = JSON.stringify([laneId, page.goalId ?? null, page.membersAfter ?? null, page.membersLimit ?? 32]);
+      const entries = laneShows;
+      const conditional = page.changedAfter !== undefined && page.changedAfter !== null;
+      const conditionalRefresh = conditional && !(page.changedAfter === '' && page.eventsAfter == null && page.membersAfter == null);
+      const key = JSON.stringify([laneId, page.goalId ?? null, page.membersAfter ?? null, page.membersLimit ?? 32,
+        page.changedAfter ?? null, page.eventsAfter ?? null]);
       const previous = entries.get(key);
-      if (previous?.revision === revision && (previous.pending
-        || (revision !== null && monotonicNow() - previous.completedAt < 1800000))) {
+      if (previous?.revision === revision && previous.version === version && (previous.pending
+        || (!conditionalRefresh && revision !== null && monotonicNow() - previous.completedAt < 1800000))) {
+        laneShowSummary[previous.pending ? 'joins' : 'reuse']++;
+        if (previous.senderRef?.deref() !== sender) laneShowSummary.shared_hits++;
         entries.delete(key); entries.set(key, previous);
         return previous.promise;
       }
+      laneShowSummary.misses[revision === null ? 'unknown_revision' : !previous ? 'cold'
+        : previous.revision !== revision ? 'revision_changed' : previous.version !== version ? 'version_changed' : 'expired']++;
       if (revision === null) countUnknownRevision();
-      const entry = { revision, pending: true, completedAt: null, promise: null };
+      // workLanesShow serializes only lane/page inputs onto the one host daemon
+      // connection; its reply has no browser-sender field or authorization scope.
+      const entry = { revision, version, pending: true, completedAt: null, promise: null, senderRef: new WeakRef(sender) };
       entries.delete(key);
-      entry.promise = Promise.resolve(chatStreamClient.workLanesShow(laneId, page)).then(reply => {
+      let request;
+      try { request = chatStreamClient.workLanesShow(laneId, page); }
+      catch (error) { laneShowError(error, 'sync_throw'); throw error; }
+      entry.promise = Promise.resolve(request).then(reply => {
         entry.pending = false;
         entry.completedAt = monotonicNow();
         const validDetail = reply?.type === 'work_lanes.show.ok'
           && typeof reply.detail_revision === 'string' && /^[a-f0-9]{64}$/.test(reply.detail_revision)
           && reply.lane?.lane_id === laneId && reply.projection?.lane_id === laneId;
+        const validDelta = conditional && reply?.type === 'work_lanes.show.delta';
+        laneShowReply(reply);
+        if (!validDetail && !validDelta) laneShowError(reply, 'invalid_full');
+        // Reuse is keyed by the inventory pair seen at request start; retain the
+        // reply only when its own identity is that same pair.
+        const sameIdentity = validDetail && reply.detail_revision === revision && (reply.lane.version ?? null) === version;
         if (entries.get(key) === entry) {
-          if (revision === null || !validDetail) entries.delete(key);
+          if (conditionalRefresh || revision === null || !sameIdentity) entries.delete(key);
           else { entries.delete(key); entries.set(key, entry); trimLaneShows(entries); }
         }
         return reply;
       }, error => {
+        laneShowError(error);
         if (entries.get(key) === entry) entries.delete(key);
         throw error;
       });
@@ -348,7 +442,6 @@ function createCcHandlers({
     });
 
     target.handle('dashboard:list', () => ({ ok: true, boards: [] }));
-    target.handle('ui-review:list-artifacts', () => []);
     target.handle('specs:list', (_event, filter) => command(() => chatStreamClient.specsList(filter)));
     target.handle('specs:get', (_event, id) => command(() => chatStreamClient.specsGet(id)));
     target.handle('specs:drive', (_event, id, options, caller) => command(() => chatStreamClient.specsDrive(id, options, caller)));

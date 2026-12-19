@@ -12,11 +12,10 @@ const { Unicode11Addon } = require('@xterm/addon-unicode11');
 const { WebglAddon } = require('@xterm/addon-webgl');
 const layout = require('./layout');
 const pictures = require('./picture');
-const { createMelodyViewer } = require('./melody_viewer');
 const { createDesignViewer } = require('./design_viewer');
-const { buildForgePath, initialForgeRoute, replaceForgeAddress } = require('./forge_location');
-const { createForgeViewer } = require('./forge_viewer');
 const { dashboardChoices } = require('./dashboard_choices');
+const { createHostedDashboards } = require('./hosted_dashboards');
+const hostedPanel = require('../dashboards/modeler-3d');
 const { initialDesignRoute, replaceDesignAddress } = require('./design_location');
 const { hydrateDesignPreviews, markDesignLinks } = require('./design_links');
 const { createImageAttachments } = require('./image_attachments');
@@ -42,7 +41,7 @@ const { createMicrophonePreference } = require('./microphone');
 const { mountSettingsFields } = require('./settings_fields');
 const { trackScroll } = require('./scroll_activity');
 const { createShellBridge } = require('./shell_bridge');
-const { FIRST_ROWS, PAGE_ROWS, newTailRows, createChatHistory } = require('./chat_history');
+const { FIRST_ROWS, PAGE_ROWS, PENTACLE_PER_STREAM_MAX_EVENTS, newTailRows, createChatHistory } = require('./chat_history');
 const store = window.PentacleChatStore;
 const view = window.PentacleChatView;
 const core = window.PentacleChatCore;
@@ -105,9 +104,10 @@ const shellBridge = createShellBridge(shellTransport, {
 const clock = workingClock();
 const pendingNames = new Map();
 const pendingDeletes = new Set();
-const closingCards = new Set();
+const closingCards = new Map();
 let inventoryIds = null;
-const hiddenClosed = new Set();
+let sessionUpdates = 0;
+const hiddenClosed = new Map();
 const role = configuredAssistantRole(config.features);
 const isProtected = session => isProtectedAssistant([session], role);
 let chatList = null;
@@ -125,6 +125,7 @@ const icons = {
   update: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>',
   close: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   full: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 9V4h5m6 0h5v5M20 15v5h-5M9 20H4v-5"/></svg>',
+  page: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 5h6v14H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5z" fill="currentColor" fill-opacity=".34" stroke="none"/><path d="M6 5h12a2.5 2.5 0 0 1 2.5 2.5v9A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9A2.5 2.5 0 0 1 6 5zM12 5v14"/></svg>',
   unfull: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5"/></svg>',
   rename: PENCIL,
   trash: TRASH,
@@ -150,7 +151,7 @@ assistant.dataset.pane = 'assistant';
 const assistantHead = node('header', 'assistant-head', assistant);
 assistantHead.dataset.grab = 'assistant';
 const assistantTitle = node('span', '', assistantHead);
-const keepButton = button('Keep Assistant on screen', icons.full, 'icon-button assistant-keep');
+const keepButton = button('Put Assistant on the page', icons.page, 'icon-button assistant-keep');
 keepButton.hidden = true;
 assistantHead.append(keepButton);
 const assistantThread = node('div', 'thread', assistant);
@@ -169,6 +170,7 @@ const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, moun
   // The header offers only what renameChat and deleteChat will act on.
   onRename: renameChat, onDelete: deleteChat, canEdit: s => !isProtected(s) && visibleChats().some(row => row.stream_id === s.stream_id),
   isPending: id => pendingNames.has(id) || pendingDeletes.has(id),
+  knownHosts: () => [...visibleChats().filter(s => !isProtected(s)).map(s => s.host || (String(s.stream_id || '').includes(':') ? s.stream_id.split(':')[0] : '')), ...Object.keys(state.hosts || {})],
   onSwitch: openChatSwitch, nameFor: chatName, recorderOptions: microphone.recorderOptions, onMode: () => paintWorking(),
 })]));
 // The bridge keeps one listener per event, so both cards' terminals are fed from here.
@@ -180,22 +182,70 @@ const designViewer = createDesignViewer(designCard, {
   onNavigate: onDesignNavigate,
   onFullScreen: toggleDashboardFullScreen,
   onClose: closeDashboard,
+  // The open design reviews of the Questions card: Home's In review row and the answer bar under a set.
+  reviews: {
+    list: () => questionsControl?.designReviews() ?? [],
+    subscribe: listener => questionsControl?.subscribe(() => listener()) ?? (() => {}),
+    picture: (blob, title, className) => questionsControl.picture(blob, title, className),
+    mountBar: (host, id, handlers) => questionsControl?.mountDesignAnswer(host, id, handlers) ?? null,
+    openQuestion: id => { setLanesVisible(true, 'questions'); questionsControl?.showQuestion(id); },
+  },
 });
 designCard.querySelector('.design-bar').dataset.grab = 'dash';
-const melodyCard = node('section', 'card melody-card', stage);
-melodyCard.setAttribute('aria-label', 'Melody');
-melodyCard.dataset.pane = 'dash';
-melodyCard.hidden = true;
-const forgeCard = node('section', 'card forge-card', stage);
-forgeCard.setAttribute('aria-label', 'Forge');
-forgeCard.dataset.pane = 'dash';
-forgeCard.hidden = true;
-let forgeViewer;
-let forgeOpen = false;
-let lastForgeTarget = null;
-let melodyViewer;
+// Catalog dashboards are this host's private catalog entries: hosted views open in the
+// classic hosted panel, web-adapter boards mount through the catalog loader.
+const hostedCard = node('section', 'card hosted-dashboard', stage);
+hostedCard.setAttribute('aria-label', 'Hosted dashboard');
+hostedCard.dataset.pane = 'dash';
+hostedCard.hidden = true;
+const hostedHead = node('header', 'hosted-head', hostedCard);
+hostedHead.dataset.grab = 'dash';
+const hostedTitle = node('h1', '', hostedHead);
+const hostedFull = button('Full screen', icons.full, 'icon-button');
+hostedFull.onclick = toggleDashboardFullScreen;
+const hostedClose = button('Close dashboard', icons.close, 'icon-button');
+hostedClose.onclick = closeDashboard;
+hostedHead.append(hostedFull, hostedClose);
+const hostedBody = node('div', 'hosted-body', hostedCard);
+let hostedMounted = null;
+const hostedDashboards = createHostedDashboards({
+  specId: config.dashboards?.catalogSpecId || null,
+  onChange: () => {
+    if (state.popover === 'dashboards') renderPopover();
+    // A board no longer in the catalog closes; an outage keeps the cached entries.
+    const open = catalogSlotId(state.layout.dash);
+    if (open && catalogSlot(hostedDashboards.find(open)) !== state.layout.dash) closeDashboard();
+  },
+});
+const catalogSlot = entry => entry ? (entry.kind === 'web-adapter' ? 'adapter:' : 'hosted:') + entry.id : null;
+const catalogSlotId = slot => /^(?:hosted|adapter):/.test(slot || '') ? slot.slice(slot.indexOf(':') + 1) : null;
+function mountCatalogEntry(entry) {
+  if (entry.kind === 'web-adapter') {
+    const mounted = hostedDashboards.mountAdapter(entry.id, hostedBody,
+      { mode: 'interactive', width: hostedBody.clientWidth, onClose: closeDashboard, onFullScreen: toggleDashboardFullScreen });
+    return () => { hostedDashboards.unmountAdapter(mounted); hostedBody.replaceChildren(); delete hostedBody.dataset.boardState; };
+  }
+  const refs = hostedPanel.mount(hostedBody, { hostedUrl: entry.url, name: entry.name });
+  return () => hostedPanel.unmount(refs);
+}
 let designOpen = false;
 let currentDesignPath = null;
+// What Design shows: what it was asked to open until it navigates, then where it navigated.
+let designShown = null;
+// A report opened from a report review card, in the dashboard seat where Design opens for a design review.
+const reportCard = node('section', 'card report-card', stage);
+reportCard.hidden = true;
+reportCard.dataset.pane = 'dash';
+reportCard.setAttribute('aria-label', 'Report');
+const reportHead = node('header', 'report-head', reportCard);
+reportHead.dataset.grab = 'dash';
+const reportTitle = node('h1', '', reportHead);
+const reportClose = button('Close report', icons.close, 'icon-button');
+reportClose.onclick = closeDashboard;
+reportHead.append(reportClose);
+const reportBody = node('div', 'report-body slot-asset-layer cosmic', reportCard);
+const isReportSlot = slot => typeof slot === 'string' && slot.startsWith('report:');
+let reportShown = null;
 const pictureCard = node('section', 'card picture-card', stage);
 pictureCard.hidden = true;
 pictureCard.dataset.pane = 'dash';
@@ -220,16 +270,19 @@ pictureClose.onclick = () => {
   }
 };
 const lanesCard = node('section', 'card lanes-card', stage); lanesCard.hidden = true; lanesCard.dataset.pane = 'lanes';
+// One seat with two faces: Lanes or Questions. Each face keeps its own place while the other shows.
+const lanesFace = node('div', 'seat-face lanes-face', lanesCard);
+const questionsFace = node('div', 'seat-face questions-face', lanesCard); questionsFace.hidden = true;
+let seatFace = 'lanes';
 const brand = button('Assistant', '<span class="logo"></span>', 'rail-button brand on'); const group = node('div', 'rail-group', rail); const lanesButton = button('Lanes', icons.lanes, 'rail-button'); const dashboardsButton = button('Dashboards', icons.dashboards, 'rail-button'); const chatsButton = button('Chats', icons.chats, 'rail-button'); const questionsButton = button('Questions', icons.questions, 'rail-button'); group.append(lanesButton, dashboardsButton, chatsButton, questionsButton); rail.prepend(brand); node('div', 'rail-spacer', rail); const limitsButton = button('Limits and machines', icons.limits, 'rail-button'); const settingsButton = button('Settings', icons.settings, 'rail-button'); rail.append(limitsButton, settingsButton);
 const popover = node('div', 'popover', root.querySelector('.next-app')); popover.hidden = true; popover.id = 'next-workspace-popover';
 chatsButton.classList.add('chats-button');
 chatsButton.setAttribute('aria-expanded', 'false');
 chatsButton.setAttribute('aria-controls', popover.id);
 let assistantComposerControl = null; let assistantComposerStream = null; let limitsControl = null;
-let unmountQuestionList = null;
 function mountAssistantComposer(id) { if (!id || id === assistantComposerStream) return; assistantComposerControl?.dispose(); assistantComposerStream = id; assistantComposerControl = mountComposer({ host: assistantComposer, transcript: assistantVoice, streamId: id, drafts, cc, chatStore: store, env: window, recorderOptions: microphone.recorderOptions }); }
 function closePopover() {
-  if (shellBridge && (state.popover === 'chats' || state.popover === 'questions')) {
+  if (shellBridge && state.popover === 'chats') {
     queueMicrotask(paintChatStatus);
   }
   settingsFields?.destroy(); settingsFields = null;
@@ -237,8 +290,8 @@ function closePopover() {
   if (switchSeat) cards[switchSeat].title.setAttribute('aria-expanded', 'false');
   switchSeat = null;
   chatsButton.setAttribute('aria-expanded', 'false');
-  unmountQuestionList?.(); unmountQuestionList = null; limitsControl?.destroy(); limitsControl = null; state.popover = null; popover.hidden = true; dashboardsButton.classList.remove('open'); dashboardsButton.setAttribute('aria-expanded', 'false'); chatsButton.classList.remove('open'); questionsButton.classList.remove('open'); limitsButton.classList.remove('open'); settingsButton.classList.remove('open'); }
-function showPopover(name) { if (state.popover === name) return; closePopover(); state.popover = name; popover.hidden = false; popover.classList.remove('chat-switch'); ({ dashboards: dashboardsButton, chats: chatsButton, questions: questionsButton, limits: limitsButton, settings: settingsButton })[name].classList.add('open'); popover.classList.toggle('bottom', name === 'limits' || name === 'settings'); popover.classList.toggle('questions-popover', name === 'questions'); popover.classList.toggle('limits-popover', name === 'limits'); renderPopover(); anchorPopover(); }
+  limitsControl?.destroy(); limitsControl = null; state.popover = null; popover.hidden = true; dashboardsButton.classList.remove('open'); dashboardsButton.setAttribute('aria-expanded', 'false'); chatsButton.classList.remove('open'); limitsButton.classList.remove('open'); settingsButton.classList.remove('open'); }
+function showPopover(name) { if (state.popover === name) return; closePopover(); state.popover = name; popover.hidden = false; popover.classList.remove('chat-switch'); ({ dashboards: dashboardsButton, chats: chatsButton, limits: limitsButton, settings: settingsButton })[name].classList.add('open'); popover.classList.toggle('bottom', name === 'limits' || name === 'settings'); popover.classList.toggle('limits-popover', name === 'limits'); renderPopover(); anchorPopover(); }
 function togglePopover(name) {
   if (state.popover === name) closePopover();
   else showPopover(name);
@@ -277,13 +330,20 @@ async function deleteChat(id) {
   if (!s || isProtected(s) || pendingNames.has(id) || pendingDeletes.has(id)) return;
   const [hostId, sessionName] = target(s);
   if (!hostId || !sessionName) return;
+  const generation = s.session_generation;
   pendingDeletes.add(id);
   render();
   try {
     if ((await cc.chatClose(hostId, sessionName, { operatorConfirm: true, force: true }))?.ok) {
-      if (sessions().some(row => row.stream_id === id)) hiddenClosed.add(id);
-      seen.forget(id);
       const seat = Object.keys(cards).find(key => cards[key].id === id);
+      const current = sessions().find(row => row.stream_id === id);
+      const live = current ?? cards[seat]?.session();
+      if (live && live.session_generation !== generation) return;
+      if (current) {
+        hiddenClosed.set(id, generation);
+        store.retireSession(id);
+      }
+      seen.forget(id);
       if (seat) closeCard(seat);
     }
   } catch {
@@ -293,26 +353,46 @@ async function deleteChat(id) {
     render();
   }
 }
-function beforeStoreFrame(frame) {
+function applyStoreFrame(frame, cachedInventory = false) {
   // A new or lost connection can see a different scope of sessions (for example the
   // opener filter), so absence only counts between inventories on one connection.
-  // Every snapshot, with or without sessions, starts a fresh view; only inventories compare.
-  if (frame && (frame.connected === false || frame.type === '__reconnect' || frame.type === 'snapshot')) inventoryIds = null;
+  // Only the host's cached inventory can seed a fresh view. A daemon snapshot
+  // alone, even one with sessions, is never evidence of a removal.
+  if (frame && (frame.connected === false || frame.type === '__reconnect' || frame.type === 'snapshot')) {
+    inventoryIds = null;
+    sessionUpdates++;
+  } else if (frame?.type === 'session.inventory' && Array.isArray(frame.sessions)) sessionUpdates++;
   if (!frame || frame.connected === false || !Array.isArray(frame.sessions) ||
-      !['snapshot', 'session.inventory'].includes(frame.type)) return;
-  const rows = frame.sessions;
-  const ids = new Set(rows.map(s => s.stream_id));
-  for (const id of hiddenClosed) if (!ids.has(id)) hiddenClosed.delete(id);
-  // A chat closed anywhere leaves the screen: its row says closed, or it drops out of the
-  // daemon's open inventory between two inventories on the same connection. A snapshot
-  // starts a fresh view, and a chat not listed yet (just started) stays.
-  const closed = new Set(rows.filter(isClosed).map(s => s.stream_id));
+      !['snapshot', 'session.inventory'].includes(frame.type)) return store.applyFrame(frame);
+  const rows = [];
+  const closed = new Set();
+  const ids = new Set();
+  for (let row of frame.sessions) {
+    const id = row.stream_id;
+    ids.add(id);
+    if (isClosed(row)) {
+      const current = sessions().find(s => s.stream_id === id);
+      if (current?.session_generation && row.session_generation && current.session_generation !== row.session_generation) {
+        row = current;
+      } else {
+        closed.add(id);
+        continue;
+      }
+    }
+    // A UI close can be acknowledged before its removal reaches the inventory.
+    if (hiddenClosed.has(id) && hiddenClosed.get(id) === row.session_generation) continue;
+    hiddenClosed.delete(id);
+    rows.push(row);
+  }
+  for (const id of hiddenClosed.keys()) if (!ids.has(id)) hiddenClosed.delete(id);
   const inventory = frame.type === 'session.inventory';
   for (const key of Object.keys(cards)) {
     const id = state.layout[key];
-    if (id && id !== NEW_CHAT && (closed.has(id) || (inventory && inventoryIds?.has(id) && !ids.has(id)))) closingCards.add(key);
+    if (!id || id === NEW_CHAT) continue;
+    if (closed.has(id) || (inventory && inventoryIds?.has(id) && !ids.has(id))) closingCards.set(key, id);
+    else if (ids.has(id)) closingCards.delete(key);
   }
-  if (inventory) inventoryIds = ids;
+  if (inventory || cachedInventory) inventoryIds = ids;
   if (closingCards.size) queueMicrotask(closeGoneCards);
   for (const s of rows) {
     const p = pendingNames.get(s.stream_id);
@@ -323,6 +403,7 @@ function beforeStoreFrame(frame) {
   }
   inventorySeen ||= rows.length > 0;
   shellBridge?.receiveInventory();
+  store.applyFrame({ ...frame, sessions: rows });
 }
 function paintChatStatus() {
   const a = assistantSession();
@@ -377,7 +458,7 @@ function openChatSwitch(seat) {
   state.popover = 'switch';
   cards[seat].title.setAttribute('aria-expanded', 'true');
   popover.hidden = false;
-  popover.classList.remove('bottom', 'limits-popover', 'questions-popover');
+  popover.classList.remove('bottom', 'limits-popover');
   popover.classList.add('chat-switch');
   renderPopover();
   anchorPopover();
@@ -402,6 +483,7 @@ function laneNameTargets() {
 function openLaneTarget(laneId, goalId) {
   if (!lanesControl || !laneId) return;
   if (goalId) lanesControl.openGoal(laneId, goalId); else lanesControl.openLane(laneId);
+  setSeatFace('lanes');
   state.layout = layout.show(state.layout, 'lanes', true, innerWidth); syncLayout();
 }
 function paneFor(element) {
@@ -424,13 +506,111 @@ function historyNote(id, detail, status) {
   return historyReads.loadingOlder(id) ? '<div class="next-history-note" role="status">Loading earlier messages…</div>'
     : '<button type="button" class="next-history-earlier">Show earlier messages</button>';
 }
+// Measure real rows, not the thread's synthetic minimum height or its status line.
+function transcriptRows(element) {
+  return [...element.querySelectorAll('[data-transcript-key]')].filter(row => {
+    const rect = row.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && !row.parentElement.closest('[data-transcript-key]');
+  });
+}
+function normalBoundary(element) {
+  const rows = transcriptRows(element), scroller = element.parentElement;
+  if (!rows.length || !scroller.clientHeight) return null;
+  const bottom = rows.at(-1).getBoundingClientRect().bottom;
+  const padding = scroller.scrollHeight - (bottom - scroller.getBoundingClientRect().top + scroller.scrollTop);
+  const leading = rows[0].getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  const limit = bottom + Math.max(0, padding) + Math.max(0, leading) - 8 * scroller.clientHeight;
+  return rows.find(row => row.getBoundingClientRect().top >= limit) || rows.at(-1);
+}
+function rowCountFor(element, id, key, max) {
+  let rowId;
+  try { rowId = JSON.parse(key)[1]; } catch { return max; }
+  const contains = count => store.selectSessionDetail(id, { visibleCount: count, includeDraft: false })
+    ?.transcriptItems?.some(item => item.id === rowId);
+  if (!contains(max)) return max; // Indivisible groups and synthetic rows stay whole.
+  let low = 1, high = max;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (contains(mid)) high = mid; else low = mid + 1;
+  }
+  return low;
+}
 // `place` is a saved scroll offset to return to: always for a chat just opened
 // here, and for one coming back into view only if its reader had moved up.
 // It is taken (true) once the stage has its final widths, since text reflows
 // with them, and once the chat's messages are there to return to.
 let layingOut = false;
 // Where a reader further up the chat is; null for one following the latest message.
-function transcriptPlace(element) { return paneFor(element).pinned ? null : element.parentElement.scrollTop; }
+function transcriptPlace(element) {
+  if (paneFor(element).pinned) return null;
+  const scroller = element.parentElement, top = scroller.scrollTop;
+  const viewport = scroller.getBoundingClientRect();
+  if (!scroller.clientHeight || viewport.width <= 0 || viewport.height <= 0) return { top };
+  const rows = [...element.querySelectorAll('[data-transcript-key]')].map(row => ({ row, rect: row.getBoundingClientRect() }))
+    .filter(({ rect }) => rect.width > 0 && rect.height > 0);
+  const visible = rows.find(({ rect }) => rect.top >= viewport.top && rect.top < viewport.bottom)
+    || rows.find(({ rect }) => rect.top < viewport.top && rect.bottom > viewport.top);
+  return visible ? { top, key: visible.row.dataset.transcriptKey, offset: visible.rect.top - viewport.top } : { top };
+}
+function restoreTranscriptPlace(element, place) {
+  const scroller = element.parentElement, viewport = scroller.getBoundingClientRect();
+  if (place.key && scroller.clientHeight && viewport.width > 0 && viewport.height > 0) {
+    const row = [...element.querySelectorAll('[data-transcript-key]')].find(item => item.dataset.transcriptKey === place.key);
+    const rect = row?.getBoundingClientRect();
+    if (rect && rect.width > 0 && rect.height > 0) return scroller.scrollTop + rect.top - viewport.top - place.offset;
+  }
+  return place.top;
+}
+function updateBottom(element) {
+  const pane = paneFor(element), scroller = element.parentElement, control = pane.bottom;
+  if (!control) return;
+  control.hidden = !scroller.clientHeight || scroller.scrollHeight <= scroller.clientHeight || atLatest(scroller);
+  control.style.top = `${scroller.offsetTop + scroller.clientHeight - 40}px`;
+}
+function scheduleFill(element, id) {
+  const pane = paneFor(element), scroller = element.parentElement;
+  if (pane.fillDone || pane.fillPending || !id || !historyReads.canFill(id)) return;
+  if (pane.fillAwait) {
+    const retained = historyReads.retained(id);
+    if (!(retained.oldest < pane.fillAwait.oldest)) {
+      if (retained.count >= PENTACLE_PER_STREAM_MAX_EVENTS) pane.fillDone = true;
+      return;
+    }
+    pane.fillAwait = null;
+  }
+  const generation = pane.generation;
+  pane.fillPending = true;
+  window.requestAnimationFrame(async () => {
+    if (pane.generation !== generation) return;
+    pane.fillPending = false;
+    if (element.dataset.streamId !== id || pane.fillDone || !scroller.clientHeight) return;
+    const rows = transcriptRows(element);
+    if (rows.length && rows.at(-1).getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top >= scroller.clientHeight) {
+      pane.fillDone = true; return;
+    }
+    const detail = store.selectSessionDetail(id, { visibleCount: pane.rows, includeDraft: false });
+    if (detail?.remainingCount > 0) {
+      pane.rows += Math.min(PAGE_ROWS, detail.remainingCount);
+      paintTranscript(element, id); return;
+    }
+    if (!historyReads.hasOlder(id)) { pane.fillDone = true; return; }
+    const retained = historyReads.retained(id);
+    pane.fillPending = true;
+    const result = await historyReads.loadOlderPage(id, () => pane.generation === generation && element.dataset.streamId === id && !pane.fillDone);
+    if (pane.generation !== generation || element.dataset.streamId !== id) return;
+    pane.fillPending = false;
+    const repeated = pane.lastFill?.before === result?.before && pane.lastFill?.next === result?.next;
+    pane.lastFill = result && { before: result.before, next: result.next };
+    if (!result?.ok || !result.received || result.before === result.next || repeated) { pane.fillDone = true; return; }
+    pane.fillAwait = { oldest: retained.oldest };
+    const waiting = pane.fillAwait;
+    window.setTimeout(() => {
+      if (pane.generation === generation && pane.fillAwait === waiting) { pane.fillDone = true; pane.fillAwait = null; }
+    }, 5000);
+    paintTranscript(element, id);
+    scheduleFill(element, id);
+  });
+}
 function paintTranscript(element, id, place = null) {
   const pane = paneFor(element), scroller = element.parentElement;
   paintRows(element, id);
@@ -439,7 +619,7 @@ function paintTranscript(element, id, place = null) {
   pane.opened = false;
   if (place === null) return false;
   if (opened || !pane.pinned) {
-    moveTo(scroller, pane, place);
+    moveTo(scroller, pane, restoreTranscriptPlace(element, place));
     pane.pinned = atLatest(scroller);
   } else moveTo(scroller, pane, scroller.scrollHeight);
   return true;
@@ -448,7 +628,7 @@ function paintRows(element, id) {
   const pane = paneFor(element);
   if (element.dataset.streamId !== (id || '')) {
     delete element.dataset.rendered;
-    Object.assign(pane, { rows: FIRST_ROWS, tail: null, anchor: null, loading: false, older: null, pinned: true, deferred: false, touched: 0, opened: true, waiting: false, lastTop: 0 });
+    Object.assign(pane, { rows: FIRST_ROWS, tail: null, anchor: null, loading: false, older: null, pinned: true, deferred: false, touched: 0, opened: true, waiting: false, lastTop: 0, fillDone: false, fillPending: false, fillAwait: null, lastFill: null, generation: {}, expanded: false, holding: false });
   }
   element.dataset.streamId = id || '';
   if (!id) { element.textContent = 'Loading chat…'; return; }
@@ -457,11 +637,19 @@ function paintRows(element, id) {
   pane.deferred = false;
   const scroller = element.parentElement;
   // A pane out of view has no height to measure, so it keeps what its reader last chose.
-  const stick = !element.dataset.rendered || pane.pinned || (scroller.clientHeight > 0 && atLatest(scroller));
+  // A live frame can paint after native scrolling moves the viewport but before
+  // its scroll event arrives. Respect that upward move before choosing to stick.
+  if (element.dataset.rendered !== undefined && pane.pinned && scroller.clientHeight > 0 && scroller.getBoundingClientRect().width > 0
+      && scroller.scrollTop < pane.lastTop && !atLatest(scroller)) pane.pinned = false;
+  const stick = !element.dataset.rendered || pane.pinned;
+  if (pane.holding && !stick) return;
+  if (pane.holding) { pane.holding = false; pane.rows = FIRST_ROWS; }
+  const oldHtml = element.dataset.rendered, oldRows = pane.rows, oldTail = pane.tail;
+  const place = !stick && oldHtml !== undefined ? transcriptPlace(element) : null;
   const select = () => store.selectSessionDetail(id, { visibleCount: pane.rows, includeDraft: false });
   let detail = select();
   // Further up the chat, new messages extend the window instead of sliding it.
-  const arrived = stick ? 0 : newTailRows(detail?.transcriptItems, pane.tail);
+  const arrived = stick ? 0 : newTailRows(store.selectSessionDetail(id, { visibleCount: 'all', includeDraft: false })?.transcriptItems, pane.tail);
   if (arrived) { pane.rows += arrived; detail = select(); }
   pane.tail = detail?.transcriptItems?.at(-1)?.id ?? null;
   const transcript = view.renderTranscriptTimelineHtml(detail, undefined, { showDashboardLinks: true, pictureCards: true, streamId: id, allowQueuedSendNow: true, allowFailedDiscard: true });
@@ -474,6 +662,8 @@ function paintRows(element, id) {
   if (element.dataset.rendered === html && element.dataset.linkVersion === linkVersion) {
     decorateSendLines(element, store);
     pane.anchor = null;
+    updateBottom(element);
+    scheduleFill(element, id);
     return;
   }
   // Open agent and tool rows stay open across a repaint.
@@ -495,16 +685,55 @@ function paintRows(element, id) {
   hydrateDesignPreviews(element, key => cc.chatFetchBlob(key));
   imageAttachments.hydrate(element);
   void view.hydrateFileAttachments(element);
+  if (!pane.expanded && scroller.clientHeight && scroller.scrollHeight > 8 * scroller.clientHeight + 2) {
+    const boundary = normalBoundary(element);
+    const visible = place?.key && [...element.querySelectorAll('[data-transcript-key]')].find(row => row.dataset.transcriptKey === place.key);
+    const first = boundary && transcriptRows(element)[0];
+    const removed = first && boundary ? boundary.getBoundingClientRect().top - first.getBoundingClientRect().top : 0;
+    if (place?.key && (!visible || (boundary && (visible.getBoundingClientRect().top < boundary.getBoundingClientRect().top
+        || restoreTranscriptPlace(element, place) - removed < 0)))) {
+      // Preserve the reader if trimming removes the row or makes its offset unreachable.
+      if (view.replaceTranscriptHtml) view.replaceTranscriptHtml(element, oldHtml);
+      else element.innerHTML = oldHtml;
+      element.dataset.rendered = oldHtml; pane.rows = oldRows; pane.tail = oldTail; pane.holding = true;
+      decorateSendLines(element, store); decorateAgentRows(element);
+      if (element === assistantInner) linkAssistantNames(element, targets);
+      markDesignLinks(element, designCard.hidden ? null : currentDesignPath);
+      pictures.markPictures(element, pictureCard.hidden ? null : currentPicture?.id);
+      hydrateDesignPreviews(element, key => cc.chatFetchBlob(key));
+      imageAttachments.hydrate(element); void view.hydrateFileAttachments(element);
+      moveTo(scroller, pane, restoreTranscriptPlace(element, place));
+      updateBottom(element);
+      return;
+    }
+    const count = boundary && rowCountFor(element, id, boundary.dataset.transcriptKey, pane.rows);
+    if (count && count < pane.rows) {
+      pane.rows = count;
+      paintRows(element, id);
+      if (place && !stick) moveTo(scroller, pane, restoreTranscriptPlace(element, place));
+      return;
+    }
+  }
   if (pane.anchor) {
     // Earlier messages were added above; keep the reader's place.
-    moveTo(scroller, pane, Math.max(0, pane.anchor.top + scroller.scrollHeight - pane.anchor.height));
+    const top = pane.anchor.key ? restoreTranscriptPlace(element, pane.anchor)
+      : pane.anchor.top + scroller.scrollHeight - pane.anchor.height;
+    moveTo(scroller, pane, Math.max(0, top));
     pane.anchor = null;
   } else if (stick) moveTo(scroller, pane, scroller.scrollHeight);
-  pane.pinned = stick;
+  pane.pinned = pane.expanded ? atLatest(scroller) : stick;
+  updateBottom(element);
+  scheduleFill(element, id);
 }
 async function showEarlier(element) {
   const pane = paneFor(element), id = element.dataset.streamId, scroller = element.parentElement;
   if (!id || pane.loading) return;
+  pane.fillDone = true;
+  if (pane.holding) {
+    const all = store.selectSessionDetail(id, { visibleCount: 'all', includeDraft: false });
+    pane.rows += newTailRows(all?.transcriptItems, pane.tail);
+    pane.holding = false;
+  }
   const remaining = () => store.selectSessionDetail(id, { visibleCount: pane.rows, includeDraft: false })?.remainingCount || 0;
   if (!remaining()) {
     if (!historyReads.hasOlder(id)) return;
@@ -519,26 +748,52 @@ async function showEarlier(element) {
   }
   const more = remaining();
   if (more && !selecting(element)) {
-    pane.anchor = { top: scroller.scrollTop, height: scroller.scrollHeight };
+    pane.anchor = { ...(transcriptPlace(element) || { top: scroller.scrollTop }), height: scroller.scrollHeight };
     pane.rows += Math.min(PAGE_ROWS, more);
+    pane.expanded = true;
   }
   paintTranscript(element, id);
 }
 function attachTranscript(transcript, source) {
   const scroller = transcript.parentElement;
   const pane = paneFor(transcript);
+  const bottom = pane.bottom = button('Scroll to bottom', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v15m-6-6 6 6 6-6"/></svg>', 'next-scroll-bottom');
+  bottom.hidden = true;
+  scroller.parentElement.insertBefore(bottom, scroller.nextSibling);
+  bottom.addEventListener('click', () => {
+    pane.fillDone = true; pane.expanded = false; pane.holding = false; pane.rows = FIRST_ROWS; pane.pinned = true;
+    paintTranscript(transcript, transcript.dataset.streamId);
+    moveTo(scroller, pane, scroller.scrollHeight); updateBottom(transcript);
+  });
+  for (const type of ['wheel', 'touchstart']) scroller.addEventListener(type, () => { pane.fillDone = true; }, { passive: true });
+  scroller.addEventListener('keydown', event => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) pane.fillDone = true;
+  });
   scroller.addEventListener('scroll', () => {
     // Only the reader moving up lets go of the latest message; a pane that grows or narrows does not.
     if (!scroller.clientHeight) return;
-    const top = scroller.scrollTop, up = top < pane.lastTop;
+    const top = scroller.scrollTop, up = top < pane.lastTop, down = top > pane.lastTop;
     pane.lastTop = top;
-    if (atLatest(scroller)) pane.pinned = true;
-    else if (up) pane.pinned = false;
-    if (up && top < 160 && transcript.querySelector('.next-history-earlier')) void showEarlier(transcript);
+    if (up || down) pane.fillDone = true;
+    if (atLatest(scroller)) {
+      pane.pinned = true;
+      if (pane.holding) { pane.holding = false; pane.rows = FIRST_ROWS; paintTranscript(transcript, transcript.dataset.streamId); }
+    } else if (up) pane.pinned = false;
+    if (down && pane.expanded) {
+      const boundary = normalBoundary(transcript), viewport = scroller.getBoundingClientRect();
+      if (boundary && viewport.top >= boundary.getBoundingClientRect().top) {
+        const place = transcriptPlace(transcript);
+        pane.expanded = false; pane.rows = rowCountFor(transcript, transcript.dataset.streamId, boundary.dataset.transcriptKey, pane.rows);
+        paintTranscript(transcript, transcript.dataset.streamId, place);
+      }
+    }
+    updateBottom(transcript);
   }, { passive: true });
   // Late pictures, a new width or a returning card change the height; a reader at the latest message stays there.
   // A row the reader just opened is theirs to read, so that growth does not move them.
   if (window.ResizeObserver) new ResizeObserver(() => {
+    updateBottom(transcript);
+    if (!pane.fillDone && !pane.fillPending) scheduleFill(transcript, transcript.dataset.streamId);
     if (!pane.pinned || pane.anchor || !scroller.clientHeight) return;
     if (Date.now() - pane.touched < 500) pane.pinned = atLatest(scroller);
     else moveTo(scroller, pane, scroller.scrollHeight);
@@ -602,20 +857,25 @@ function renderPopover() {
   if (state.popover === 'limits' && limitsControl) { limitsControl.update({ limits: store.getLimits(), hosts: state.hosts }); return; }
   popover.replaceChildren();
   if (state.popover === 'dashboards') {
-    const actions = { Design: openDesign, Forge: openForge, Melody: openMelody };
     const visible = layout.fits(state.layout, innerWidth).cards.includes('dash');
-    for (const { name, active } of dashboardChoices(innerWidth, visible ? state.layout.dash : null)) {
-      const row = button(name, name, 'dashboard-choice');
-      row.setAttribute('aria-pressed', String(active));
-      row.onclick = () => {
-        closePopover();
-        if (active) closeDashboard();
-        else actions[name]();
-      };
+    const choices = dashboardChoices(innerWidth, visible ? state.layout.dash : null, { hosted: hostedDashboards.state });
+    for (const { name, active, hostedId, adapterId, retry } of choices) {
+      const row = button(name, '', retry ? 'dashboard-choice dashboard-retry' : 'dashboard-choice');
+      row.textContent = name;
+      if (retry) {
+        row.onclick = () => { void hostedDashboards.read(); };
+      } else {
+        row.setAttribute('aria-pressed', String(active));
+        row.onclick = () => {
+          closePopover();
+          if (active) closeDashboard();
+          else if (hostedId) openCatalog('hosted:' + hostedId);
+          else if (adapterId) openCatalog('adapter:' + adapterId);
+          else openDesign();
+        };
+      }
       popover.append(row);
     }
-  } else if (state.popover === 'questions') {
-    unmountQuestionList = questionsControl?.mountList(popover) || null;
   } else if (state.popover === 'settings') {
     const heading = node('div', 'theme-heading', popover);
     heading.textContent = 'Theme';
@@ -685,12 +945,14 @@ function render() {
   paintTranscript(assistantInner, a?.stream_id); mountAssistantComposer(a?.stream_id);
   const assistantName = a?.assistant_display_name || a?.display_name || a?.title || 'Assistant'; brand.setAttribute('aria-label', assistantName); brand.title = assistantName;
   assistantTitle.textContent = assistantName;
-  keepButton.setAttribute('aria-label', `Keep ${assistantName} on screen`);
-  keepButton.title = keepButton.getAttribute('aria-label');
+  const assistantAction = state.layout.overlay ? `Put ${assistantName} on the page` : state.layout.solo === 'assistant' ? 'Leave full screen' : 'Full screen';
+  keepButton.setAttribute('aria-label', assistantAction);
+  keepButton.title = assistantAction;
+  keepButton.innerHTML = state.layout.overlay ? icons.page : state.layout.solo === 'assistant' ? icons.unfull : icons.full;
   for (const card of Object.values(cards)) card.render();
   paintChatStatus();
   const meters = document.createElement('span'); meters.className = 'rail-meters'; meters.setAttribute('aria-hidden', 'true'); for (const limit of store.getLimits()) { const bar = document.createElement('i'); bar.style.height = `${Math.max(3, Math.round((limit.pct || 0) * 0.13) + 3)}px`; meters.append(bar); } limitsButton.replaceChildren(meters);
-  if (state.popover && state.popover !== 'questions') renderPopover();
+  if (state.popover) renderPopover();
 }
 function syncLayout(admitted = null) {
   document.documentElement.dataset.rail = state.layout.rail;
@@ -700,7 +962,11 @@ function syncLayout(admitted = null) {
   if (!assistant.hidden && !visible.assistant && !overlay) void assistantComposerControl?.cancelRecording();
   assistant.hidden = !visible.assistant && !overlay;
   assistant.classList.toggle('assistant-overlay', overlay);
-  keepButton.hidden = !overlay;
+  keepButton.hidden = !overlay && (innerWidth < layout.PHONE_WIDTH || !visible.assistant || (!state.layout.solo && !visible.cards.some(key => key !== 'lanes')));
+  const assistantName = assistantTitle.textContent || 'Assistant';
+  const assistantAction = overlay ? `Put ${assistantName} on the page` : state.layout.solo === 'assistant' ? 'Leave full screen' : 'Full screen';
+  keepButton.setAttribute('aria-label', assistantAction); keepButton.title = assistantAction;
+  keepButton.innerHTML = overlay ? icons.page : state.layout.solo === 'assistant' ? icons.unfull : icons.full;
   for (const [key, card] of Object.entries(cards)) if (card.id !== state.layout[key]) card.saveHistory();
   layingOut = true;
   for (const [key, card] of Object.entries(cards)) {
@@ -709,39 +975,46 @@ function syncLayout(admitted = null) {
     card.setVisible(visible.cards.includes(key), state.layout.solo === key, overlay);
   }
   designCard.hidden = !visible.cards.includes('dash') || !state.layout.dash.startsWith('design:');
-  const melodyVisible = visible.cards.includes('dash') && state.layout.dash === 'melody';
-  if (melodyVisible === melodyCard.hidden) {
-    melodyCard.hidden = !melodyVisible;
-    if (melodyVisible) {
-      melodyViewer ??= createMelodyViewer(melodyCard, { onFullScreen: toggleDashboardFullScreen, onClose: closeDashboard });
-      melodyViewer.show();
-      melodyCard.querySelector('.melody-head').dataset.grab = 'dash';
-    } else {
-      melodyViewer?.hide();
+  const catalogId = visible.cards.includes('dash') ? catalogSlotId(state.layout.dash) : null;
+  const catalogEntry = catalogId ? hostedDashboards.find(catalogId) : null;
+  const openSlot = catalogSlot(catalogEntry) === state.layout.dash ? state.layout.dash : null;
+  if ((hostedMounted?.slot ?? null) !== openSlot) {
+    hostedMounted?.unmount();
+    hostedMounted = null;
+    if (openSlot) {
+      hostedTitle.textContent = catalogEntry.name;
+      hostedCard.hidden = false;
+      hostedMounted = { slot: openSlot, unmount: mountCatalogEntry(catalogEntry) };
     }
   }
-  const forgeSelected = state.layout.dash?.startsWith('forge:');
-  forgeCard.hidden = !visible.cards.includes('dash') || !forgeSelected;
-  const dashboardVisible = !designCard.hidden || !forgeCard.hidden || melodyVisible;
-  forgeViewer?.setFullScreen(state.layout.solo === 'dash');
+  hostedCard.hidden = !hostedMounted;
+  reportCard.hidden = !visible.cards.includes('dash') || !isReportSlot(state.layout.dash);
+  // The way back to the Questions card under 600 px holds while Design or a report is shown.
+  if (designCard.hidden && reportCard.hidden) designReturn = false;
+  if (reportShown && state.layout.dash !== reportShown) {
+    reportShown = null;
+    reportBody.replaceChildren();
+    questionsControl?.reportClosed();
+  }
+  const dashboardVisible = !designCard.hidden || !hostedCard.hidden || !reportCard.hidden;
   stage.classList.toggle('has-design', dashboardVisible);
   pictureCard.hidden = !visible.cards.includes('dash') || !layout.isPicture(state.layout.dash);
   stage.classList.toggle('has-picture', !pictureCard.hidden);
   const full = designCard.querySelector('.design-full');
   const fullLabel = state.layout.solo === 'dash' ? 'Leave full screen' : 'Full screen';
-  const melodyFull = melodyCard.querySelector('[data-action="fullscreen"]');
-  if (melodyFull) {
-    melodyFull.setAttribute('aria-label', fullLabel);
-    melodyFull.title = fullLabel;
-  }
+  hostedFull.hidden = innerWidth < layout.PHONE_WIDTH;
+  hostedFull.setAttribute('aria-label', fullLabel);
+  hostedFull.title = fullLabel;
   full.setAttribute('aria-label', fullLabel);
   full.title = fullLabel;
   pictureFull.hidden = innerWidth < layout.PHONE_WIDTH;
   pictureFull.setAttribute('aria-label', fullLabel);
   pictureFull.title = fullLabel;
   pictureFull.setAttribute('aria-pressed', String(state.layout.solo === 'dash'));
+  const lanesWereHidden = lanesCard.hidden;
   lanesCard.hidden = !visible.cards.includes('lanes');
   lanesCard.classList.toggle('alone', !lanesCard.hidden && visible.cards.length === 1 && assistant.hidden);
+  if (lanesWereHidden && !lanesCard.hidden) lanesControl?.render();
   stageLayout.paint();
   layingOut = false;
   focusOnScreen();
@@ -751,7 +1024,7 @@ function syncLayout(admitted = null) {
   chatsButton.classList.toggle('on', visible.cards.some(key => key === 'chat' || key === 'chat2'));
   dashboardsButton.classList.toggle('on', dashboardVisible);
   dashboardsButton.setAttribute('aria-pressed', String(dashboardVisible));
-  lanesButton.classList.toggle('on', !lanesCard.hidden);
+  paintSeatFace();
   if (currentPicture && state.layout.dash !== currentPicture.id) {
     currentPicture = null;
     pictureViewer.close();
@@ -759,19 +1032,11 @@ function syncLayout(admitted = null) {
   for (const transcript of transcripts) pictures.markPictures(transcript, pictureCard.hidden ? null : currentPicture?.id);
   if (designOpen && !state.layout.dash?.startsWith('design:')) {
     designOpen = false;
-    currentDesignPath = null;
+    currentDesignPath = designShown = null;
     designViewer.close();
-    history.replaceState(history.state, '', '/next/');
-  }
-  if (forgeOpen && !forgeSelected) {
-    forgeOpen = false;
-    forgeViewer.close();
-    history.replaceState(history.state, '', '/next/');
+    history.replaceState(history.state, '', '/');
   }
   if (state.popover === 'dashboards') renderPopover();
-  if (state.layout.dash !== 'melody' && location.hash === '#melody') {
-    history.replaceState(history.state, '', '/next/');
-  }
   if (switchSeat && cards[switchSeat].element.hidden) closePopover();
   paintChatStatus();
   anchorPopover();
@@ -784,7 +1049,11 @@ function syncDesignLinkMarks() {
   for (const card of Object.values(cards)) markDesignLinks(card.transcript, path);
 }
 
-function onDesignNavigate(target) {
+// The viewer's target carries the review that owns what it shows; the address is the rest.
+function onDesignNavigate(shown) {
+  const target = shown && { ...shown };
+  if (target) delete target.owner;
+  designShown = target;
   const path = core.buildDesignPath(target ?? undefined, 'workspace');
   currentDesignPath = path;
   // Keep the shared slot keyed to what the viewer actually shows after stepping,
@@ -794,11 +1063,12 @@ function onDesignNavigate(target) {
   syncDesignLinkMarks();
 }
 
-function openDesign(target = null) {
+// `context.review` is the question a review card opened its set from.
+function openDesign(target = null, context = null) {
   const path = core.buildDesignPath(target ?? undefined, 'workspace');
   closePopover();
   state.layout = layout.show(state.layout, 'dash', 'design:' + path, innerWidth);
-  openDesignViewer(target);
+  openDesignViewer(target, context);
 }
 
 function followDesignLink(source, path) {
@@ -810,11 +1080,12 @@ function followDesignLink(source, path) {
   else syncLayout();
 }
 
-function openDesignViewer(target) {
+function openDesignViewer(target, context = null) {
   currentDesignPath = null;
+  designShown = target;
   syncLayout();
   designOpen = true;
-  void designViewer.open(target);
+  void designViewer.open(target, context);
 }
 
 function toggleDashboardFullScreen() {
@@ -822,40 +1093,25 @@ function toggleDashboardFullScreen() {
   syncLayout();
 }
 
-function openForge(target = lastForgeTarget) {
+function openCatalog(slot) {
   closePopover();
-  const path = buildForgePath(target, 'workspace');
-  state.layout = layout.show(state.layout, 'dash', 'forge:' + path, innerWidth);
+  state.layout = layout.show(state.layout, 'dash', slot, innerWidth);
   syncLayout();
-  forgeViewer ??= createForgeViewer(forgeCard, {
-    onNavigate(next) {
-      lastForgeTarget = next;
-      state.layout = { ...state.layout, dash: 'forge:' + buildForgePath(next, 'workspace') };
-      replaceForgeAddress(window, next, 'workspace');
-    },
-    onFullScreen: toggleDashboardFullScreen,
-    onClose: closeDashboard,
-  });
-  forgeOpen = true;
-  forgeViewer.setFullScreen(state.layout.solo === 'dash');
-  void forgeViewer.open(target);
 }
 
-function openMelody() {
-  closePopover();
-  state.layout = layout.show(state.layout, 'dash', 'melody', innerWidth);
-  syncLayout();
-  history.replaceState(history.state, '', '/next/#melody');
-}
-
+// Under 600 px, Design opened from a question card takes the stage; closing it brings the Questions card back.
+let designReturn = false;
 function closeDashboard() {
+  const back = designReturn && innerWidth < layout.PHONE_WIDTH;
+  designReturn = false;
   state.layout = layout.shut(state.layout, 'dash', innerWidth);
   syncLayout();
+  if (back) setLanesVisible(true, 'questions');
 }
 
 const stageLayout = mountStageLayout({
-  stage, panes: () => ({ assistant, chat: cards.chat.element, chat2: cards.chat2.element,
-    dash: !pictureCard.hidden ? pictureCard : !forgeCard.hidden ? forgeCard : !melodyCard.hidden ? melodyCard : designCard, lanes: lanesCard }),
+  stage, brand, onAssistantDrop: () => { if (!assistant.hidden) assistantComposerControl?.focus(); }, panes: () => ({ assistant, chat: cards.chat.element, chat2: cards.chat2.element,
+    dash: !pictureCard.hidden ? pictureCard : !hostedCard.hidden ? hostedCard : !reportCard.hidden ? reportCard : designCard, lanes: lanesCard }),
   getState: () => state.layout,
   onLayout: next => { state.layout = next; syncLayout(); },
   onLift: () => { closePopover(); dismissOverlay(); },
@@ -869,12 +1125,12 @@ function anchorPopover() {
   if (!state.popover) return;
   if (switchSeat) {
     const rect = cards[switchSeat].title.getBoundingClientRect();
-    const low = cards[switchSeat].title.parentElement.getBoundingClientRect().bottom;
+    const low = cards[switchSeat].title.closest('.card-title').getBoundingClientRect().bottom;
     popover.style.setProperty('--switch-x', Math.max(8, Math.min(rect.left - 8, innerWidth - 324)) + 'px');
     popover.style.setProperty('--switch-y', Math.min(low + 6, innerHeight - 70) + 'px');
     return;
   }
-  const anchor = ({ dashboards: dashboardsButton, chats: chatsButton, questions: questionsButton,
+  const anchor = ({ dashboards: dashboardsButton, chats: chatsButton,
     limits: limitsButton, settings: settingsButton })[state.popover].getBoundingClientRect();
   const top = rail.getBoundingClientRect().bottom;
   const maxLeft = innerWidth - popover.offsetWidth - 8;
@@ -891,15 +1147,20 @@ function openChat(id) {
 }
 function openNewChat() { openChat(NEW_CHAT); }
 function admitChat(key, id, session) {
+  closingCards.delete(key);
   state.layout = layout.replaceChat(state.layout, key, id);
   syncLayout(session);
   cards[state.layout.last]?.focus();
   render();
 }
 function closeGoneCards() {
-  const keys = [...closingCards];
+  const pending = [...closingCards];
   closingCards.clear();
-  for (const key of keys) if (state.layout[key] && state.layout[key] !== NEW_CHAT) closeCard(key);
+  for (const [key, id] of pending) {
+    if (state.layout[key] !== id) continue;
+    core.logTelemetry?.('chat.session.retired', { subsystem: 'chat_surface', bug_ref: 'closed_chat_retirement_race' });
+    closeCard(key);
+  }
 }
 function closeCard(key) {
   state.layout = layout.shut(state.layout, key, innerWidth);
@@ -920,19 +1181,44 @@ function showAssistant() {
 }
 brand.onclick = showAssistant;
 keepButton.onclick = () => {
-  state.layout = layout.keepAssistant(state.layout, innerWidth);
+  state.layout = state.layout.overlay ? layout.keepAssistant(state.layout, innerWidth) : layout.toggleFullScreen(state.layout, 'assistant', innerWidth);
   syncLayout();
   if (!assistant.hidden) assistantComposerControl?.focus();
 };
 function lanesVisible() { return layout.fits(state.layout, innerWidth).cards.includes('lanes'); }
-function setLanesVisible(visible) {
+function paintSeatFace() {
+  lanesFace.hidden = seatFace !== 'lanes';
+  questionsFace.hidden = seatFace !== 'questions';
+  const open = !lanesCard.hidden;
+  lanesButton.classList.toggle('on', open && seatFace === 'lanes');
+  questionsButton.classList.toggle('on', open && seatFace === 'questions');
+  lanesButton.setAttribute('aria-pressed', String(open && seatFace === 'lanes'));
+  questionsButton.setAttribute('aria-pressed', String(open && seatFace === 'questions'));
+}
+// The face shown in the seat. Questions keeps its place when Lanes takes the seat; leaving it lets go of a design opened for it.
+function setSeatFace(face) {
+  if (seatFace === face) return;
+  if (seatFace === 'questions') questionsControl?.leaveCard();
+  seatFace = face;
+  if (face === 'questions') questionsControl?.openCard(); else lanesControl?.render();
+  paintSeatFace();
+}
+function setLanesVisible(visible, face = 'lanes') {
   closePopover();
+  if (visible) setSeatFace(face);
+  else if (seatFace === 'questions') questionsControl?.leaveCard();
   state.layout = visible ? layout.show(state.layout, 'lanes', true, innerWidth) : layout.shut(state.layout, 'lanes', innerWidth);
   syncLayout();
 }
-lanesButton.onclick = () => setLanesVisible(!lanesVisible());
+// A rail button opens its face, swaps to it, or closes the seat when its face is already showing.
+function seatButton(face) {
+  if (lanesVisible() && seatFace === face) setLanesVisible(false);
+  else setLanesVisible(true, face);
+}
+lanesButton.onclick = () => seatButton('lanes');
 dashboardsButton.onclick = () => {
   togglePopover('dashboards');
+  if (state.popover === 'dashboards') void hostedDashboards.read();
   dashboardsButton.setAttribute('aria-expanded', String(state.popover === 'dashboards'));
 };
 function showShellView(destination) {
@@ -941,8 +1227,9 @@ function showShellView(destination) {
       showAssistant();
       break;
     case 'lanes':
-      if (lanesVisible()) closePopover();
-      else setLanesVisible(true);
+    case 'questions':
+      if (lanesVisible() && seatFace === destination) closePopover();
+      else setLanesVisible(true, destination);
       break;
     case 'dashboards':
       if (innerWidth < layout.PHONE_WIDTH) {
@@ -950,17 +1237,17 @@ function showShellView(destination) {
         else closePopover();
       } else {
         showPopover('dashboards');
+        void hostedDashboards.read();
         dashboardsButton.setAttribute('aria-expanded', 'true');
       }
       break;
     case 'chats':
-    case 'questions':
       showPopover(destination);
       break;
   }
 }
 chatsButton.onclick = () => togglePopover('chats');
-questionsButton.onclick = () => togglePopover('questions');
+questionsButton.onclick = () => seatButton('questions');
 limitsButton.onclick = () => togglePopover('limits');
 settingsButton.onclick = () => togglePopover('settings');
 // A newer build on the host adds one control above Limits that reloads into it.
@@ -983,10 +1270,6 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     return;
   }
-  if (!forgeCard.hidden && (forgeCard.contains(event.target) || event.target === document.body) && forgeViewer?.handleKey(event)) {
-    event.preventDefault();
-    return;
-  }
   if (event.key === 'Escape' && state.layout.solo && innerWidth >= layout.PHONE_WIDTH) {
     state.layout = layout.toggleFullScreen(state.layout, state.layout.solo, innerWidth);
     syncLayout();
@@ -1002,32 +1285,97 @@ document.addEventListener('click', event => {
 window.addEventListener('resize', () => { stageLayout.cancel(); syncLayout(); });
 assistant.addEventListener('focusin', () => usePane('assistant'));
 assistant.addEventListener('pointerdown', () => usePane('assistant'));
-for (const dashboard of [designCard, forgeCard, melodyCard]) {
+for (const dashboard of [designCard, hostedCard, reportCard]) {
   dashboard.addEventListener('pointerdown', () => { state.layout = layout.markUsed(state.layout, 'dash'); });
   dashboard.addEventListener('focusin', () => { state.layout = layout.markUsed(state.layout, 'dash'); });
 }
 const theme = readSetting('pentacle.next.theme'); if (['dark','light','cosmic'].includes(theme)) document.documentElement.dataset.theme = theme;
-questionsControl = createQuestions({ document, cc, laneReads, renderLaneIcon, getInventory: () => laneInventory, getNotifications: () => questionNotifications.values(), getSessions: sessions, retryQuestionIdentity: () => questionNotifications.refreshIdentities(), questionReadFailed: () => questionNotifications.readFailed(),
-  onOpenSpec: specId => { const placement = questionsControl.getSnapshot().list.find(item => item.placement?.specId === specId)?.placement; closePopover(); if (placement?.laneId) { openLaneTarget(placement.laneId, placement.goalId); lanesControl?.openSpec(placement.laneId, placement.goalId, specId); } },
+function laterMessageState(id) {
+  const { optimisticSends, events } = store.getState();
+  const row = optimisticSends?.[id];
+  if (['acked', 'echoed', 'reconciled'].includes(row?.status)) return { status: 'sent' };
+  // The committed assistant USER can replace the send row while retaining its local display identity.
+  if (!row && events.some(event => event.kind === 'USER' && event.optimistic_id === id
+    && (event.client_origin !== true || (event.raw?.assistant_composite === true
+      && event.receiptDirectMatch === true && Number.isFinite(event.correlatedDaemonSeq))))) {
+    return { status: 'sent' };
+  }
+  return { status: row?.status, error: row?.failure_reason };
+}
+
+// The Design beside a review card: the card opens it, steps it and closes it through these.
+const questionDesign = {
+  open: (target, context) => {
+    const back = innerWidth < layout.PHONE_WIDTH && lanesVisible() && seatFace === 'questions';
+    openDesign(target, context);
+    designReturn = designReturn || back;
+  },
+  showing() {
+    const slot = state.layout.dash;
+    if (designCard.hidden || typeof slot !== 'string' || !slot.startsWith('design:') || !designShown) return null;
+    // With the review that owns it, from the viewer: a card's open owns Design before its board has loaded.
+    const owner = designViewer.owner();
+    return owner ? { ...designShown, owner } : designShown;
+  },
+  close: () => closeDashboard(),
+};
+// The report beside a report review card: the card opens it and closes it through these.
+const questionReport = {
+  open(key, title) {
+    const back = innerWidth < layout.PHONE_WIDTH && lanesVisible() && seatFace === 'questions';
+    closePopover();
+    reportTitle.textContent = title;
+    reportShown = 'report:' + key;
+    state.layout = layout.show(state.layout, 'dash', reportShown, innerWidth);
+    syncLayout();
+    designReturn = designReturn || back;
+    return reportBody;
+  },
+  retitle: (key, title) => { if (reportShown === 'report:' + key) reportTitle.textContent = title; },
+  showing: () => (!reportCard.hidden && isReportSlot(state.layout.dash) ? state.layout.dash.slice('report:'.length) : null),
+  close: () => closeDashboard(),
+};
+questionsControl = createQuestions({ document, cc, buildId: config.buildId, laneReads, renderLaneIcon, storage, design: questionDesign, report: questionReport, recorderOptions: microphone.recorderOptions,
+  notificationStore: questionNotifications,
+  sendLaterMessage: message => { const assistant = assistantSession(); return assistant ? store.sendTurn(assistant.stream_id, message) : ''; },
+  retryLaterMessage: id => store.retryOptimisticSend(id), laterMessageState,
+ getInventory: () => laneInventory, getNotifications: () => questionNotifications.values(), getSessions: sessions, retryQuestionIdentity: () => questionNotifications.refreshIdentities(), questionReadFailed: () => questionNotifications.readFailed(),
+  onOpenSpec: (specId, placement) => { closePopover(); if (placement?.laneId) { openLaneTarget(placement.laneId, placement.goalId); lanesControl?.openSpec(placement.laneId, placement.goalId, specId); } },
   onOpenChat: streamId => { closePopover(); openChat(streamId); } });
 let laneRenderPending = false;
 questionsControl.subscribe(snapshot => { shellBridge?.publish({ questions: snapshot.openCount }); questionsButton.dataset.count = String(snapshot.openCount); questionsButton.setAttribute('aria-label', snapshot.openCount ? `Questions (${snapshot.openCount})` : 'Questions'); if (lanesControl && !laneRenderPending) { laneRenderPending = true; queueMicrotask(() => { laneRenderPending = false; lanesControl?.render(); }); } });
-lanesControl = mountLanesCard(lanesCard, { getState: () => ({ inventory: laneInventory, current: laneInventoryCurrent }), reads: laneReads, questions: questionsControl,
+lanesControl = mountLanesCard(lanesFace, { getState: () => ({ inventory: laneInventory, current: laneInventoryCurrent }), reads: laneReads, questions: questionsControl,
   navigation: { onClose: () => { state.layout = layout.shut(state.layout, 'lanes', innerWidth); syncLayout(); } } });
+questionsControl.mountCard(questionsFace, { onClose: () => setLanesVisible(false) });
 store.subscribe(() => { questionsControl.update({ sessions: sessions() }); render(); });
 laneListeners.add(() => { questionsControl.update({ inventory: laneInventory }); lanesControl?.render(); render(); });
 laneReads.subscribe(() => render());
 let recoveryEpoch = null; let recoveryPending = false; let readySignals = 0;
-cc.onChatStreamFrame(frame => { beforeStoreFrame(frame); store.applyFrame(frame); historyReads.frame(frame); applyLaneFrame(frame); historyReads.setConnected(laneConnection.connected); if (frame?.type === '__reconnect') historyReads.reconnected(); questionNotifications.frame(frame); if (frame?.type === 'hosts.stats' && frame.hosts) state.hosts = frame.hosts; if (state.popover === 'limits') renderPopover(); if (frame?.connected === true || frame?.type === '__reconnect') { readySignals++; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
+cc.onChatStreamFrame(frame => { applyStoreFrame(frame); historyReads.frame(frame); applyLaneFrame(frame); historyReads.setConnected(laneConnection.connected); if (frame?.type === '__reconnect') historyReads.reconnected(); questionNotifications.frame(frame); questionsControl?.assetFrame(frame); if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); } if (state.popover === 'limits') renderPopover(); if (frame?.connected === true || frame?.type === '__reconnect') { readySignals++; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
 async function loadSnapshot() {
   if (recoveryPending) return; recoveryPending = true;
   const signal = readySignals;
   try {
-    const connection = cc.webConnectionState?.(); const snapshot = await cc.getChatStreamState();
+    const connection = cc.webConnectionState?.();
+    const sessionVersion = sessionUpdates;
+    const snapshotVersion = questionNotifications.readVersion();
+    const snapshot = await cc.getChatStreamState();
     const current = cc.webConnectionState?.(); if (connection && (!current?.open || current.epoch !== connection.epoch)) return;
-    state.connected = !!snapshot?.connected; state.hosts = snapshot?.hosts_stats || {}; const snapshotFrame = { type: 'snapshot', ...(snapshot || {}) }; beforeStoreFrame(snapshotFrame); store.applyFrame(snapshotFrame); applyLaneFrame({ type: 'snapshot', ...(snapshot || {}) }); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot);
+    state.connected = !!snapshot?.connected; state.hosts = snapshot?.hosts_stats || {};
+    const snapshotFrame = { type: 'snapshot', ...(snapshot || {}) };
+    // A push that overtook this read already supplied newer session membership.
+    if (sessionVersion === sessionUpdates) applyStoreFrame(snapshotFrame, snapshot?.sessions_from_inventory === true);
+    else store.applyFrame({ ...snapshotFrame, sessions: sessions() });
+    applyLaneFrame(snapshotFrame); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
     void questionNotifications.refreshIdentities();
-    if (typeof cc.notificationList === 'function') void cc.notificationList({ states: ['open'] }).then(reply => { if (Array.isArray(reply?.notifications)) questionNotifications.ingest(reply.notifications); }).catch(() => {});
+    if (typeof cc.notificationList === 'function') {
+      const startedAt = questionNotifications.readVersion();
+      void cc.notificationList({ states: ['open'] }).then(reply => {
+        const latest = cc.webConnectionState?.();
+        if (current && latest?.epoch !== current.epoch) return;
+        if (Array.isArray(reply?.notifications)) questionNotifications.ingest(reply.notifications, startedAt);
+      }).catch(() => {});
+    }
     if (snapshot?.connected && recoveryEpoch !== null && current?.epoch === recoveryEpoch) {
       const unresolved = Object.values(store.getState().optimisticSends || {}).filter(send => ['queued','dispatched','indeterminate'].includes(send.status));
       for (const id of new Set(unresolved.map(send => send.stream_id))) { const result = await cc.requestStreamEvents({ streamId:id, limit:1 }); if (!result?.ok) return; }
@@ -1046,12 +1394,9 @@ cc.onDisconnect?.(({ epoch }) => {
   lanesControl?.render();
   store.webHostDisconnected?.(epoch);
 });
-cc.onReconnect?.(({ epoch }) => { recoveryEpoch = epoch; inventoryIds = null; void loadSnapshot().catch(() => {}); checkForUpdate(); });
+cc.onReconnect?.(({ epoch }) => { questionsControl?.assetFrame({ type: '__reconnect' }); recoveryEpoch = epoch; inventoryIds = null; void loadSnapshot().catch(() => {}); checkForUpdate(); });
 const designRoute = initialDesignRoute(window, 'workspace');
-const forgeRoute = initialForgeRoute(window, 'workspace');
 if (designRoute) openDesign(designRoute.target);
-else if (forgeRoute) openForge(forgeRoute.target);
-else if (location.hash === '#melody') openMelody();
 else syncLayout();
 document.addEventListener('visibilitychange', paintChatStatus);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });

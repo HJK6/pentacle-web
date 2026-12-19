@@ -196,8 +196,16 @@ test('HTTP: valid identity is served cookie-free; each single-field variation is
     assert.equal(JSON.parse(ok.body).appName, 'PentacleTsAuthTest');
     assert.equal(ok.headers['set-cookie'], undefined, 'no cookie is ever set');
     const page = await get(host.port, '/', valid);
-    assert.equal(page.status, 302, 'authenticated root redirects to the new web');
-    assert.equal(page.headers.location, '/next/');
+    assert.equal(page.status, 200, 'authenticated root serves the app');
+    assert.match(page.body, /window\.__PENTACLE_CONFIG__/);
+    for (const alias of ['/next', '/next/']) {
+      const redirect = await get(host.port, alias + '?probe=1&name=a%2Bb', valid);
+      assert.equal(redirect.status, 302);
+      assert.equal(redirect.headers.location, '/?probe=1&name=a%2Bb');
+    }
+    for (const retired of ['/legacy', '/legacy/', '/web.html', '/fixture.html', '/bundle.js', '/asset-popout.html']) {
+      assert.equal((await get(host.port, retired, valid)).status, 404, retired);
+    }
   }
   for (const [name, change] of IDENTITY_CASES) {
     for (const p of ['/api/config', '/']) {

@@ -2,9 +2,36 @@
 
 const { durableQuestionNotificationId, durableQuestionOptionBModel } = require('../durable_question_model');
 const { filterSidebarSessions } = require('../sidebar_filter');
+const { QUESTION_SKIP_TEXT } = require('../../pentacle-chat-core/src/services/questionAnswerFormat.ts');
+const { futureQuestionSnooze } = require('../../pentacle-chat-core/src/services/questionSnooze.ts');
+const { localizeUtcInText } = require('../../pentacle-chat-core/src/services/utcProse.ts');
+const { createQuestionLater } = require('./question_later');
+const { createQuestionPictures } = require('./question_pictures');
+const { mountTypedForm } = require('./question_typed');
+const { createQuestionReports } = require('./question_reports');
+const { mountAnswerBar } = require('./question_answer_bar');
+const cardModel = require('./question_card_model');
+const { icon } = require('./question_blocks');
 
 const RECEIPT_MS = 2600;
 const ANSWERED_STATES = new Set(['answered', 'consumed']);
+const BLOCKED_PHASES = ['sending', 'checking', 'sent', 'answered', 'closed', 'check_failed'];
+const SNOOZED_PRESENTATION_KEY = 'pentacle.next.questions.observedSnoozes';
+// What a secret card says when Save does not go through: fixed words per daemon rule, never a reply's text.
+const SECRET_ERRORS = {
+  secret_unauthorized: 'Saving a secret needs the operator’s own connection.',
+  secret_disabled: 'Secret cards are not turned on yet.',
+  secret_question_unknown: 'This card is no longer known.',
+  secret_not_secret_card: 'This card is no longer known.',
+  secret_question_closed: 'This card is no longer open.',
+  secret_values_invalid: 'Each field needs one line of text, up to 4096 bytes.',
+  secret_write_failed: 'The secret store did not take it. Some fields may not be saved: check and enter the whole set again.',
+  secret_record_failed: 'It was saved but the card could not be answered. Try again.',
+  unavailable: 'Saving is unavailable here.',
+  // No reply: the daemon may still have saved it and answered the card.
+  timed_out: 'No reply came back, so it may or may not be saved. If the card stays open, try again.',
+  failed: 'No reply came back, so it may or may not be saved. If the card stays open, try again.',
+};
 
 function text(value) {
   return typeof value === 'string' ? value.trim() : '';
@@ -24,13 +51,17 @@ function questionProducerId(notification) {
   return text(question.producer_stream_id || question.envelope?.producer_stream_id || notification?.producer_stream_id);
 }
 
-function isQuestionOpen(notification) {
+function isOpenDurableQuestion(notification) {
   if (!notification || typeof notification !== 'object' || !notification.question) return false;
   if (!questionId(notification)) return false;
   if (notification.producer && notification.producer !== 'agent_question.v1') return false;
   if (notification.state != null && notification.state !== 'open') return false;
   if (notification.question.state != null && notification.question.state !== 'open') return false;
   return !notification.question.answered_at && !notification.question.answer?.at;
+}
+
+function isQuestionOpen(notification) {
+  return isOpenDurableQuestion(notification) && !futureQuestionSnooze(notification.question);
 }
 
 function asArray(value) {
@@ -41,10 +72,10 @@ function asArray(value) {
   return [];
 }
 
-function uniqueOpenNotifications(notifications) {
+function uniqueOpenNotifications(notifications, isOpen = isQuestionOpen) {
   const byId = new Map();
   for (const notification of asArray(notifications)) {
-    if (!isQuestionOpen(notification)) continue;
+    if (!isOpen(notification)) continue;
     const id = questionId(notification);
     byId.set(id, notification);
   }
@@ -106,7 +137,24 @@ function laneMembers(lane, laneReads) {
 }
 
 function questionTitle(notification) {
-  return text(notification?.title || notification?.question?.title) || 'Question';
+  return localizeUtcInText(text(notification?.title || notification?.question?.title) || 'Question', notification?.created_at);
+}
+
+// What a question draws: its model, typed card, title and the options its typed form reads, with UTC times in the device zone. Converting
+// them costs more than drawing, so they are built once per change of the notification or of the
+// device zone, not on every frame that repeats it.
+const drawnById = new Map();
+function drawnParts(notification, zone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
+  const id = questionId(notification);
+  const key = `${zone} ${JSON.stringify(notification)}`;
+  const held = drawnById.get(id);
+  if (held?.key === key) return held.parts;
+  const parts = {
+    model: durableQuestionOptionBModel(notification), card: cardModel.cardOf(notification), title: questionTitle(notification),
+    shown: cardModel.shownNotification(notification),
+  };
+  drawnById.set(id, { key, parts });
+  return parts;
 }
 
 function sessionIndex(sessions) {
@@ -182,15 +230,31 @@ function placementFor(notification, lanes, laneReads, listedSessions) {
 function buildQuestionPlacement({ inventory, notifications, sessions, laneReads } = {}) {
   const lanes = Array.isArray(inventory?.lanes) ? inventory.lanes : [];
   const listedSessions = sessionIndex(sessions);
-  const questions = uniqueOpenNotifications(notifications).map((notification) => ({
-    id: questionId(notification),
-    notification,
-    model: durableQuestionOptionBModel(notification),
-    title: questionTitle(notification),
-    specId: questionSpecId(notification),
-    producerId: questionProducerId(notification),
-    placement: placementFor(notification, lanes, laneReads, listedSessions),
-  }));
+  const questions = [];
+  const snoozed = [];
+  let nextReturn = Infinity;
+  const now = Date.now();
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  for (const notification of uniqueOpenNotifications(notifications, isOpenDurableQuestion)) {
+    const returnAt = futureQuestionSnooze(notification.question, now);
+    const item = {
+      id: questionId(notification),
+      notification,
+      ...drawnParts(notification, zone),
+      specId: questionSpecId(notification),
+      producerId: questionProducerId(notification),
+      placement: placementFor(notification, lanes, laneReads, listedSessions),
+    };
+    if (returnAt) {
+      snoozed.push({ ...item, returnAt });
+      nextReturn = Math.min(nextReturn, Date.parse(returnAt));
+    } else {
+      questions.push(item);
+    }
+  }
+  // A question this frame no longer lists leaves the drawn parts with it.
+  const listed = new Set([...questions, ...snoozed].map((item) => item.id));
+  for (const id of drawnById.keys()) if (!listed.has(id)) drawnById.delete(id);
 
   const requestedMembers = new Set();
   const requestedGoals = new Set();
@@ -223,7 +287,7 @@ function buildQuestionPlacement({ inventory, notifications, sessions, laneReads 
     }
   }
 
-  return { questions, requestedMembers: [...requestedMembers], requestedGoals: [...requestedGoals] };
+  return { questions, snoozed, nextReturn, requestedMembers: [...requestedMembers], requestedGoals: [...requestedGoals] };
 }
 
 function questionActionKind(notification) {
@@ -239,22 +303,28 @@ function recordAnswer(record) {
   return record?.answer || record?.envelope?.answer || record?.question?.answer || null;
 }
 
+function isStoredSkip(record) {
+  const answer = recordAnswer(record);
+  if (!answer || typeof answer !== 'object') return false;
+  const words = answer.text ?? answer.custom_text;
+  return words === QUESTION_SKIP_TEXT && !(Array.isArray(answer.selections) && answer.selections.length) && answer.choice == null && answer.value == null;
+}
+
 function storedAnswerText(record, questionModel) {
   const answer = recordAnswer(record);
   if (!answer || typeof answer !== 'object') return '';
-  if (typeof answer.text === 'string') return answer.text;
-  if (typeof answer.custom_text === 'string') return answer.custom_text;
+  const words = typeof answer.text === 'string' ? answer.text : (typeof answer.custom_text === 'string' ? answer.custom_text : '');
   const envelope = record?.envelope || record?.question?.envelope || {};
   let values = Array.isArray(answer.selections) ? answer.selections : [];
   if (!values.length && typeof answer.value?.answer === 'string') values = [answer.value.answer];
   if (!values.length && typeof answer.value === 'string') values = [answer.value];
-  if (!values.length) return '';
+  if (!values.length) return isStoredSkip(record) ? 'Skipped' : words;
   const options = Array.isArray(envelope.options) ? envelope.options : (questionModel?.options || []);
   const labels = values.map((value) => {
     const option = options.find((candidate) => String(candidate?.value) === String(value));
     return text(option?.label) || String(value);
   });
-  return labels.join(', ');
+  return [labels.join(', '), words].filter(Boolean).join('\n');
 }
 
 function answerTimestamp(record) {
@@ -295,9 +365,37 @@ function createQuestions(options = {}) {
   const listeners = new Set();
   let data = { inventory: options.inventory || null, notifications: options.notifications || [], sessions: options.sessions || [] };
   const dataOverrides = new Set();
-  let projection = { questions: [], requestedMembers: [], requestedGoals: [] };
+  let projection;
+  const later = createQuestionLater({
+    ...options, document: doc, cc, redraw: renderAll,
+    // A secret card whose Save is in flight cannot be sent to Later.
+    isBusy: id => secretEntries.get(id)?.saving === true,
+    onSnoozed: (item, until) => {
+      localSnoozes.set(item.id, until);
+      leaveQuestion(item.id);
+      // Sent to Later from the Questions card: it moves on at once to the next question, or the list.
+      if (until && view.mode === 'one' && view.id === item.id) {
+        const next = nextAfter(item.id, view.order, view.order.filter(id => id !== item.id));
+        view.mode = next ? 'one' : 'list';
+        view.id = next;
+      }
+      refresh();
+    },
+  });
+  const snoozedIds = new Set();
+  try {
+    const held = JSON.parse(options.storage?.getItem(SNOOZED_PRESENTATION_KEY) || '[]');
+    if (Array.isArray(held)) {
+      for (const id of held) if (typeof id === 'string' && id) snoozedIds.add(id);
+    }
+  } catch { /* storage may be unavailable in this browser */ }
   let unsubscribeReads = null;
   let disposed = false;
+
+  function saveObservedSnoozes() {
+    try { options.storage?.setItem(SNOOZED_PRESENTATION_KEY, JSON.stringify([...snoozedIds])); }
+    catch { /* live presentation still works without storage */ }
+  }
 
   function currentData() {
     if (!dataOverrides.has('inventory') && typeof options.getInventory === 'function') data.inventory = options.getInventory();
@@ -309,7 +407,7 @@ function createQuestions(options = {}) {
   function stateFor(id) {
     let current = stateById.get(id);
     if (!current) {
-      current = { draft: { mode: null, values: [], text: '' }, phase: 'open', receiptText: '', retryMessage: '', timer: null, notification: null };
+      current = { draft: { mode: null, values: [], text: '', ...cardModel.emptyTypedDraft() }, phase: 'open', receiptText: '', retryMessage: '', timer: null, notification: null };
       stateById.set(id, current);
     }
     return current;
@@ -327,9 +425,10 @@ function createQuestions(options = {}) {
   }
 
   function setFormState(form, item) {
+    if (form.__typed) { form.__typed.paint(); return; }
     const current = stateFor(item.id);
     const draft = current.draft;
-    const selected = draft.mode === 'pick' ? new Set(draft.values.map(String)) : new Set();
+    const selected = new Set(draft.values.map(String));
     for (const button of form.querySelectorAll('[data-option-index]')) {
       const index = Number(button.dataset.optionIndex);
       const option = item.model.options?.find((candidate) => Number(candidate.index) === index);
@@ -337,19 +436,22 @@ function createQuestions(options = {}) {
       button.classList.toggle('is-selected', on);
       button.setAttribute('aria-checked', String(on));
     }
-    const own = form.querySelector('.next-question-own');
+    const own = form.querySelector(':scope > .next-question-own');
     if (own) {
       if (own.value !== draft.text) own.value = draft.text;
-      own.classList.toggle('is-active', draft.mode === 'text' && !!draft.text.trim());
-      own.classList.toggle('is-dimmed', draft.mode === 'pick' && !!draft.text.trim());
+      own.classList.toggle('is-active', !!draft.text.trim());
+      own.classList.remove('is-dimmed');
+      own.placeholder = draft.values.length ? 'Add a note' : 'Or write your own answer';
+      own.setAttribute('aria-label', draft.values.length ? 'Add a note' : 'Your own answer');
     }
     const send = form.querySelector('.next-question-send');
+    const blocked = BLOCKED_PHASES.includes(current.phase);
     if (send) {
-      send.disabled = !hasAnswer(item.model, draft) || ['sending', 'checking', 'sent', 'answered', 'closed', 'check_failed'].includes(current.phase);
+      send.disabled = !hasAnswer(item.model, draft) || blocked;
     }
     form.querySelectorAll('button,textarea').forEach((control) => {
       if (control === send) return;
-      control.disabled = ['sending', 'checking', 'sent', 'answered', 'closed', 'check_failed'].includes(current.phase);
+      control.disabled = blocked || control.dataset.laterDisabled === 'true';
     });
   }
 
@@ -382,9 +484,40 @@ function createQuestions(options = {}) {
     try { Promise.resolve(method.call(laneReads, laneId)).catch(() => {}); } catch (_) { /* the read controller exposes failure state */ }
   }
 
+  // A snooze or "Bring back now" he just made shows at once; the daemon's own value replaces it when it arrives.
+  function withLocalSnoozes(notifications) {
+    if (!localSnoozes.size) return notifications;
+    const same = (a, b) => (a == null || b == null ? a == b : Date.parse(a) === Date.parse(b));
+    return notifications.map((notification) => {
+      const id = questionId(notification);
+      if (!localSnoozes.has(id)) return notification;
+      const held = localSnoozes.get(id);
+      const own = notification.question?.snoozed_until;
+      if (!isOpenDurableQuestion(notification) || same(own, held)) { localSnoozes.delete(id); return notification; }
+      return { ...notification, question: { ...notification.question, snoozed_until: held } };
+    });
+  }
+
+  function computeProjection() {
+    const data = currentData();
+    projection = buildQuestionPlacement({ ...data, notifications: withLocalSnoozes(asArray(data.notifications)), laneReads });
+    let changed = false;
+    for (const item of projection.snoozed) {
+      if (snoozedIds.has(item.id)) continue;
+      snoozedIds.add(item.id);
+      changed = true;
+    }
+    for (const notification of asArray(data.notifications)) {
+      if (durableQuestionNotificationId(notification) && !isOpenDurableQuestion(notification)) {
+        changed = snoozedIds.delete(questionId(notification)) || changed;
+      }
+    }
+    if (changed) saveObservedSnoozes();
+  }
+
   function refresh() {
     if (disposed) return;
-    projection = buildQuestionPlacement({ ...currentData(), laneReads });
+    computeProjection();
     renderAll();
     for (const laneId of projection.requestedMembers) requestRead(laneId, 'members');
     for (const laneId of projection.requestedGoals) requestRead(laneId, 'goals');
@@ -407,18 +540,20 @@ function createQuestions(options = {}) {
         if (source) byId.set(id, { ...source, state: current });
         else {
           const placement = placementFor(current.notification, data.inventory?.lanes || [], laneReads, sessionIndex(data.sessions));
-          byId.set(id, { id, notification: current.notification, model: durableQuestionOptionBModel(current.notification), title: questionTitle(current.notification), specId: questionSpecId(current.notification), producerId: questionProducerId(current.notification), placement, state: current });
+          byId.set(id, { id, notification: current.notification, ...drawnParts(current.notification), specId: questionSpecId(current.notification), producerId: questionProducerId(current.notification), placement, state: current });
         }
       }
       const item = byId.get(id);
       if (item) { item.state = current; item.receiptText = current.receiptText; receipts.push(id); }
     }
     const list = [...byId.values()];
+    const snoozed = projection.snoozed.filter(item => !answeredIds.has(item.id))
+      .map(item => ({ ...item, state: stateFor(item.id) }));
     const openCount = projection.questions.reduce((count, item) => {
       const current = stateFor(item.id);
       return count + (answeredIds.has(item.id) || ['sent', 'answered', 'closed'].includes(current.phase) ? 0 : 1);
     }, 0);
-    return { openCount, list, byLane: new Map(), byGoal: new Map(), bySpec: new Map(), youSaidBySpec: new Map(saidBySpec), _receipts: receipts };
+    return { openCount, list, snoozed, byLane: new Map(), byGoal: new Map(), bySpec: new Map(), youSaidBySpec: new Map(saidBySpec), _receipts: receipts };
   }
 
   function indexSnapshot(snapshot) {
@@ -437,6 +572,7 @@ function createQuestions(options = {}) {
   }
 
   function getSnapshot() {
+    if (!projection || projection.nextReturn <= Date.now()) computeProjection();
     return indexSnapshot(visibleProjectionQuestions());
   }
 
@@ -447,10 +583,11 @@ function createQuestions(options = {}) {
     map.set(key, list);
   }
 
-  function mountForm(parent, mount, item) {
+  function mountForm(parent, mount, item, isLater = false, formOptions = {}) {
     const current = stateFor(item.id);
     current.notification = item.notification;
     const model = item.model || {};
+    if (item.card && !model._unavailable) return mountTypedForm(typedApi, parent, mount, item, item.card, { isLater, ...formOptions });
     const form = doc.createElement('div');
     form.className = 'next-question-form';
     form.dataset.questionId = item.id;
@@ -498,7 +635,7 @@ function createQuestions(options = {}) {
             if (values.has(value)) values.delete(value); else values.add(value);
             draft.values = [...values];
             draft.mode = draft.values.length ? 'pick' : null;
-          } else if (draft.mode === 'pick' && draft.values.length === 1 && String(draft.values[0]) === value) {
+          } else if (draft.values.length === 1 && String(draft.values[0]) === value) {
             draft.values = [];
             draft.mode = null;
           } else {
@@ -521,13 +658,7 @@ function createQuestions(options = {}) {
       own.addEventListener('input', () => {
         const draft = stateFor(item.id).draft;
         draft.text = own.value;
-        if (draft.text.trim()) draft.mode = 'text';
-        else if (draft.mode === 'text') draft.mode = null;
         syncForms(item.id);
-      });
-      own.addEventListener('focus', () => {
-        const draft = stateFor(item.id).draft;
-        if (draft.text.trim()) { draft.mode = 'text'; syncForms(item.id); }
       });
       own.addEventListener('keydown', (event) => {
         if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
@@ -539,6 +670,12 @@ function createQuestions(options = {}) {
 
     const actions = doc.createElement('div');
     actions.className = 'next-question-actions';
+    if (model.free_text === true) {
+      const skip = doc.createElement('button');
+      skip.type = 'button'; skip.className = 'next-question-skip'; skip.textContent = 'Skip';
+      skip.addEventListener('click', () => { void send(item, true); });
+      actions.appendChild(skip);
+    }
     const sendButton = doc.createElement('button');
     sendButton.type = 'button';
     sendButton.className = 'next-question-send';
@@ -546,37 +683,31 @@ function createQuestions(options = {}) {
     sendButton.addEventListener('click', () => { void send(item); });
     actions.appendChild(sendButton);
     form.appendChild(actions);
+    later.mount(form, actions, item, isLater);
     parent.appendChild(form);
     registerForm(mount, form, item);
     setFormState(form, item);
   }
 
   function hasAnswer(model, draft) {
-    if (draft.mode === 'text') return !!draft.text.trim() && model.free_text === true;
-    if (draft.mode === 'pick') return draft.values.length > 0;
-    return false;
+    return draft.values.length > 0 || (model.free_text === true && !!draft.text.trim());
   }
 
   function answerPayload(item) {
     const draft = stateFor(item.id).draft;
-    if (draft.mode === 'text' && draft.text.trim()) {
-      return item.model.response_mode === 'free_text'
-        ? { text: draft.text.trim(), submit: true }
-        : { custom_text: draft.text.trim(), submit: true };
-    }
-    if (draft.mode === 'pick' && draft.values.length) return { selections: draft.values.map(String), submit: true };
+    const words = item.model.free_text === true ? draft.text.trim() : '';
+    if (draft.values.length) return { selections: draft.values.map(String), ...(words ? { custom_text: words } : {}), submit: true };
+    if (words) return item.model.response_mode === 'free_text' ? { text: words, submit: true } : { custom_text: words, submit: true };
     return null;
   }
 
   function answerLabel(item) {
     const draft = stateFor(item.id).draft;
-    if (draft.mode === 'text') return draft.text.trim();
-    if (draft.mode !== 'pick') return '';
     const labels = draft.values.map((value) => {
       const option = item.model.options?.find((candidate) => String(candidate.value) === String(value));
       return text(option?.label) || String(value);
     });
-    return labels.join(', ');
+    return [labels.join(', '), draft.text.trim()].filter(Boolean).join('\n');
   }
 
   function readArgs(item) {
@@ -599,14 +730,21 @@ function createQuestions(options = {}) {
     saidBySpec.set(specId, value);
   }
 
-  function markSent(item, answerText, record = null, promptConfirmed = false) {
+  function markSent(item, answerText, record = null, promptConfirmed = false, skipped = false, hasNote = false) {
     const current = stateFor(item.id);
     current.phase = 'sent';
     current.receiptText = answerText || storedAnswerText(record, item.model) || '';
+    current.skipping = skipped || isStoredSkip(record);
+    if (current.skipping) current.draft = { mode: null, values: [], text: '', ...cardModel.emptyTypedDraft(), seeded: true };
+    const stored = recordAnswer(record);
+    current.receiptHasNote = hasNote || !!(stored && (stored.selections?.length || stored.value?.answer || typeof stored.value === 'string') && (stored.custom_text || stored.text));
     current.notification = item.notification;
     current.receiptExpiresAt = Date.now() + (Number.isFinite(options.receiptMs) ? options.receiptMs : RECEIPT_MS);
     answeredIds.add(item.id);
     if (current.timer) clearTimeout(current.timer);
+    // An answer sent from Design's answer bar keeps Design open for the bar's receipt.
+    const inDesign = current.answeredIn === 'design' || current.answeredIn === 'design-card';
+    leaveQuestion(item.id, inDesign);
     if (item.specId) {
       if (promptConfirmed && record && hasStoredAnswer(record)) {
         const entry = { text: storedAnswerText(record, item.model), answeredAt: answerTimestamp(record), record };
@@ -629,7 +767,10 @@ function createQuestions(options = {}) {
       if (current.phase !== 'sent') return;
       current.phase = 'answered';
       current.timer = null;
+      // After the bar's receipt a Design this card opened closes with its question; one opened from Home or
+      // an address goes Home by itself.
       renderAll();
+      if (inDesign) releaseDesign(item.id);
       emit();
     }, Math.max(0, Number.isFinite(options.receiptMs) ? options.receiptMs : RECEIPT_MS));
     renderAll();
@@ -674,10 +815,12 @@ function createQuestions(options = {}) {
     }
   }
 
-  async function send(item) {
+  // `prepared` is an answer a typed card has already worked out: its resolve arguments and the words
+  // the receipt shows. Without it the draft of the plain form is the answer.
+  async function send(item, skip = false, prepared = null) {
     const current = stateFor(item.id);
-    if (['sending', 'checking', 'sent', 'answered', 'closed', 'check_failed'].includes(current.phase)) return;
-    if (!hasAnswer(item.model, current.draft)) return;
+    if (BLOCKED_PHASES.includes(current.phase)) return;
+    if (!skip && !prepared && !hasAnswer(item.model, current.draft)) return;
     const notificationId = durableQuestionNotificationId(item.notification);
     if (!notificationId || typeof cc.notificationResolve !== 'function') {
       current.phase = 'not_sent';
@@ -685,16 +828,20 @@ function createQuestions(options = {}) {
       renderAll(); emit();
       return;
     }
-    const payload = answerPayload(item);
+    const payload = skip ? { [item.model.response_mode === 'free_text' ? 'text' : 'custom_text']: QUESTION_SKIP_TEXT, submit: true }
+      : prepared ? prepared.payload : answerPayload(item);
     if (!payload) return;
-    const receiptText = answerLabel(item);
+    const receiptText = skip ? 'Skipped' : prepared ? prepared.label : answerLabel(item);
+    current.receiptLabel = !skip && prepared?.receiptLabel ? prepared.receiptLabel : '';
+    const hasNote = !skip && (prepared ? !!prepared.hasNote : current.draft.values.length > 0 && !!current.draft.text.trim());
+    current.skipping = skip;
     current.phase = 'sending';
     current.notification = item.notification;
     renderAll(); emit();
     try {
       const result = await cc.notificationResolve(notificationId, questionActionKind(item.notification), payload);
       if (!result || result.ok === false) throw new Error(result?.error || 'Question answer failed.');
-      markSent(item, receiptText, result.question || result.notification?.question || null);
+      markSent(item, receiptText, result.question || result.notification?.question || null, false, skip, hasNote);
     } catch (_) {
       await reconcileAfterUncertain(item);
     }
@@ -731,7 +878,8 @@ function createQuestions(options = {}) {
   }
 
   function retryForQuestion(id) {
-    const item = getSnapshot().list.find((candidate) => candidate.id === id);
+    const { list, snoozed } = getSnapshot();
+    const item = list.find(candidate => candidate.id === id) || snoozed.find(candidate => candidate.id === id);
     if (!item) return Promise.resolve(false);
     if (item.placement.retryIdentity && typeof options.retryQuestionIdentity === 'function') {
       return Promise.resolve(options.retryQuestionIdentity()).catch(() => false);
@@ -745,6 +893,254 @@ function createQuestions(options = {}) {
     refresh();
     return Promise.all(tasks).then(() => { refresh(); return tasks.length > 0; });
   }
+
+  // ---- what typed cards need around them: pictures, a design beside the card, dictation, Later
+  const pictures = createQuestionPictures({ cc, document: doc });
+  const localSnoozes = new Map();
+  let dictation = null;
+  let dictationTried = false;
+  let dictationFor = null;
+
+  function sameBoard(shown, board) {
+    return !!shown && !!board && shown.project_id === board.project_id && shown.design_id === board.design_id;
+  }
+
+  // `target` is the board, with the review's screens as `view_ids` when it opens as a set. Design keeps the
+  // card's question as the owner of what it shows (`showing().owner`) until it goes Home, to another board or
+  // to another set.
+  function designOpen(item, target, viewId) {
+    if (!options.design?.open) return;
+    options.design.open({ ...target, ...(viewId ? { view_id: viewId } : {}) }, { review: item.id });
+  }
+
+  // Stepping the screens on the card moves Design to the same screen only while this question owns it,
+  // keeping its set and its owner; Design owned by another review, or by none, is left as it is.
+  function designStep(item, board, viewId, stale) {
+    if (stale || !options.design?.open) return;
+    const shown = options.design.showing?.();
+    const owner = shown?.owner;
+    if (owner?.id !== item.id || !sameBoard(shown, board)) return;
+    options.design.open({ ...board, view_id: viewId, ...(shown.view_ids ? { view_ids: shown.view_ids } : {}) },
+      { review: item.id, origin: owner.origin, view_ids: owner.ids });
+  }
+
+  // A picture click re-reads before it opens Design. Each click holds a token; leaving its question and any
+  // newer click take it back, and after the read the click opens Design only with its token still held, its
+  // question not answered or dismissed, and its Later state what it was at the click. Where the card is
+  // mounted (the Questions card, a lane, a spec page, the Later list) does not matter.
+  let designPick = null;
+  function pickDesign(item) {
+    designPick = { id: item.id, place: questionPlace(item.id) };
+    return designPick;
+  }
+  function pickStands(pick) {
+    return pick === designPick && pick.place !== null && questionPlace(pick.id) === pick.place;
+  }
+  // 'open' or 'later' while the question waits, null once it is answered, dismissed or gone.
+  function questionPlace(id) {
+    if (answeredIds.has(id) || ['sent', 'answered', 'closed'].includes(stateById.get(id)?.phase)) return null;
+    const snapshot = getSnapshot();
+    if (snapshot.snoozed.some(item => item.id === id)) return 'later';
+    return snapshot.list.some(item => item.id === id) ? 'open' : null;
+  }
+
+  // Design this question's card opened closes with it while Design still shows that board.
+  function releaseDesign(onlyId) {
+    const owner = options.design?.showing?.()?.owner;
+    if (owner?.origin !== 'card' || (onlyId && owner.id !== onlyId)) return;
+    options.design.close?.();
+  }
+
+  // The feedback box recording for a question; leaving that question throws the recording away.
+  function claimDictation(id, onLost) { dictationFor = { id, onLost }; }
+  function releaseDictation(id) { if (dictationFor?.id === id) dictationFor = null; }
+
+  // Leaving a question (answered, sent to Later, another question, the list, the seat closed) closes
+  // the Design opened for it and stops a recording made for it.
+  function leaveQuestion(onlyId, keepDesign = false) {
+    if (designPick && (!onlyId || designPick.id === onlyId)) designPick = null;
+    forgetSecret(onlyId);
+    if (!keepDesign) releaseDesign(onlyId);
+    reports.release(onlyId);
+    endDictation(onlyId);
+  }
+
+  // What is typed on a secret entry card: kept here and not in the draft, so it is in no snapshot,
+  // storage or answer, and thrown away when the question is answered, skipped, sent to Later or left.
+  // `values` and `shown` inherit nothing, so no field id reads as already typed or shown.
+  const secretEntries = new Map();
+  function secretEntry(id) {
+    if (!secretEntries.has(id)) secretEntries.set(id, { values: Object.create(null), shown: Object.create(null), saving: false, error: '' });
+    return secretEntries.get(id);
+  }
+  // A card whose Save is in flight keeps its entry, emptied of what was typed, so leaving and reopening it
+  // still shows Saving… with Skip, the decline and Later inactive until the reply comes.
+  function forgetSecret(onlyId) {
+    for (const [id, entry] of [...secretEntries]) {
+      if (onlyId && id !== onlyId) continue;
+      if (!entry.saving) { secretEntries.delete(id); continue; }
+      entry.values = Object.create(null);
+      entry.shown = Object.create(null);
+    }
+  }
+
+  // Save on a secret card: the values go to the store with secret.put, never through notification.resolve.
+  // The daemon answers the card itself once every value is written; a refusal keeps the card and its values.
+  async function saveSecret(item, card) {
+    const current = stateFor(item.id);
+    const entry = secretEntry(item.id);
+    if (BLOCKED_PHASES.includes(current.phase) || entry.saving) return;
+    const values = cardModel.secretValues(card, entry.values);
+    const questionId = item.notification?.question?.question_id;
+    if (!values || !questionId) return;
+    if (typeof cc.secretPut !== 'function') { entry.error = SECRET_ERRORS.unavailable; syncForms(item.id); return; }
+    entry.saving = true;
+    entry.error = '';
+    syncForms(item.id);
+    let reply = null;
+    try { reply = await cc.secretPut({ question_id: questionId, values }); } catch (_) { reply = null; }
+    entry.saving = false;
+    if (secretEntries.get(item.id) !== entry) return;
+    if (!reply || reply.ok !== true) {
+      entry.error = SECRET_ERRORS[reply?.error] || SECRET_ERRORS.failed;
+      syncForms(item.id);
+      return;
+    }
+    forgetSecret(item.id);
+    current.receiptLabel = 'Saved';
+    current.skipping = false;
+    markSent(item, `Saved as ${card.secret.name}`, null, false, false, false);
+  }
+
+  // The report a report review card opens beside it, in the dashboard seat (options.report).
+  const reportCards = new Map();
+  const reports = createQuestionReports({ cc, doc, seat: options.report, buildId: options.buildId,
+    authorName: id => text(asArray(data.sessions).find(s => s?.stream_id === id)?.display_name) || id,
+    onChange: () => { for (const id of reportCards.keys()) syncForms(id); } });
+
+  // The report pane's head: where the question comes from and the report's age.
+  function reportTitle(item, info) {
+    const placement = item.placement || {};
+    const source = placement.goalTitle || placement.laneTitle || placement.chatTitle || info.asset?.title || item.title;
+    const at = Date.parse(info.asset?.updated_at || '');
+    const age = Number.isFinite(at) ? ageLabel(info.asset.updated_at) : '';
+    return age ? `${source} · ${age === 'now' ? 'just now' : `${age} ago`}` : source;
+  }
+
+  function endDictation(onlyId) {
+    if (!dictationFor || (onlyId && dictationFor.id !== onlyId)) return;
+    const { onLost } = dictationFor;
+    dictationFor = null;
+    onLost();
+  }
+
+  // The question as the page has it now, or the one given once it has left the list.
+  function latestItem(item) {
+    return getSnapshot().list.find(candidate => candidate.id === item.id) ?? item;
+  }
+
+  // The card's design flag read again from the daemon at the click. The page's notification store
+  // (`options.notificationStore`, as the entry passes it) takes the record as one more arrival, ordered
+  // against every delivery, and the card and the bar read the latest question from it; nothing is kept here.
+  // Without a store the read decides only this click. Resolves to the flag this click should use: the latest
+  // question's after the store took the read, the read's own without a store (null when the record has none),
+  // or undefined when nothing was read, so the latest question stands.
+  async function rereadDesign(item) {
+    const id = durableQuestionNotificationId(item.notification);
+    if (!id || typeof cc.notificationList !== 'function') return undefined;
+    const store = options.notificationStore;
+    const startedAt = store?.readVersion();
+    try {
+      const reply = await cc.notificationList({ notification_ids: [id] });
+      const record = Array.isArray(reply?.notifications) ? reply.notifications.find(candidate => durableQuestionNotificationId(candidate) === id) : null;
+      if (!record) return undefined;
+      if (store) {
+        store.ingest([record], startedAt);
+        return latestItem(item).card?.design?.current ?? null;
+      }
+      return record.question?.card?.design?.current ?? null;
+    } catch (_) { return undefined; }
+  }
+
+  // ---- design reviews for Design: the open ones, for Home's row and to know a set's review, and their answer bar
+  function designReviews() {
+    return getSnapshot().list.filter(item => isWaiting(item) && item.card?.kind === 'review' && item.card.design && item.card.subkind !== 'report')
+      .map(item => ({
+        id: item.id, title: item.title, created_at: item.notification?.created_at,
+        project_id: item.card.design.project_id, design_id: item.card.design.design_id, screens: item.card.design.screens,
+      }));
+  }
+
+  // The bar is drawn for the question's one draft: it repaints with every place that draws the question.
+  function mountDesignAnswer(host, id, handlers = {}) {
+    const item = getSnapshot().list.find(candidate => candidate.id === id);
+    if (!item?.card?.design) return null;
+    stateFor(id).notification = item.notification;
+    // The bar reads the question as the card has it now: a later list can bring its date, its current flag
+    // or its source.
+    const latest = () => latestItem(item);
+    const bar = mountAnswerBar(typedApi, host, item, { ...handlers, latest, source: () => sourceLabel(latest().placement) });
+    const form = { __questionItem: item, __typed: { paint: () => bar.paint() } };
+    const forms = formsById.get(id) || new Set();
+    forms.add(form);
+    formsById.set(id, forms);
+    return {
+      id, paint: bar.paint, holding: bar.holding,
+      destroy() {
+        const held = formsById.get(id);
+        held?.delete(form);
+        if (held && !held.size) formsById.delete(id);
+        bar.destroy();
+      },
+    };
+  }
+
+  function getDictation() {
+    if (dictationTried) return dictation;
+    dictationTried = true;
+    if (options.dictation) dictation = options.dictation;
+    else if (doc?.defaultView) {
+      const { createDictation } = require('./question_dictation');
+      dictation = createDictation({ env: doc.defaultView, cc, recorderOptions: options.recorderOptions });
+    }
+    // A composer that takes the microphone ends the recording; the card shows its box again and
+    // keeps what is open beside it.
+    if (dictation) dictation.onHandoff = () => endDictation();
+    return dictation;
+  }
+
+  const typedApi = {
+    doc,
+    pictures,
+    later,
+    stateFor,
+    syncForms,
+    send,
+    reconcile: reconcileAfterUncertain,
+    registerForm,
+    designOpen,
+    designStep,
+    rereadDesign,
+    pickDesign,
+    pickStands,
+    latest: latestItem,
+    dictation: getDictation,
+    claimDictation,
+    releaseDictation,
+    reports,
+    trackReport: (id, report) => reportCards.set(id, report),
+    secretEntry,
+    forgetSecret,
+    saveSecret,
+    reportTitle,
+    reportOpened: item => syncForms(item.id),
+    reportSent(item, outcome, title) {
+      stateFor(item.id).receiptLabel = outcome === 'accept' ? 'Accepted' : 'Feedback sent';
+      markSent(item, title);
+    },
+    isBlocked: item => BLOCKED_PHASES.includes(stateFor(item.id).phase),
+  };
+  const formOptions = {};
 
   function element(tag, className, parent, content) {
     const node = doc.createElement(tag);
@@ -780,7 +1176,7 @@ function createQuestions(options = {}) {
         element('span', 'next-question-heading-separator', link, '·');
         element('span', 'next-question-goal-title', link, placement.goalTitle);
       }
-      link.addEventListener('click', () => options.onOpenSpec?.(placement.specId));
+      link.addEventListener('click', () => options.onOpenSpec?.(placement.specId, placement));
       return;
     }
     if (placement.kind === 'chat' && placement.chatId && placement.chatTitle) {
@@ -797,8 +1193,13 @@ function createQuestions(options = {}) {
     const current = stateFor(item.id);
     if (current.phase === 'sent' && current.receiptExpiresAt > Date.now()) {
       const sent = element('div', 'next-question-sent', parent);
-      element('span', 'next-question-sent-label', sent, 'Answer sent');
-      element('span', 'next-question-sent-answer', sent, current.receiptText);
+      if (current.skipping) { if (!inCard) element('span', 'next-question-skipped-label', sent, 'Skipped'); }
+      else {
+        element('span', 'next-question-sent-label', sent, current.receiptLabel || 'Answer sent');
+        const [label, ...note] = current.receiptHasNote ? current.receiptText.split('\n') : [current.receiptText];
+        const answer = element('span', 'next-question-sent-answer', sent, label);
+        if (note.length) element('span', 'next-question-sent-note', answer, note.join('\n'));
+      }
       return true;
     }
     if (current.phase === 'not_sent') element('div', 'next-question-not-sent', parent, 'Not sent');
@@ -810,12 +1211,12 @@ function createQuestions(options = {}) {
       check.addEventListener('click', () => { void reconcileAfterUncertain(item); });
     }
     if (current.phase === 'sending' || current.phase === 'checking') {
-      element('div', 'next-question-pending', parent, current.phase === 'checking' ? 'Checking answer status…' : 'Sending answer…');
+      element('div', 'next-question-pending', parent, current.phase === 'checking' ? 'Checking answer status…' : current.skipping ? 'Skipping…' : 'Sending answer…');
     }
     return current.phase === 'sent' || current.phase === 'answered' || current.phase === 'closed' || (inCard && ['sending', 'checking'].includes(current.phase));
   }
 
-  function renderListItem(parent, mount, item) {
+  function renderListItem(parent, mount, item, isLater = false) {
     const row = element('article', 'next-question-list-item', parent);
     row.dataset.testid = `next-question-item-${item.id}`;
     row.dataset.questionId = item.id;
@@ -827,8 +1228,12 @@ function createQuestions(options = {}) {
       retry.type = 'button';
       retry.addEventListener('click', () => { void retryForQuestion(item.id); });
     }
+    if (isLater) {
+      const time = element('time', 'next-question-placement', row, new Date(item.returnAt).toLocaleString());
+      time.dateTime = item.returnAt;
+    }
     const hasReceipt = renderReceipt(row, item, false);
-    if (!hasReceipt && !['closed', 'answered'].includes(item.state.phase)) mountForm(row, mount, item);
+    if (!hasReceipt && !['closed', 'answered'].includes(item.state.phase)) mountForm(row, mount, item, isLater);
   }
 
   function itemsForContext(snapshot, context) {
@@ -856,7 +1261,7 @@ function createQuestions(options = {}) {
     if (!about) return;
     const link = element('button', 'next-question-about', parent, about);
     link.type = 'button';
-    link.addEventListener('click', () => options.onOpenSpec?.(placement.specId));
+    link.addEventListener('click', () => options.onOpenSpec?.(placement.specId, placement));
   }
 
   function renderCardItem(parent, mount, items, index, context) {
@@ -864,14 +1269,16 @@ function createQuestions(options = {}) {
     if (!item) return;
     const current = stateFor(item.id);
     const card = element('article', 'next-question-card', parent);
-    card.classList.add(current.phase === 'sent' ? 'is-sent' : 'is-attention');
+    card.classList.add(current.phase === 'sent' ? (current.skipping ? 'is-skipped' : 'is-sent') : 'is-attention');
     card.dataset.testid = `next-question-card-${item.id}`;
     card.dataset.questionId = item.id;
     const header = element('header', 'next-question-card-header', card);
-    const mark = element('span', 'next-question-card-mark', header, current.phase === 'sent' ? '✓' : '?');
-    mark.setAttribute('aria-hidden', 'true');
+    if (!(current.phase === 'sent' && current.skipping)) {
+      const mark = element('span', 'next-question-card-mark', header, current.phase === 'sent' ? '✓' : '?');
+      mark.setAttribute('aria-hidden', 'true');
+    }
     const label = element('span', 'next-question-card-label', header,
-      current.phase === 'sent' ? 'Answer sent' : items.length > 1 ? `Question ${index + 1} of ${items.length}` : 'Needs your answer');
+      current.phase === 'sent' ? (current.skipping ? 'Skipped' : 'Answer sent') : items.length > 1 ? `Question ${index + 1} of ${items.length}` : 'Needs your answer');
     label.dataset.testid = 'next-question-card-label';
     if (items.length > 1 && current.phase !== 'sent' && !['sending', 'checking', 'check_failed'].includes(current.phase)) {
       const spacer = element('span', 'next-question-card-spacer', header);
@@ -883,7 +1290,7 @@ function createQuestions(options = {}) {
       next.type = 'button'; next.setAttribute('aria-label', 'Next question'); next.dataset.testid = 'next-question-next';
       next.addEventListener('click', () => changePage(context, 1));
     }
-    renderAbout(card, item, context);
+    if (!(current.phase === 'sent' && current.skipping)) renderAbout(card, item, context);
     const receipt = renderReceipt(card, item, true);
     if (!receipt && !['closed', 'answered'].includes(current.phase)) mountForm(card, mount, item);
   }
@@ -901,6 +1308,206 @@ function createQuestions(options = {}) {
     for (const mount of mounts.values()) {
       if (mount.kind === 'cards' && mount.container && scopeKey(mount.context) === key) renderMount(mount);
     }
+  }
+
+  // ---- the Questions card: the waiting questions by title, then one at a time
+  const view = { mode: 'list', id: null, order: [] };
+
+  function ageLabel(createdAt) {
+    const at = Date.parse(createdAt || '');
+    if (!Number.isFinite(at)) return '';
+    const minutes = Math.max(0, Math.floor((Date.now() - at) / 60000));
+    if (minutes < 1) return 'now';
+    if (minutes < 60) return `${minutes}m`;
+    if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h`;
+    return `${Math.floor(minutes / 1440)}d`;
+  }
+
+  function sourceLabel(placement) {
+    if (placement.kind === 'lane' || placement.kind === 'lane_goal') {
+      return [placement.laneTitle, placement.kind === 'lane_goal' ? placement.goalTitle : ''].filter(Boolean).join(' · ');
+    }
+    if (placement.kind === 'chat') return placement.chatTitle || '';
+    return '';
+  }
+
+  const isWaiting = item => !['sent', 'answered', 'closed'].includes(item.state.phase);
+
+  function setView(mode, id) {
+    if (view.mode === 'one' && (mode !== 'one' || view.id !== id)) leaveQuestion(view.id);
+    view.mode = mode;
+    view.id = mode === 'one' ? id : null;
+    renderAll();
+    emit();
+  }
+
+  function nextAfter(id, order, ids) {
+    const from = order.indexOf(id);
+    if (from < 0) return ids[0] || null;
+    for (let step = 1; step <= order.length; step += 1) {
+      const candidate = order[(from + step) % order.length];
+      if (ids.includes(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  function turn(snapshot, by) {
+    const waiting = snapshot.list.filter(isWaiting);
+    const at = waiting.findIndex(item => item.id === view.id);
+    if (at < 0 || waiting.length < 2) return;
+    setView('one', waiting[(at + by + waiting.length) % waiting.length].id);
+  }
+
+  function renderRow(parent, item, later) {
+    const row = element('button', `nq-row${later ? ' is-later' : ''}`, parent);
+    row.type = 'button';
+    row.dataset.testid = `next-question-row-${item.id}`;
+    row.dataset.questionId = item.id;
+    const mark = element('span', 'nq-row-icon', row);
+    mark.appendChild(icon(doc, item.card?.kind || 'approval', 16));
+    const words = element('span', 'nq-row-words', row);
+    element('span', 'nq-row-kind', words, cardModel.kindLine(item.card).toUpperCase());
+    element('b', 'nq-row-title', words, item.title);
+    if (later) element('span', 'nq-row-source', words, `Back ${new Date(item.returnAt).toLocaleString()}`);
+    else if (sourceLabel(item.placement)) element('span', 'nq-row-source', words, sourceLabel(item.placement));
+    const age = ageLabel(item.notification?.created_at);
+    if (age) element('time', 'nq-row-age', row, age);
+    row.addEventListener('click', () => {
+      localSnoozes.delete(item.id);
+      setView('one', item.id);
+    });
+  }
+
+  function renderSource(parent, item) {
+    const placement = item.placement;
+    if (placement.kind === 'lane' || placement.kind === 'lane_goal' || (placement.kind === 'chat' && placement.chatId && placement.chatTitle)) {
+      const source = element('div', 'nq-source', parent);
+      renderQuestionHeading(source, item);
+      source.lastChild.appendChild(icon(doc, 'chevron', 13));
+    }
+    if (placement.kind === 'unplaced' && (placement.retryIdentity || placement.retryReads?.length)) {
+      const retry = element('button', 'next-question-retry', parent, 'Retry');
+      retry.type = 'button';
+      retry.dataset.testid = 'next-question-identity-retry';
+      retry.addEventListener('click', () => { void retryForQuestion(item.id); });
+    }
+  }
+
+  function renderCardHeader(parent, mount, snapshot, waiting) {
+    const head = element('header', 'nq-card-head', parent);
+    const close = () => mount.handlers?.onClose?.();
+    if (view.mode === 'list') {
+      element('span', 'nq-card-title', head, 'Questions');
+      element('span', 'nq-count', head, `${waiting.length} waiting`);
+      element('span', 'nq-grow', head);
+    } else {
+      const back = element('button', 'nq-back', head);
+      back.type = 'button';
+      back.appendChild(icon(doc, 'left', 15, 2.2));
+      back.append('All questions');
+      back.addEventListener('click', () => setView('list'));
+      element('span', 'nq-grow', head);
+      const at = waiting.findIndex(item => item.id === view.id);
+      if (at >= 0 && waiting.length > 1) {
+        element('span', 'nq-count', head, `${at + 1} of ${waiting.length}`);
+        const previous = element('button', 'nq-head-button next-question-prev', head);
+        previous.type = 'button'; previous.setAttribute('aria-label', 'Previous question'); previous.dataset.testid = 'next-question-prev';
+        previous.appendChild(icon(doc, 'left', 15, 2.2));
+        previous.addEventListener('click', () => turn(snapshot, -1));
+        const next = element('button', 'nq-head-button next-question-next', head);
+        next.type = 'button'; next.setAttribute('aria-label', 'Next question'); next.dataset.testid = 'next-question-next';
+        next.appendChild(icon(doc, 'chevron', 15, 2.2));
+        next.addEventListener('click', () => turn(snapshot, 1));
+      }
+    }
+    const shut = element('button', 'nq-head-button nq-close', head);
+    shut.type = 'button'; shut.setAttribute('aria-label', 'Close'); shut.dataset.testid = 'next-question-close';
+    shut.appendChild(icon(doc, 'close', 16));
+    shut.addEventListener('click', close);
+  }
+
+  // An answer on its way keeps its question on the card even when the daemon's frame has already closed it,
+  // so the receipt can show where he sent it.
+  function inFlightItem(id, snapshot) {
+    const current = stateById.get(id);
+    if (!current?.notification || !['sending', 'checking'].includes(current.phase)) return null;
+    if (snapshot.list.some(item => item.id === id)) return null;
+    const notification = current.notification;
+    return {
+      id, notification, ...drawnParts(notification),
+      specId: questionSpecId(notification), producerId: questionProducerId(notification),
+      placement: placementFor(notification, data.inventory?.lanes || [], laneReads, sessionIndex(data.sessions)),
+    };
+  }
+
+  function renderQuestionsCard(mount, snapshot) {
+    const container = mount.container;
+    container.classList.add('next-questions-card');
+    const waiting = snapshot.list.filter(isWaiting);
+    const ids = snapshot.list.map(item => item.id);
+    const inFlight = view.mode === 'one' ? inFlightItem(view.id, snapshot) : null;
+    if (view.mode === 'one' && !inFlight && !ids.includes(view.id) && !snapshot.snoozed.some(item => item.id === view.id)) {
+      // Answered or closed elsewhere while showing: the next question after it in order, else the list.
+      const next = nextAfter(view.id, view.order, ids);
+      leaveQuestion(view.id);
+      if (next) view.id = next; else { view.mode = 'list'; view.id = null; }
+    }
+    view.order = ids;
+    renderCardHeader(container, mount, snapshot, waiting);
+    const body = element('div', `nq-page${view.mode === 'one' ? ' is-one' : ''}`, container);
+    if (view.mode === 'list') {
+      if (options.questionReadFailed?.()) {
+        const error = element('div', 'next-question-check-failed', body, 'Questions could not be refreshed. ');
+        const retry = element('button', 'next-question-retry', error, 'Retry');
+        retry.type = 'button';
+        retry.addEventListener('click', () => { void options.retryQuestionIdentity?.(); });
+      } else if (!waiting.length) element('div', 'next-question-empty', body, 'No questions waiting.');
+      for (const item of waiting) renderRow(body, item, false);
+      if (snapshot.snoozed.length) {
+        element('div', 'nq-fold', body, `Later · ${snapshot.snoozed.length}`);
+        for (const item of snapshot.snoozed) renderRow(body, item, true);
+      }
+      return;
+    }
+    const item = snapshot.list.find(candidate => candidate.id === view.id) || snapshot.snoozed.find(candidate => candidate.id === view.id) || inFlight;
+    const current = stateFor(item.id);
+    const isLater = !snapshot.list.includes(item) && !!item.returnAt && snapshot.snoozed.some(candidate => candidate.id === item.id);
+    body.dataset.questionId = item.id;
+    if (current.phase === 'sent') body.classList.add('is-done');
+    // The receipt says "Answer sent" itself; a skip has no receipt line of its own on the card.
+    if (current.phase === 'sent' && current.skipping && current.receiptExpiresAt > Date.now()) {
+      element('div', 'next-question-card-label nq-done-label', body, 'Skipped');
+    }
+    const receipt = renderReceipt(body, item, true);
+    if (receipt && ['sent', 'answered', 'closed'].includes(current.phase)) {
+      element('p', 'nq-title nq-done-title', body, item.title);
+      return;
+    }
+    if (item.card) {
+      mountForm(body, mount, item, isLater, { renderSource: parent => renderSource(parent, item) });
+      return;
+    }
+    // A question without a card the web can read: today's form inside the new card.
+    element('div', 'nq-kind', body, 'QUESTION');
+    renderSource(body, item);
+    element('p', 'nq-title', body, item.title);
+    if (!receipt) mountForm(body, mount, item, isLater);
+  }
+
+  // Opening the card shows the one waiting question directly when nothing else is waiting or in Later.
+  function openCard() {
+    const snapshot = getSnapshot();
+    const waiting = snapshot.list.filter(isWaiting);
+    if (view.mode === 'list' && waiting.length === 1 && !snapshot.snoozed.length) { view.mode = 'one'; view.id = waiting[0].id; }
+    renderAll();
+  }
+
+  function leaveCard() { leaveQuestion(); }
+
+  function showQuestion(id) { setView('one', id); }
+
+  function mountCard(container, handlers = {}) {
+    return registerMount(container, { kind: 'card', container, handlers, formIds: new Set(), formRefs: new Map() });
   }
 
   function renderSaid(container, specId) {
@@ -921,6 +1528,7 @@ function createQuestions(options = {}) {
     }
     mount.container.replaceChildren();
     const snapshot = getSnapshot();
+    if (mount.kind === 'card') { renderQuestionsCard(mount, snapshot); return; }
     if (mount.kind === 'list') {
       mount.container.classList.add('next-questions-list');
       if (options.questionReadFailed?.()) {
@@ -929,11 +1537,18 @@ function createQuestions(options = {}) {
         retry.type = 'button';
         retry.addEventListener('click', () => { void options.retryQuestionIdentity?.(); });
       }
-      if (!snapshot.list.length) {
-        if (!options.questionReadFailed?.()) element('div', 'next-question-empty', mount.container, 'No questions waiting.');
-        return;
+      if (!snapshot.list.length && !options.questionReadFailed?.()) {
+        element('div', 'next-question-empty', mount.container, 'No questions waiting.');
       }
       for (const item of snapshot.list) renderListItem(mount.container, mount, item);
+      if (snapshot.snoozed.length) {
+        const group = element('details', 'next-question-later-group', mount.container);
+        group.open = !!mount.laterOpen;
+        const label = element('summary', 'next-question-list-heading', group, `Later · ${snapshot.snoozed.length}`);
+        label.addEventListener('click', () => { mount.laterOpen = !group.open; });
+        group.addEventListener('toggle', () => { mount.laterOpen = group.open; });
+        for (const item of snapshot.snoozed) renderListItem(group, mount, item, true);
+      }
       return;
     }
     mount.container.classList.add('next-question-cards');
@@ -941,14 +1556,30 @@ function createQuestions(options = {}) {
     const items = itemsForContext(snapshot, mount.context);
     if (!items.length) return;
     const key = scopeKey(mount.context);
-    const selectedId = pageByScope.get(key);
+    const returned = items.find(item => snoozedIds.has(item.id));
+    const selectedId = returned?.id || pageByScope.get(key);
     let index = selectedId ? items.findIndex((item) => item.id === selectedId) : 0;
     if (index < 0) index = 0;
     pageByScope.set(key, items[index].id);
     renderCardItem(mount.container, mount, items, index, mount.context);
+    if (returned && !mount.container.closest('[hidden]') && snoozedIds.delete(returned.id)) saveObservedSnoozes();
   }
 
   function renderAll() {
+    const focus = captureEditableFocus();
+    // A secret card answered or closed elsewhere takes what was typed on it with it.
+    if (secretEntries.size || reportCards.size) {
+      const snapshot = getSnapshot();
+      const open = new Set(snapshot.list.map(item => item.id));
+      for (const id of reportCards.keys()) {
+        if (!open.has(id) && !snapshot.snoozed.some(item => item.id === id)) {
+          reports.release(id);
+          reports.forget(reportCards.get(id));
+          reportCards.delete(id);
+        }
+      }
+      for (const id of [...secretEntries.keys()]) if (!open.has(id)) secretEntries.delete(id);
+    }
     for (const [container, mount] of [...mounts]) {
       if (container.isConnected === false && container.ownerDocument?.documentElement?.contains(container) === false) {
         releaseMountForms(mount);
@@ -956,6 +1587,47 @@ function createQuestions(options = {}) {
         continue;
       }
       renderMount(mount);
+    }
+    restoreEditableFocus(focus);
+  }
+
+  // A redraw replaces the form. Restore the active field and selection within the same question and mount.
+  // A form can hold several such boxes (answer note, Later, review feedback); focus goes back only to the same one.
+  const ownRole = box => (box.closest('.next-question-later') ? 'later' : box.classList.contains('nq-feedback-text') ? 'feedback' : 'note');
+
+  function captureEditableFocus() {
+    const active = doc?.activeElement;
+    if (!active?.classList?.contains('next-question-own')) return null;
+    const form = active.closest('.next-question-form');
+    const container = [...mounts.keys()].find(candidate => candidate.contains(active));
+    if (!form || !container) return null;
+    const mount = mounts.get(container);
+    return {
+      container,
+      kind: mount.kind,
+      scope: mount.kind === 'cards' ? scopeKey(mount.context) : '',
+      questionId: form.dataset.questionId || '',
+      role: ownRole(active),
+      selectionStart: active.selectionStart,
+      selectionEnd: active.selectionEnd,
+      selectionDirection: active.selectionDirection,
+    };
+  }
+
+  function restoreEditableFocus(focus) {
+    if (!focus?.questionId) return;
+    let container = focus.container;
+    if (!mounts.has(container) || container.isConnected === false) {
+      container = [...mounts].find(([, mount]) => mount.kind === focus.kind
+        && (mount.kind !== 'cards' || scopeKey(mount.context) === focus.scope))?.[0];
+    }
+    const form = container && [...container.querySelectorAll('.next-question-form')]
+      .find(candidate => candidate.dataset.questionId === focus.questionId);
+    const target = form && [...form.querySelectorAll('.next-question-own')].find(candidate => ownRole(candidate) === focus.role);
+    if (!target || target === doc.activeElement || target.disabled || typeof target.focus !== 'function') return;
+    target.focus({ preventScroll: true });
+    if (Number.isFinite(focus.selectionStart) && Number.isFinite(focus.selectionEnd)) {
+      target.setSelectionRange(focus.selectionStart, focus.selectionEnd, focus.selectionDirection);
     }
   }
 
@@ -990,10 +1662,19 @@ function createQuestions(options = {}) {
   }
 
   function update(next = {}) {
+    const owner = options.design?.showing?.()?.owner;
+    const wasLater = owner && questionPlace(owner.id) === 'later';
     if (Object.prototype.hasOwnProperty.call(next, 'inventory')) { data.inventory = next.inventory; dataOverrides.add('inventory'); }
     if (Object.prototype.hasOwnProperty.call(next, 'notifications')) { data.notifications = next.notifications; dataOverrides.add('notifications'); }
-    if (Object.prototype.hasOwnProperty.call(next, 'sessions')) { data.sessions = next.sessions; dataOverrides.add('sessions'); }
+    if (Object.prototype.hasOwnProperty.call(next, 'sessions')) {
+      data.sessions = next.sessions;
+      dataOverrides.add('sessions');
+      reports.refreshNames();
+    }
     refresh();
+    // Sent to Later elsewhere: a Design its card opened closes, as a Later from the card closes it. A card
+    // already in Later when it opened Design keeps it.
+    if (owner?.origin === 'card' && !wasLater && questionPlace(owner.id) === 'later') leaveQuestion(owner.id);
     return getSnapshot();
   }
 
@@ -1005,6 +1686,7 @@ function createQuestions(options = {}) {
   }
 
   function dispose() {
+    leaveQuestion();
     disposed = true;
     unsubscribeReads?.();
     unsubscribeReads = null;
@@ -1022,7 +1704,16 @@ function createQuestions(options = {}) {
   }
   refresh();
 
-  return { update, getSnapshot, mountList, mountCards, mountYouSaid, retryForQuestion, subscribe, dispose };
+  // The daemon's asset frames reach an open report and the count on its card; the seat says when it
+  // closed the report by itself.
+  const assetFrame = frame => reports.frame(frame);
+  const reportClosed = () => { reports.closed(); for (const id of reportCards.keys()) syncForms(id); };
+
+  return {
+    update, getSnapshot, mountList, mountCards, mountCard, mountYouSaid, openCard, leaveCard, showQuestion, retryForQuestion, subscribe, dispose,
+    designReviews, mountDesignAnswer, picture: (blob, title, className) => pictures.frame(blob, title, className),
+    assetFrame, reportClosed, captureFocus: captureEditableFocus, restoreFocus: restoreEditableFocus,
+  };
 }
 
 module.exports = {

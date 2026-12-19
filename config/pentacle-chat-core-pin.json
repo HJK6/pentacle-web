@@ -2,5 +2,12 @@
   "schema": 2,
   "representation": "vendored_tree",
   "path": "pentacle-chat-core",
-  "tree": "b58962c37241b617c4d314d9e090cfe4d131db78"
+  "tree": "161493ceacda6a847fc4de29b217db96bc993bdf",
+  "repository": "HJK6/pentacle",
+  "commit": "d02c27fac9f8cd78f6ea44a1f2eb2adc40c569c1",
+  "upstream_tree": "020eee36237fcb720bf00169f04547638c5c5bfa",
+  "test_fixtures": [
+    "dashboard_links_v1.json",
+    "work-lanes-inventory.json"
+  ]
 }

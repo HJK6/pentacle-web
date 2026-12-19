@@ -1,6 +1,7 @@
 'use strict';
 
 const lazy = require('../chat_events_lazy');
+const { PENTACLE_PER_STREAM_MAX_EVENTS } = require('../../pentacle-chat-core/src/services/pentacleEventLimit.ts');
 
 const FIRST_ROWS = 120;
 const PAGE_ROWS = 48;
@@ -67,6 +68,16 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer }) 
     });
   }
 
+  const oldest = id => {
+    const events = store.getState?.()?.eventBucketsByStream?.[id]?.events || [];
+    return events.reduce((edge, event) => Number.isFinite(event.daemon_seq) && (edge === null || event.daemon_seq < edge)
+      ? event.daemon_seq : edge, null);
+  };
+  const retainedGap = id => {
+    const edge = oldest(id), cursor = state.historyPaging[id]?.cursor;
+    return Number.isFinite(edge) && Number.isFinite(cursor) && edge > cursor ? edge : null;
+  };
+
   return {
     // The chats on screen. A stream that leaves may lose its events to other
     // traffic, so one that comes back is read again.
@@ -111,13 +122,24 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer }) 
       lazy.applyReplacePaging(state, frame.stream_id, floor);
       onChange?.(frame.stream_id);
     },
-    hasOlder: id => lazy.historyHasOlder(state, id),
+    hasOlder: id => !!retainedGap(id) || lazy.historyHasOlder(state, id),
     loadingOlder: id => !!state.historyPaging[id]?.loading,
-    loadOlder: (id, hasNewRows, stillWanted) => lazy.requestOlderHistory(state, id, reads, logger, {
-      onChange, hasNewRows, expand: stream => store.setHistoryExpanded?.(stream),
+    canFill: id => state.connected && state.historyLoads[id]?.status === 'loaded',
+    retained: id => ({ oldest: oldest(id), count: store.getState?.()?.eventBucketsByStream?.[id]?.events?.length || 0 }),
+    loadOlder: (id, hasNewRows, stillWanted) => lazy.requestOlderHistory(state, id, cc, logger, {
+      onChange, hasNewRows, beforeDaemonSeq: retainedGap(id), expand: stream => store.setHistoryExpanded?.(stream),
       stillWanted: stream => focused.includes(stream) && (!stillWanted || stillWanted(stream)),
     }),
+    loadOlderPage(id, stillWanted) {
+      const events = store.getState?.()?.eventBucketsByStream?.[id]?.events || [];
+      const room = Math.max(0, PENTACLE_PER_STREAM_MAX_EVENTS - events.length);
+      if (!room) return Promise.resolve({ ok: false, full: true });
+      return lazy.requestOlderHistory(state, id, cc, logger, {
+        onChange, singlePage: true, limit: room, beforeDaemonSeq: retainedGap(id),
+        stillWanted: stream => focused.includes(stream) && (!stillWanted || stillWanted(stream)),
+      });
+    },
   };
 }
 
-module.exports = { FIRST_ROWS, PAGE_ROWS, hasRows, newTailRows, createChatHistory };
+module.exports = { FIRST_ROWS, PAGE_ROWS, PENTACLE_PER_STREAM_MAX_EVENTS, hasRows, newTailRows, createChatHistory };

@@ -243,6 +243,9 @@ export interface PentacleSessionSummary {
   pending: boolean;
   working: boolean;
   working_label?: string;
+  // Assistant composite only: epoch ms start of the bound front desk's current
+  // turn. Absent means an older daemon; null means idle.
+  working_turn_started_ms?: number | null;
   // Existing daemon capture metadata: transport_unknown is not checked idle.
   capture_liveness?: string;
   // Canonical daemon lifecycle for newly admitted sessions. Older daemons and
@@ -399,9 +402,99 @@ export interface PentacleNotificationResolution {
 
 export type AgentQuestionResponseMode = 'single_choice' | 'multi_choice' | 'ack' | 'free_text';
 
+export interface PentacleQuestionBlob {
+  sha: string;
+  mime: string;
+  bytes: number;
+}
+
+export interface PentacleQuestionOptionEntry {
+  type: 'number';
+  unit: string;
+  min: number;
+  max: number;
+  step: number;
+  initial: number;
+}
+
 export interface PentacleAgentQuestionOption {
   label: string;
   value: string;
+  description?: string;
+  group?: string;
+  chip?: string;
+  entry?: PentacleQuestionOptionEntry;
+  image?: { blob: PentacleQuestionBlob; alt: string };
+}
+
+export type PentacleQuestionCardKind = 'approval' | 'decision' | 'action' | 'input' | 'check' | 'review';
+
+export type PentacleQuestionCardBlock =
+  | { type: 'amount'; value: string; caption: string }
+  | { type: 'facts'; rows: { label: string; value: string }[] }
+  | { type: 'text'; text: string; label?: string }
+  | { type: 'flag'; text: string }
+  | { type: 'meter'; value: number; cap: number; proposed?: number; caption: string }
+  | { type: 'steps'; items: string[] }
+  | { type: 'list'; style: 'check' | 'bullet'; label: string; items: string[] }
+  | { type: 'link'; label: string; url: string }
+  | { type: 'image'; blob: PentacleQuestionBlob; alt: string; title?: string; lines?: string[] }
+  | { type: 'preview'; title: string; body: string; meta?: string; label?: string };
+
+export interface PentacleQuestionCardInput {
+  type: 'number' | 'text' | 'code';
+  units?: string[];
+  placeholder?: string;
+}
+
+export interface PentacleQuestionCardDesign {
+  project_id: string;
+  design_id: string;
+  revision_id: string;
+  label: string;
+  // Added by the daemon on every delivery: true when this revision is the library's
+  // selected one, false when a newer one is, null when the library cannot be read.
+  current?: boolean | null;
+  screens: { view_id: string; title: string; blob: PentacleQuestionBlob; w: number; h: number }[];
+}
+
+// The report row a report review card (review, subkind `report`) names, and the publication reviewed.
+export interface PentacleQuestionCardReport {
+  asset_id: string;
+  stream_id: string;
+  revision: number;
+  title: string;
+}
+
+// What a secret entry card (input, subkind `secret`) asks for: where the value is kept and its one or
+// two fields. It carries names only, never a value.
+export interface PentacleQuestionCardSecretField {
+  id: string;
+  label: string;
+  secret: boolean;
+  placeholder?: string;
+}
+
+export interface PentacleQuestionCardSecret {
+  name: string;
+  used_by: string;
+  fields: PentacleQuestionCardSecretField[];
+}
+
+// The optional `card` object of a question envelope. Clients validate it strictly
+// (`parseQuestionCard` in the app) and show the generic card for anything unreadable.
+export interface PentacleQuestionCard {
+  v: 1;
+  kind: PentacleQuestionCardKind;
+  subkind?: string;
+  recommended?: string;
+  deadline?: string;
+  blocks?: PentacleQuestionCardBlock[];
+  blocks_after?: PentacleQuestionCardBlock[];
+  input?: PentacleQuestionCardInput;
+  design?: PentacleQuestionCardDesign;
+  report?: PentacleQuestionCardReport;
+  secret?: PentacleQuestionCardSecret;
 }
 
 export interface PentacleAgentQuestionPayload {
@@ -411,6 +504,9 @@ export interface PentacleAgentQuestionPayload {
   options: PentacleAgentQuestionOption[];
   state: 'open' | 'answered' | 'expired' | string;
   answer: Record<string, unknown> | null;
+  snoozed_until?: string | null;
+  // Unvalidated as delivered; read it with `parseQuestionCard`.
+  card?: unknown;
 }
 
 export interface PentacleNotification {
@@ -487,6 +583,8 @@ export interface WorkingStateData {
   tasks: WorkingTaskData[];
   task_summary: WorkingTaskSummary;
   elapsed_ms: number;
+  // Assistant composite only; see PentacleSessionSummary.
+  working_turn_started_ms?: number | null;
 }
 
 export type TurnPhase = 'idle' | 'pending' | 'working';

@@ -17,7 +17,6 @@
 
 const RECONNECT_MIN_MS = 250;
 const RECONNECT_MAX_MS = 5000;
-const { createBrowserPopouts, parseAssetContext } = require('./browser_popouts');
 
 function chatPopoutContextFromSearch(search) {
   // URLSearchParams already percent-decodes the value. Decoding a second time
@@ -403,8 +402,11 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
     recurringUpdate: (recurringId, fields) => call('chat-stream:recurring-update', { recurringId, fields }),
 
     promptList: (args) => call('chat-stream:prompt-list', args || null),
+    promptSnooze: (args) => call('chat-stream:prompt-snooze', args || {}),
     notificationList: (args) => call('chat-stream:notification-list', args || null),
     workLanesShow: (laneId, options) => call('chat-stream:work-lanes-show', laneId, options || {}),
+    // A secret entry card's values go only here, to the daemon's secret store; the reply names no value.
+    secretPut: (args) => call('chat-stream:secret-put', { question_id: args?.question_id, values: args?.values }),
     notificationResolve: (notificationId, actionKind, options) => call('chat-stream:notification-resolve', {
       notificationId,
       actionKind,
@@ -420,6 +422,8 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
     }),
     notificationCreate: (args) => call('chat-stream:notification-create', args || {}),
     assetList: (args) => call('chat-stream:asset-list', args || null),
+    assetSectionAccept: (args) => call('chat-stream:asset-section-accept', args || {}),
+    assetReviewSubmit: (args) => call('chat-stream:asset-review-submit', args || {}),
     assetGet: (args) => call('chat-stream:asset-get', args || {}),
     assetCommentsList: (args) => call('chat-stream:asset-comments-list', args || {}),
     assetCommentAdd: (args) => call('chat-stream:asset-comment-add', args || {}),
@@ -443,15 +447,8 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
     specsDrive: (specId, options, callerStreamId) => call('specs:drive', specId, options || {}, callerStreamId || null),
     specsCapabilities: () => call('specs:capabilities'),
 
-    getPipelineStats: (batch) => call('dashboard:pipeline-stats', batch),
-    getBusinessPipelineStats: () => call('dashboard:business-stats'),
-    getPentacleMobileTestingStats: () => call('dashboard:pentacle-mobile-testing-stats'),
-    setBatchGate: (batch, gate, setting) => call('dashboard:set-batch-gate', { batch, gate, setting }),
-    get0dteStats: (traderId) => call('dashboard:0dte-stats', traderId),
-    list0dteTraders: () => call('dashboard:0dte-list-traders'),
     getChatStreamState: () => call('chat-stream:get-state'),
     getAssistantBinding: () => call('chat-stream:assistant-binding'),
-    listUiReviewArtifacts: () => call('ui-review:list-artifacts'),
 
     // The HTML menu fires assign-slot / action events into app.js listeners.
     showContextMenu: (sessionName, displayName, hostId) => {
@@ -489,6 +486,7 @@ function buildHost(config) {
  * both at module scope, so this must run before any renderer script.
  */
 function installWebCc({
+  browserPopouts = null,
   clipboard = browserClipboard(),
   location = window.location,
   logger = console,
@@ -497,11 +495,11 @@ function installWebCc({
   if (!config) throw new Error('window.__PENTACLE_CONFIG__ is missing — the page was not served by the Pentacle web host');
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const transport = createTransport({ url: `${scheme}//${location.host}/cc`, logger });
-  const chatPopoutContext = chatPopoutContextFromSearch(location.search);
-  const assetPopoutContext = parseAssetContext(location.search);
-  const popouts = createBrowserPopouts({ win: window, location, chatPopoutContext,
+  const chatPopoutContext = browserPopouts && chatPopoutContextFromSearch(location.search);
+  const assetPopoutContext = browserPopouts?.parseAssetContext(location.search);
+  const popouts = browserPopouts?.createBrowserPopouts({ win: window, location, chatPopoutContext,
     assetPopoutContext, toast: showWebToast });
-  window.PentacleWebPopoutBridge = popouts;
+  if (popouts) window.PentacleWebPopoutBridge = popouts;
   window.HOST = buildHost(config);
   // Capture where a context menu is requested (capture phase, so it runs before
   // app.js's own contextmenu handler calls showContextMenu).

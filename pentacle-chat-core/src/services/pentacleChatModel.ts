@@ -19,7 +19,6 @@ import { laneUpdateFromEvent, type PentacleLaneUpdate } from './workLanes';
 import { parseDashboardLinkEvent, type DashboardLink } from './dashboardLinks';
 import {
   coalesceInterpretedEvents,
-  collapseCodeBlocks,
   findCoalescibleTerminalDividerIndex,
   interpretPentacleEvent,
   isTransientTranscriptNoise,
@@ -152,6 +151,8 @@ export type PentacleTranscriptItem = {
   // sendState (which stays tied to the client-side hold).
   providerQueued?: boolean;
   eventKey?: string;
+  /** Immutable sequence assigned by the daemon to this transcript event. */
+  daemonSeq?: number;
   optimisticId?: string;
   correlatedDaemonSeq?: number | null;
   messageId?: string;
@@ -1347,7 +1348,8 @@ export function selectSafeSessionSummaryPreview(
   if (!session) return null;
 
   const fallbackSegments = splitProvenancedNotificationAnswerSummaryText(session);
-  const fallbackText = normalizedEventText(fallbackSegments?.answerText ?? session.last_text ?? '');
+  const summary = fallbackSegments?.answerText ?? session.last_text ?? '';
+  const fallbackText = summary.includes('```') ? summary : normalizedEventText(summary);
   const kind = session.last_kind || 'ASSIST';
   const event = {
     daemon_seq: -1,
@@ -1379,7 +1381,7 @@ export function selectSafeSessionSummaryPreview(
 
   return {
     key: `preview:${streamId}:${safeSummaryPreviewVersion(session)}`,
-    text: collapseCodeBlocks(displayText || fallbackText),
+    text: displayText || fallbackText,
     label: interpretation.label,
     tone: interpretation.tone,
     kind,
@@ -1814,6 +1816,7 @@ function buildSessionTranscriptRows(
       displayRule: item.displayRule,
       ...(item.disclosure ? { disclosure: item.disclosure } : {}),
       eventKey: renderEventKey(event.stream_id, authoritativeSeq, event.optimistic_id),
+      ...(Number.isSafeInteger(event.daemon_seq) && event.daemon_seq > 0 ? { daemonSeq: event.daemon_seq } : {}),
       optimisticId: event.optimistic_id,
       correlatedDaemonSeq: event.correlatedDaemonSeq,
       ...(event.event_id || event.message_id
@@ -2082,7 +2085,7 @@ function buildSessionTranscriptRows(
       tone: fallbackSuffixInterpretation.tone,
       provider: String(session.provider || ''),
       source: '',
-      text: collapseCodeBlocks(fallbackSuffixDisplayText || fallbackSuffixEvent.text),
+      text: fallbackSuffixDisplayText || fallbackSuffixEvent.text,
       kind: fallbackKind,
       isUser: fallbackSuffixInterpretation.tone === 'user',
       eventCase: fallbackSuffixInterpretation.caseId,

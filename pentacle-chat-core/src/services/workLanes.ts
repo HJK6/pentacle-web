@@ -25,6 +25,86 @@ export const WORK_LANE_UPDATE_KINDS: readonly WorkLaneUpdateKind[] = [
   'major_decision', 'lane_started', 'lane_completed', 'lane_blocked', 'lane_unblocked', 'milestone',
 ];
 
+const UPDATE_MARKS = {
+  item_done: 'done', item_unblocked: 'done', milestone: 'done', lane_started: 'done',
+  lane_completed: 'done', lane_unblocked: 'done', item_blocked: 'blocked', lane_blocked: 'blocked',
+  item_waiting: 'waiting', major_decision: 'decision',
+} as const;
+
+export type WorkLaneFeedKind = keyof typeof UPDATE_MARKS;
+export const workLaneUpdateMark = (kind: WorkLaneFeedKind) => UPDATE_MARKS[kind];
+export type WorkLaneFeedRow = {
+  seq: number; update_id: string; lane_id: string; lane_title: string;
+  goal_id: string | null; goal_title: string | null; spec_id: string | null;
+  kind: WorkLaneFeedKind; text: string; ts: string; until: string | null; seen_mark: number | null;
+};
+type WorkLaneUpdateSummary = { latest_update?: WorkLaneFeedRow | null; updates_new?: number };
+export type WorkLaneUpdatesRequest = { request_id?: string } & (
+  | { type: 'work_lanes.updates'; lane_id?: string; goal_id?: string; kinds?: WorkLaneFeedKind[];
+      limit?: number; before?: number }
+  | { type: 'work_lanes.updates.seen'; update_ids: string[]; scope?: never; through?: never }
+  | { type: 'work_lanes.updates.seen'; scope: string; through: number; update_ids?: never }
+);
+export type WorkLaneUpdatesReply = { request_id?: string } & (
+  | { type: 'work_lanes.updates.ok'; rows: WorkLaneFeedRow[]; next: number | null; head: number; new_total: number }
+  | { type: 'work_lanes.updates.seen.ok'; mark: number; marked: number }
+  | { type: 'work_lanes.updates.error' | 'work_lanes.updates.seen.error'; error_code: string; error?: string }
+);
+
+const ordinal = (n: unknown, min = 1): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= min;
+const feedKind = (k: unknown): k is WorkLaneFeedKind =>
+  typeof k === 'string' && Object.prototype.hasOwnProperty.call(UPDATE_MARKS, k);
+
+export function parseWorkLaneFeedRow(row: unknown): WorkLaneFeedRow | null {
+  if (!isRec(row) || !ordinal(row.seq) || !feedKind(row.kind) || !nonEmpty(row.update_id)
+    || !nonEmpty(row.lane_id) || !nonEmpty(row.lane_title) || !nonEmpty(row.text) || !nonEmpty(row.ts)
+    || (row.goal_id !== null && !goalId(row.goal_id)) || (row.goal_title !== null && !nonEmpty(row.goal_title))
+    || (row.spec_id !== null && !nonEmpty(row.spec_id)) || (row.until !== null && !calendarDate(row.until))
+    || (row.seen_mark !== null && !ordinal(row.seen_mark))) return null;
+  return row as WorkLaneFeedRow;
+}
+
+export function parseWorkLaneUpdatesRequest(raw: unknown): WorkLaneUpdatesRequest | null {
+  if (!isRec(raw) || ('request_id' in raw && !nonEmpty(raw.request_id))) return null;
+  if (raw.type === 'work_lanes.updates') {
+    if (('lane_id' in raw && !nonEmpty(raw.lane_id)) || ('goal_id' in raw && (!raw.lane_id || !goalId(raw.goal_id)))
+      || ('limit' in raw && (!ordinal(raw.limit) || raw.limit > 50)) || ('before' in raw && !ordinal(raw.before))
+      || ('kinds' in raw && (!Array.isArray(raw.kinds) || raw.kinds.length > 10 || !raw.kinds.every(feedKind)))) return null;
+  } else if (raw.type === 'work_lanes.updates.seen') {
+    if ('update_ids' in raw) {
+      if ('scope' in raw || 'through' in raw || !Array.isArray(raw.update_ids)
+        || !raw.update_ids.length || raw.update_ids.length > 100 || !raw.update_ids.every(nonEmpty)) return null;
+    } else if (!nonEmpty(raw.scope) || !ordinal(raw.through, 0)) return null;
+  } else return null;
+  return raw as WorkLaneUpdatesRequest;
+}
+
+export function parseWorkLaneUpdatesReply(raw: unknown): WorkLaneUpdatesReply | null {
+  if (!isRec(raw) || ('request_id' in raw && !nonEmpty(raw.request_id))) return null;
+  switch (raw.type) {
+    case 'work_lanes.updates.ok':
+      if (!Array.isArray(raw.rows) || !raw.rows.every(parseWorkLaneFeedRow) || !ordinal(raw.head, 0)
+        || !ordinal(raw.new_total, 0) || (raw.next !== null && !ordinal(raw.next))) return null;
+      break;
+    case 'work_lanes.updates.seen.ok':
+      if (!ordinal(raw.mark) || !ordinal(raw.marked, 0)) return null;
+      break;
+    case 'work_lanes.updates.error':
+    case 'work_lanes.updates.seen.error':
+      if (!nonEmpty(raw.error_code) || ('error' in raw && !str(raw.error))) return null;
+      break;
+    default: return null;
+  }
+  return raw as WorkLaneUpdatesReply;
+}
+
+function updateSummary(raw: Rec): WorkLaneUpdateSummary {
+  return {
+    ...('latest_update' in raw ? { latest_update: parseWorkLaneFeedRow(raw.latest_update) } : {}),
+    ...(ordinal(raw.updates_new, 0) ? { updates_new: raw.updates_new } : {}),
+  };
+}
+
 export type WorkLaneLead = {
   stream_id: string;
   generation: string | null;
@@ -60,17 +140,29 @@ export type WorkLaneSeat = {
 };
 
 /** Detail-only (work_lanes.show) goal facts over the goal's full membership. */
+export type WorkLaneWait = { items: number; next_check: string };
+/** Review details for a scheduled observation. */
+export type WorkLaneExpectedWait = {
+  state: 'waiting' | 'due' | 'ended' | 'question' | 'unverified';
+  until: string; reason: string; by: string | null; registered_at: string | null; ended_reason?: string | null;
+};
 export type WorkLaneGoalDetail = {
+  latest_update?: WorkLaneFeedRow | null;
+  done_when?: string | null;
+  eta_at?: string | null;
   moving?: number; blocked?: number; working?: boolean;
+  wait_projection_version?: number;
+  waiting?: number;
+  wait?: WorkLaneWait;
   /** Hours left over open, non-exempt members; null when unknown or incomplete. */
   left_h?: number | null;
   progress_at?: string | null;
 };
 export type WorkLaneGoalProgress = { state: 'not_started' | 'in_progress' | 'done'; done: number; total: number } & WorkLaneGoalDetail;
 export type WorkLaneGoal = WorkLaneGoalProgress & {
-  goal_id: string; title: string; rank: number; pos?: number; target_date?: string; icon?: LaneIconKey | null;
+  goal_id: string; title: string; rank: number; pos?: number; target_date?: string; parked_at?: string; icon?: LaneIconKey | null;
 };
-export type WorkLaneGoalClass = 'done' | 'working' | 'moving' | 'blocked' | 'queued';
+export type WorkLaneGoalClass = 'done' | 'working' | 'moving' | 'blocked' | 'queued' | 'waiting';
 /** One entry of real progress, newest first; titles come from the member. */
 export type WorkLaneProgressEntry =
   | { at: string; spec_id: string; kind: 'note'; text: string | null }
@@ -121,6 +213,9 @@ export type WorkLaneMember = {
   /** Whole authored label when it passes the shared readable-fields contract, else null. */
   status_line?: string | null;
   next_line?: string | null;
+  expected_wait?: WorkLaneExpectedWait;
+  /** The release item's verified per-spec shipment fact, passed through when known. */
+  shipped?: Record<string, unknown>;
   /** Detail-only (work_lanes.show), same rule for the Blockers label. */
   blocked_line?: string | null;
   /** Detail-only derived facts: last real progress, readable summary, first estimate, what it unblocks, its trail. */
@@ -178,23 +273,28 @@ export type WorkIndexStatus = {
   error: string | null;
 };
 
-export type WorkLane = {
+export type WorkLane = WorkLaneUpdateSummary & {
   /** Daemon activity, with unknown future words preserved. */
   activity?: string | null;
   /** Current external packets on effective members; absent when there are none. */
   external?: WorkLaneExternal;
   visibility_counts?: Record<string, unknown>;
-  selected_goal?: WorkLaneGoal & Record<string, unknown> & { summary_line?: string | null; recent?: WorkLaneProgressEntry[] };
+  selected_goal?: WorkLaneGoal & Record<string, unknown> & {
+    summary_line?: string | null; recent?: WorkLaneProgressEntry[]; parked?: { at: string; reason: string };
+  };
   lane_id: string;
+  project_id?: string;
   goals?: WorkLaneGoal[];
   goals_total?: number;
-  /** Complete named-goal classes in rank/id order, or null for absent/invalid input. */
+  /** Complete named-goal classes in daemon goal order, or null for absent/invalid input. */
   goal_road: string | null;
   default_goal?: WorkLaneGoalProgress | null;
   /** One class letter per goal, then the default goal; read it only through workLaneGoalClasses. */
   goal_classes?: string | null;
-  /** Over every goal and the default goal; working goals count as moving. */
-  goal_counts?: { moving: number; blocked: number; queued: number; done: number } | null;
+  /** Over every goal and the default goal; working goals count as moving. Waiting is set from the view counts. */
+  goal_counts?: { moving: number; blocked: number; queued: number; done: number; waiting?: number } | null;
+  /** Expected waits over the full membership; activity says whether they alone would have shown Blocked. */
+  waiting?: WorkLaneWait & { activity?: string | null };
   /** Newest real progress over the lane's full membership. */
   progress_at?: string | null;
   /** When the lane entered its current state. */
@@ -223,7 +323,10 @@ export type WorkLane = {
 
 export type WorkLanesCounts = { open: number; active: number; paused: number; blocked: number };
 
-export type WorkLanesInventory = {
+export type WorkProject = { project_id: string; title: string; icon: LaneIconKey; version: number | null; lanes: string[] };
+
+export type WorkLanesInventory = WorkLaneUpdateSummary & {
+  projects: WorkProject[];
   lanes: WorkLane[];
   counts: WorkLanesCounts;
   truncated: boolean;
@@ -256,7 +359,7 @@ const nonEmpty = (value: unknown): string | null => (typeof value === 'string' &
 const finite = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 
 export function emptyWorkLanesInventory(): WorkLanesInventory {
-  return { lanes: [], counts: { open: 0, active: 0, paused: 0, blocked: 0 }, truncated: false, generated_at: null, work_index: null };
+  return { projects: [], lanes: [], counts: { open: 0, active: 0, paused: 0, blocked: 0 }, truncated: false, generated_at: null, work_index: null };
 }
 
 function normalizeLead(raw: unknown): WorkLaneLead | null {
@@ -342,10 +445,33 @@ const goalId = (value: unknown): string | null =>
 const count = (value: unknown): number | null =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2147483647 ? value : null;
 
+const instant = (value: unknown): string | null =>
+  typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : null;
+
+function normalizeWait(raw: unknown): WorkLaneWait | null {
+  if (!isRec(raw)) return null;
+  const items = count(raw.items), next = instant(raw.next_check);
+  return items && next ? { items, next_check: next } : null;
+}
+
+const WAIT_STATES = new Set(['waiting', 'due', 'ended', 'question', 'unverified']);
+
+function normalizeExpectedWait(raw: unknown): WorkLaneExpectedWait | null {
+  if (!isRec(raw) || !WAIT_STATES.has(raw.state as string) || !instant(raw.until) || typeof raw.reason !== 'string') return null;
+  return { state: raw.state as WorkLaneExpectedWait['state'], until: raw.until as string, reason: raw.reason,
+    by: str(raw.by), registered_at: str(raw.registered_at),
+    ...('ended_reason' in raw ? { ended_reason: str(raw.ended_reason) } : {}) };
+}
+
 function normalizeGoalDetail(raw: Rec): WorkLaneGoalDetail {
-  const moving = count(raw.moving), blocked = count(raw.blocked);
+  const moving = count(raw.moving), blocked = count(raw.blocked), waiting = count(raw.waiting), wait = normalizeWait(raw.wait);
   return {
+    ...('latest_update' in raw ? { latest_update: parseWorkLaneFeedRow(raw.latest_update) } : {}),
+    ...('done_when' in raw ? { done_when: str(raw.done_when) } : {}),
+    ...('eta_at' in raw ? { eta_at: str(raw.eta_at) } : {}),
     ...(moving !== null ? { moving } : {}), ...(blocked !== null ? { blocked } : {}),
+    ...('wait_projection_version' in raw ? { wait_projection_version: count(raw.wait_projection_version) ?? 0 } : {}),
+    ...(waiting !== null ? { waiting } : {}), ...(wait ? { wait } : {}),
     ...(typeof raw.working === 'boolean' ? { working: raw.working } : {}),
     ...('left_h' in raw ? { left_h: finite(raw.left_h) !== null && (raw.left_h as number) >= 0 ? raw.left_h as number : null } : {}),
     ...('progress_at' in raw ? { progress_at: str(raw.progress_at) } : {}),
@@ -375,7 +501,7 @@ function normalizeTrail(raw: unknown): WorkLaneProgressEntry[] {
 }
 
 const GOAL_CLASS_NAMES: Record<string, WorkLaneGoalClass> = {
-  d: 'done', w: 'working', m: 'moving', b: 'blocked', q: 'queued',
+  d: 'done', w: 'working', m: 'moving', b: 'blocked', q: 'queued', x: 'waiting',
 };
 
 /** The one reader of goal_classes: named classes for each sent goal and the default goal. */
@@ -389,17 +515,38 @@ export function workLaneGoalClasses(lane: Pick<WorkLane, 'goals' | 'goal_classes
   };
 }
 
+function calendarDate(value: unknown): string | null {
+  return typeof value === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value)
+    && value.slice(0, 4) !== '0000' && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString().slice(0, 10) === value ? value : null;
+}
+
 function normalizeGoal(raw: unknown): WorkLaneGoal | null {
   if (!isRec(raw)) return null;
   const progress = normalizeGoalProgress(raw), id = goalId(raw.goal_id), rank = count(raw.rank);
   if (!progress || !id || typeof raw.title !== 'string' || rank === null) return null;
-  const date = typeof raw.target_date === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(raw.target_date)
-    && raw.target_date.slice(0, 4) !== '0000' && Number.isFinite(Date.parse(raw.target_date))
-    && new Date(raw.target_date).toISOString().slice(0, 10) === raw.target_date ? raw.target_date : null;
+  const targetDate = calendarDate(raw.target_date);
+  const parkedAt = calendarDate(raw.parked_at);
   return { ...progress, goal_id: id, title: raw.title, rank,
-    ...(date ? { target_date: date } : {}),
+    ...(targetDate ? { target_date: targetDate } : {}),
+    ...(parkedAt ? { parked_at: parkedAt } : {}),
     ...('icon' in raw ? { icon: typeof raw.icon === 'string' && LANE_ICON_KEYS.includes(raw.icon as LaneIconKey)
       ? raw.icon as LaneIconKey : null } : {}) };
+}
+
+function normalizeSelectedGoal(raw: unknown): WorkLane['selected_goal'] {
+  if (!isRec(raw)) return undefined;
+  const goal = normalizeGoal(raw);
+  if (!goal) return undefined;
+  const { parked, parked_at, ...fields } = raw;
+  const at = isRec(parked) ? calendarDate(parked.at) : null;
+  const reason = isRec(parked) ? nonEmpty(parked.reason) : null;
+  return {
+    ...fields, ...goal,
+    ...('summary_line' in raw ? { summary_line: str(raw.summary_line) } : {}),
+    ...('recent' in raw ? { recent: normalizeTrail(raw.recent) } : {}),
+    ...(at && reason && !/[\r\n]/.test(reason) && [...reason].length <= 280 ? { parked: { at, reason } } : {}),
+  };
 }
 
 function normalizeExternal(raw: unknown): WorkLaneExternal | null {
@@ -434,6 +581,8 @@ function normalizeMember(raw: unknown): WorkLaneMember | null {
     status_text: str(raw.status_text),
     next_action_text: str(raw.next_action_text),
     status_line: str(raw.status_line), next_line: str(raw.next_line),
+    ...(normalizeExpectedWait(raw.expected_wait) ? { expected_wait: normalizeExpectedWait(raw.expected_wait)! } : { expected_wait: undefined }),
+    ...(isRec(raw.shipped) ? { shipped: raw.shipped } : { shipped: undefined }),
     ...('blocked_line' in raw ? { blocked_line: str(raw.blocked_line) } : {}),
     ...('progress_at' in raw ? { progress_at: str(raw.progress_at) } : {}),
     ...('summary_line' in raw ? { summary_line: str(raw.summary_line) } : {}),
@@ -501,36 +650,49 @@ function normalizeLane(raw: unknown): WorkLane | null {
   const last = raw.last_update;
   const rawGoals = Array.isArray(raw.goals) ? raw.goals : [];
   const goals = rawGoals.map(normalizeGoal);
-  const road = typeof raw.goal_road === 'string' && !/[^dwmbq]/.test(raw.goal_road)
-    && raw.goal_road.length === count(raw.goals_total)
-    && rawGoals.every((goal) => isRec(goal) && Number.isInteger(goal.pos)
-      && (goal.pos as number) >= 0 && (goal.pos as number) < (raw.goal_road as string).length)
-    && new Set(rawGoals.map((goal) => (goal as Record<string, unknown>).pos)).size === rawGoals.length
-    ? raw.goal_road : null;
+  const validRoad = (value: unknown, key: string, alphabet: RegExp) => typeof value === 'string' && !alphabet.test(value)
+    && value.length === count(raw.goals_total)
+    && rawGoals.every((goal) => isRec(goal) && Number.isInteger(goal[key])
+      && (goal[key] as number) >= 0 && (goal[key] as number) < value.length)
+    && new Set(rawGoals.map((goal) => (goal as Record<string, unknown>)[key])).size === rawGoals.length;
+  const validLetters = (value: unknown, pattern: RegExp) =>
+    typeof value === 'string' && value.length === rawGoals.length + 1 && pattern.test(value);
+  const validCounts = (value: unknown, size: number) => Array.isArray(value) && value.length === size
+    && value.map(count).every((item) => item !== null) ? value as number[] : null;
+  // While a wait is valid the daemon also sends wait-aware view fields; this model shows them, raw stays on the wire.
+  const view = validLetters(raw.goal_view_classes, /^[dwmbqx]*[dwmbqx-]$/) && validCounts(raw.goal_view_counts, 5);
+  const viewRoad = view && validRoad(raw.goal_view_road, 'view_pos', /[^dwmbqx]/);
+  const posKey = viewRoad ? 'view_pos' : 'pos';
+  const road = viewRoad ? raw.goal_view_road as string
+    : validRoad(raw.goal_road, 'pos', /[^dwmbq]/) ? raw.goal_road as string : null;
   if (road !== null) goals.forEach((goal, index) => {
-    if (goal) goal.pos = (rawGoals[index] as Record<string, unknown>).pos as number;
+    if (goal) goal.pos = (rawGoals[index] as Record<string, unknown>)[posKey] as number;
   });
   // One letter per raw goal plus the default goal; dropped goals drop their letter.
-  const letters = typeof raw.goal_classes === 'string' && raw.goal_classes.length === rawGoals.length + 1
-    && /^[dwmbq]*[dwmbq-]$/.test(raw.goal_classes) ? raw.goal_classes : null;
-  const counts = Array.isArray(raw.goal_counts) && raw.goal_counts.length === 4 ? raw.goal_counts.map(count) : null;
+  const letters = view ? raw.goal_view_classes as string
+    : validLetters(raw.goal_classes, /^[dwmbq]*[dwmbq-]$/) ? raw.goal_classes as string : null;
+  const selectedGoal = normalizeSelectedGoal(raw.selected_goal);
+  const counts = view ? validCounts(raw.goal_view_counts, 5)
+    : Array.isArray(raw.goal_counts) && raw.goal_counts.length === 4 ? raw.goal_counts.map(count) : null;
+  const waiting = normalizeWait(raw.waiting);
   return {
-    lane_id: laneId,
+    lane_id: laneId, ...updateSummary(raw),
+    ...(nonEmpty(raw.project_id) ? { project_id: nonEmpty(raw.project_id)! } : {}),
     ...(normalizeExternal(raw.external) ? { external: normalizeExternal(raw.external)! } : {}),
     ...('activity' in raw ? { activity: str(raw.activity) } : {}),
+    ...(waiting ? { waiting: { ...waiting, ...(isRec(raw.waiting) && 'activity' in raw.waiting
+      ? { activity: str(raw.waiting.activity) } : {}) } } : {}),
     ...(isRec(raw.visibility_counts) ? { visibility_counts: raw.visibility_counts } : {}),
-    ...(isRec(raw.selected_goal) && normalizeGoal(raw.selected_goal)
-      ? { selected_goal: { ...raw.selected_goal, ...normalizeGoal(raw.selected_goal)!,
-        ...('summary_line' in raw.selected_goal ? { summary_line: str(raw.selected_goal.summary_line) } : {}),
-        ...('recent' in raw.selected_goal ? { recent: normalizeTrail(raw.selected_goal.recent) } : {}) } } : {}),
+    ...(selectedGoal ? { selected_goal: selectedGoal } : {}),
     goals: goals.filter((goal): goal is WorkLaneGoal => goal !== null),
     goals_total: count(raw.goals_total) ?? 0,
     goal_road: road,
     default_goal: normalizeGoalProgress(raw.default_goal),
     ...('goal_classes' in raw ? { goal_classes: letters
       ? goals.flatMap((goal, index) => (goal ? [letters[index]] : [])).join('') + letters[rawGoals.length] : null } : {}),
-    ...('goal_counts' in raw ? { goal_counts: counts && counts.every((value) => value !== null)
-      ? { moving: counts[0]!, blocked: counts[1]!, queued: counts[2]!, done: counts[3]! } : null } : {}),
+    ...('goal_counts' in raw || view ? { goal_counts: counts && counts.every((value) => value !== null)
+      ? { moving: counts[0]!, blocked: counts[1]!, queued: counts[2]!, done: counts[3]!,
+          ...(view ? { waiting: counts[4]! } : {}) } : null } : {}),
     ...('progress_at' in raw ? { progress_at: str(raw.progress_at) } : {}),
     ...('state_at' in raw ? { state_at: str(raw.state_at) } : {}),
     ...('recent' in raw ? { recent: normalizeTrail(raw.recent) } : {}),
@@ -576,7 +738,17 @@ export function normalizeWorkLanesInventory(frame: unknown): WorkLanesInventory 
     blocked: finite(rawCounts?.blocked) ?? tally('blocked'),
     open: finite(rawCounts?.open) ?? lanes.length,
   };
-  return { lanes, counts, truncated: frame.truncated === true, generated_at: str(frame.generated_at), work_index: normalizeWorkIndex(frame.work_index) };
+  const seen = new Set<string>();
+  const projects: WorkProject[] = [];
+  for (const raw of Array.isArray(frame.projects) ? frame.projects : []) {
+    if (!isRec(raw)) continue;
+    const id = nonEmpty(raw.project_id), title = nonEmpty(raw.title);
+    if (!id || !title || seen.has(id) || typeof raw.icon !== 'string' || !LANE_ICON_KEYS.includes(raw.icon as LaneIconKey)) continue;
+    seen.add(id);
+    projects.push({ project_id: id, title, icon: raw.icon as LaneIconKey, version: finite(raw.version),
+      lanes: Array.isArray(raw.lanes) ? raw.lanes.filter((id): id is string => typeof id === 'string') : [] });
+  }
+  return { ...updateSummary(frame), projects, lanes, counts, truncated: frame.truncated === true, generated_at: str(frame.generated_at), work_index: normalizeWorkIndex(frame.work_index) };
 }
 
 /**
@@ -649,3 +821,5 @@ export function laneUpdateFromEvent(event: { publish_kind?: unknown; raw?: unkno
     ts: str(update.ts),
   };
 }
+
+export { workLaneProjectGroups } from './laneProjects.ts';
