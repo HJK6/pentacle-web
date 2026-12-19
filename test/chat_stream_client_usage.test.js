@@ -100,6 +100,21 @@ function sendFrame(ws, frame) {
   ws.emit('message', Buffer.from(JSON.stringify(frame)));
 }
 
+test('a new tab inherits only a complete inventory on the current daemon connection', t => {
+  const { client, ws } = openClient();
+  t.after(() => client.destroy());
+  const sessions = [{ stream_id: 'local:a', session_generation: 'first' }];
+  sendFrame(ws, { type: 'snapshot', sessions });
+  assert.ok(!client.snapshot().sessions_from_inventory);
+  sendFrame(ws, { type: 'session.inventory', sessions });
+  assert.equal(client.snapshot().sessions_from_inventory, true);
+  sendFrame(ws, { type: 'snapshot', sessions });
+  assert.ok(!client.snapshot().sessions_from_inventory);
+  sendFrame(ws, { type: 'session.inventory', sessions });
+  ws.emit('close', 1001);
+  assert.ok(!client.snapshot().sessions_from_inventory);
+});
+
 test('renderer state pull does not expose the shared partial event cache as a complete transcript', (t) => {
   const { createCcHandlers, createCollector } = require('../main/cc_handlers');
   const { client } = openClient();

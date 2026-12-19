@@ -8,6 +8,7 @@ import {
   applyPentacleMachineStats,
   applyPentacleMachineStatsInventory,
   applyPentacleSessionInventory,
+  removePentacleStream,
   applySnapshotWithOptimisticReconciliation,
   sendOptimisticMessage,
   retryOptimisticSend as rearmOptimisticSend,
@@ -640,6 +641,10 @@ export class ChatStoreController {
   /** Current immutable read-path state. */
   getState(): PentacleStreamState {
     return this.state;
+  }
+
+  retireSession(streamId: string): void {
+    this.setState(removePentacleStream(this.state, streamId));
   }
 
   getLimits(): PentacleLimit[] {

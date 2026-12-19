@@ -104,9 +104,10 @@ const shellBridge = createShellBridge(shellTransport, {
 const clock = workingClock();
 const pendingNames = new Map();
 const pendingDeletes = new Set();
-const closingCards = new Set();
+const closingCards = new Map();
 let inventoryIds = null;
-const hiddenClosed = new Set();
+let sessionUpdates = 0;
+const hiddenClosed = new Map();
 const role = configuredAssistantRole(config.features);
 const isProtected = session => isProtectedAssistant([session], role);
 let chatList = null;
@@ -329,13 +330,20 @@ async function deleteChat(id) {
   if (!s || isProtected(s) || pendingNames.has(id) || pendingDeletes.has(id)) return;
   const [hostId, sessionName] = target(s);
   if (!hostId || !sessionName) return;
+  const generation = s.session_generation;
   pendingDeletes.add(id);
   render();
   try {
     if ((await cc.chatClose(hostId, sessionName, { operatorConfirm: true, force: true }))?.ok) {
-      if (sessions().some(row => row.stream_id === id)) hiddenClosed.add(id);
-      seen.forget(id);
       const seat = Object.keys(cards).find(key => cards[key].id === id);
+      const current = sessions().find(row => row.stream_id === id);
+      const live = current ?? cards[seat]?.session();
+      if (live && live.session_generation !== generation) return;
+      if (current) {
+        hiddenClosed.set(id, generation);
+        store.retireSession(id);
+      }
+      seen.forget(id);
       if (seat) closeCard(seat);
     }
   } catch {
@@ -345,26 +353,46 @@ async function deleteChat(id) {
     render();
   }
 }
-function beforeStoreFrame(frame) {
+function applyStoreFrame(frame, cachedInventory = false) {
   // A new or lost connection can see a different scope of sessions (for example the
   // opener filter), so absence only counts between inventories on one connection.
-  // Every snapshot, with or without sessions, starts a fresh view; only inventories compare.
-  if (frame && (frame.connected === false || frame.type === '__reconnect' || frame.type === 'snapshot')) inventoryIds = null;
+  // Only the host's cached inventory can seed a fresh view. A daemon snapshot
+  // alone, even one with sessions, is never evidence of a removal.
+  if (frame && (frame.connected === false || frame.type === '__reconnect' || frame.type === 'snapshot')) {
+    inventoryIds = null;
+    sessionUpdates++;
+  } else if (frame?.type === 'session.inventory' && Array.isArray(frame.sessions)) sessionUpdates++;
   if (!frame || frame.connected === false || !Array.isArray(frame.sessions) ||
-      !['snapshot', 'session.inventory'].includes(frame.type)) return;
-  const rows = frame.sessions;
-  const ids = new Set(rows.map(s => s.stream_id));
-  for (const id of hiddenClosed) if (!ids.has(id)) hiddenClosed.delete(id);
-  // A chat closed anywhere leaves the screen: its row says closed, or it drops out of the
-  // daemon's open inventory between two inventories on the same connection. A snapshot
-  // starts a fresh view, and a chat not listed yet (just started) stays.
-  const closed = new Set(rows.filter(isClosed).map(s => s.stream_id));
+      !['snapshot', 'session.inventory'].includes(frame.type)) return store.applyFrame(frame);
+  const rows = [];
+  const closed = new Set();
+  const ids = new Set();
+  for (let row of frame.sessions) {
+    const id = row.stream_id;
+    ids.add(id);
+    if (isClosed(row)) {
+      const current = sessions().find(s => s.stream_id === id);
+      if (current?.session_generation && row.session_generation && current.session_generation !== row.session_generation) {
+        row = current;
+      } else {
+        closed.add(id);
+        continue;
+      }
+    }
+    // A UI close can be acknowledged before its removal reaches the inventory.
+    if (hiddenClosed.has(id) && hiddenClosed.get(id) === row.session_generation) continue;
+    hiddenClosed.delete(id);
+    rows.push(row);
+  }
+  for (const id of hiddenClosed.keys()) if (!ids.has(id)) hiddenClosed.delete(id);
   const inventory = frame.type === 'session.inventory';
   for (const key of Object.keys(cards)) {
     const id = state.layout[key];
-    if (id && id !== NEW_CHAT && (closed.has(id) || (inventory && inventoryIds?.has(id) && !ids.has(id)))) closingCards.add(key);
+    if (!id || id === NEW_CHAT) continue;
+    if (closed.has(id) || (inventory && inventoryIds?.has(id) && !ids.has(id))) closingCards.set(key, id);
+    else if (ids.has(id)) closingCards.delete(key);
   }
-  if (inventory) inventoryIds = ids;
+  if (inventory || cachedInventory) inventoryIds = ids;
   if (closingCards.size) queueMicrotask(closeGoneCards);
   for (const s of rows) {
     const p = pendingNames.get(s.stream_id);
@@ -375,6 +403,7 @@ function beforeStoreFrame(frame) {
   }
   inventorySeen ||= rows.length > 0;
   shellBridge?.receiveInventory();
+  store.applyFrame({ ...frame, sessions: rows });
 }
 function paintChatStatus() {
   const a = assistantSession();
@@ -1118,15 +1147,20 @@ function openChat(id) {
 }
 function openNewChat() { openChat(NEW_CHAT); }
 function admitChat(key, id, session) {
+  closingCards.delete(key);
   state.layout = layout.replaceChat(state.layout, key, id);
   syncLayout(session);
   cards[state.layout.last]?.focus();
   render();
 }
 function closeGoneCards() {
-  const keys = [...closingCards];
+  const pending = [...closingCards];
   closingCards.clear();
-  for (const key of keys) if (state.layout[key] && state.layout[key] !== NEW_CHAT) closeCard(key);
+  for (const [key, id] of pending) {
+    if (state.layout[key] !== id) continue;
+    core.logTelemetry?.('chat.session.retired', { subsystem: 'chat_surface', bug_ref: 'closed_chat_retirement_race' });
+    closeCard(key);
+  }
 }
 function closeCard(key) {
   state.layout = layout.shut(state.layout, key, innerWidth);
@@ -1317,16 +1351,22 @@ store.subscribe(() => { questionsControl.update({ sessions: sessions() }); rende
 laneListeners.add(() => { questionsControl.update({ inventory: laneInventory }); lanesControl?.render(); render(); });
 laneReads.subscribe(() => render());
 let recoveryEpoch = null; let recoveryPending = false; let readySignals = 0;
-cc.onChatStreamFrame(frame => { beforeStoreFrame(frame); store.applyFrame(frame); historyReads.frame(frame); applyLaneFrame(frame); historyReads.setConnected(laneConnection.connected); if (frame?.type === '__reconnect') historyReads.reconnected(); questionNotifications.frame(frame); questionsControl?.assetFrame(frame); if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); } if (state.popover === 'limits') renderPopover(); if (frame?.connected === true || frame?.type === '__reconnect') { readySignals++; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
+cc.onChatStreamFrame(frame => { applyStoreFrame(frame); historyReads.frame(frame); applyLaneFrame(frame); historyReads.setConnected(laneConnection.connected); if (frame?.type === '__reconnect') historyReads.reconnected(); questionNotifications.frame(frame); questionsControl?.assetFrame(frame); if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); } if (state.popover === 'limits') renderPopover(); if (frame?.connected === true || frame?.type === '__reconnect') { readySignals++; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
 async function loadSnapshot() {
   if (recoveryPending) return; recoveryPending = true;
   const signal = readySignals;
   try {
     const connection = cc.webConnectionState?.();
+    const sessionVersion = sessionUpdates;
     const snapshotVersion = questionNotifications.readVersion();
     const snapshot = await cc.getChatStreamState();
     const current = cc.webConnectionState?.(); if (connection && (!current?.open || current.epoch !== connection.epoch)) return;
-    state.connected = !!snapshot?.connected; state.hosts = snapshot?.hosts_stats || {}; const snapshotFrame = { type: 'snapshot', ...(snapshot || {}) }; beforeStoreFrame(snapshotFrame); store.applyFrame(snapshotFrame); applyLaneFrame({ type: 'snapshot', ...(snapshot || {}) }); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
+    state.connected = !!snapshot?.connected; state.hosts = snapshot?.hosts_stats || {};
+    const snapshotFrame = { type: 'snapshot', ...(snapshot || {}) };
+    // A push that overtook this read already supplied newer session membership.
+    if (sessionVersion === sessionUpdates) applyStoreFrame(snapshotFrame, snapshot?.sessions_from_inventory === true);
+    else store.applyFrame({ ...snapshotFrame, sessions: sessions() });
+    applyLaneFrame(snapshotFrame); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
     void questionNotifications.refreshIdentities();
     if (typeof cc.notificationList === 'function') {
       const startedAt = questionNotifications.readVersion();

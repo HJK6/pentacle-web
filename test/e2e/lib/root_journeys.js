@@ -133,12 +133,21 @@ module.exports.closedChat = async ctx => {
   const owned = [];
   const pending = await H.seedQuestion(ctx, owned, { key: 'surviving', title: 'Second chat question', producerStreamId: survivor });
   try {
+    // Get a distinct inventory into the host cache before this document goes away.
+    // The daemon deduplicates unchanged inventories, so the next page can see
+    // the removal as its very first inventory push.
+    await require('./next_chat_tools_scenarios').command(ctx, { reset: true,
+      settings: { rows: { [fixture.sessionName]: { display_name: 'Closing after reload' } } } });
+    await session.waitFor(`window.PentacleChatStore.getState().sessions.some(s =>
+      s.stream_id === '${fixture.streamId}' && s.display_name === 'Closing after reload')`,
+      { timeoutMs, label: 'host inventory before reload' });
+    await session.eval('window.__beforeCloseReload = true');
+    await session.send('Page.reload');
+    await session.waitFor('!window.__beforeCloseReload && !!window.PentacleChatStore', { timeoutMs });
     await openChat(ctx, fixture.streamId);
     await openChat(ctx, survivor, '[data-pane=chat2]');
     const other = '[data-pane=chat2] [data-next-message]';
     await session.type(other, 'surviving draft');
-    // A snapshot alone is not a complete inventory. Establish the baseline before removing the row.
-    await require('./next_chat_tools_scenarios').command(ctx, { reset: true });
     const closed = await fixtureRequest(runtime, fixture.streamId, {
       type: 'close', host: fixture.host, session_name: fixture.sessionName,
     });

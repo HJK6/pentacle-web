@@ -147,6 +147,7 @@ class ChatStreamClient {
     this._events = [];
     this._drafts = {};
     this._sessions = [];
+    this._sessionsFromInventory = false;
     this._capabilities = {};
     this._hostedDashboardPolicy = null;
     this._schedules = [];
@@ -214,6 +215,9 @@ class ChatStreamClient {
       // Chat views fetch their own history with requestStreamEvents instead.
       events: includeEvents ? this._events.slice(-500) : [],
       drafts: { ...this._drafts },
+      // A new tab may never get a duplicate of the latest inventory. Preserve
+      // its origin so the tab can compare the next push on this connection.
+      sessions_from_inventory: this._sessionsFromInventory,
       // Inventories contain active sessions. Summary wire rows omit persistence
       // status; preserve any explicit value, including null or closed.
       sessions: this._sessions.map(session => session && typeof session === 'object'
@@ -1426,6 +1430,7 @@ try {
 
   _setConnected(connected) {
     const next = !!connected;
+    if (!next) this._sessionsFromInventory = false;
     if (this.connected !== next) {
       this.connected = next;
       this._stateVersion += 1;
@@ -1691,6 +1696,7 @@ try {
         this._events = Array.isArray(msg.events) ? msg.events.slice(-this._recentLimit) : [];
         this._drafts = msg.drafts || {};
         this._sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+        this._sessionsFromInventory = false;
         this._capabilities = msg.capabilities && typeof msg.capabilities === 'object' ? { ...msg.capabilities } : {};
         this._hostedDashboardPolicy = msg.hostedDashboardPolicy || null;
         this._workLanes = msg.work_lanes && typeof msg.work_lanes === 'object' ? msg.work_lanes : null;
@@ -1724,8 +1730,9 @@ try {
           this._limitsHealth = health.value;
         }
       } else if (msg.type === 'session.inventory' && Array.isArray(msg.sessions)) {
-        this._forwardFrame(msg);
         this._sessions = msg.sessions;
+        this._sessionsFromInventory = true;
+        this._forwardFrame(msg);
       } else if (msg.type === 'work_lanes.inventory' && Array.isArray(msg.lanes)) {
         this._workLanes = msg;
         this._forwardFrame(msg);

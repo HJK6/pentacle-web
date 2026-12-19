@@ -601,7 +601,7 @@ test('title switching trades two sessions with draft and scroll, resetting both 
 });
 
 test('rename suppresses Escape/blur saves, rejects empty names and rolls back a refusal; confirm closes the right seat', async t => {
-  const s = openShell(t);
+  const s = retirementShell(t);
   await flush(); s.choose('a'); s.choose('b');
   s.$('[aria-label=Chats]').click();
   const row = id => s.$(`.next-chat-row:has([data-stream-id="fixture:${id}"])`);
@@ -633,7 +633,9 @@ test('rename suppresses Escape/blur saves, rejects empty names and rolls back a 
 });
 
 test('an open chat renames and deletes from its header with the list rules and confirm', async t => {
-  const s = openShell(t);
+  const s = retirementShell(t);
+  const a = s.rows.find(row => row.session_name === 'a');
+  a.session_generation = 'first';
   await flush(); s.choose('a'); s.choose('b');
   const head = pane => s.$(`[data-pane=${pane}] .card-head`);
   const key = (el, key) => el.dispatchEvent(new s.window.KeyboardEvent('keydown',{key,bubbles:true}));
@@ -664,6 +666,15 @@ test('an open chat renames and deletes from its header with the list rules and c
   assert.deepEqual(JSON.parse(JSON.stringify(s.calls.filter(c => c[0] === 'close'))), [['close', 'local', 'a', {operatorConfirm: true, force: true}]]);
   assert.equal(s.$('[data-pane=chat]').hidden, true, 'the deleted chat leaves the screen');
   assert.equal(s.$('[data-pane=chat2]').hidden, false, 'the other chat stays');
+  const current = () => s.window.PentacleChatStore.getState().sessions.find(row => row.session_name === 'a');
+  assert.equal(current(), undefined);
+  s.inventory();
+  assert.equal(current(), undefined, 'a lagging inventory cannot restore the deleted generation');
+  s.rows[s.rows.indexOf(a)] = { ...a, session_generation: 'second' };
+  s.inventory();
+  assert.equal(current()?.session_generation, 'second');
+  s.choose('a');
+  assert.equal(s.shown().length, 2);
 });
 
 test('a chat closed elsewhere leaves the screen; the other card stays', async t => {
@@ -686,6 +697,65 @@ test('a chat closed elsewhere leaves the screen; the other card stays', async t 
   assert.ok(!shown('fixture:b'), 'a chat whose row says closed closes its card');
   assert.ok(shown('fixture:a'));
   assert.equal(s.calls.filter(c => c[0] === 'close').length, 0, 'closing the card sends no close of its own');
+});
+
+test('queued retirement follows the closed stream, never a replacement in its seat', async t => {
+  const s = openShell(t);
+  await flush(); s.choose('a'); s.choose('b');
+  s.inventory();
+  s.frame({ type: 'session.inventory', sessions: s.rows.filter(row => row.session_name !== 'a') });
+  s.choose('c');
+  await flush();
+  assert.equal(s.$('[data-pane=chat] .thread-inner').dataset.streamId, 'fixture:c');
+  assert.equal(s.shown().length, 2);
+});
+
+function retirementShell(t, getState) {
+  const shell = openShell(t, 1440, null, false, window => {
+    window.structuredClone = structuredClone;
+    window.eval(chatCoreBundle);
+    t.after(() => window.PentacleChatStore.dispose());
+    if (getState) window.cc.getChatStreamState = getState;
+  });
+  for (const row of shell.rows) row.provider = 'claude';
+  return shell;
+}
+
+test('a delayed snapshot cannot overwrite a live inventory or undo retirement', async t => {
+  let resolve;
+  const s = retirementShell(t, () => new Promise(done => { resolve = done; }));
+  s.inventory(); s.choose('a');
+  const rows = () => s.window.PentacleChatStore.getState().sessions;
+  s.frame({ type: 'session.inventory', sessions: s.rows.filter(row => row.session_name !== 'a') });
+  resolve({ connected: true, sessions: s.rows });
+  await flush();
+  assert.equal(s.$('[data-pane=chat]').hidden, true);
+  assert.ok(!rows().some(row => row.session_name === 'a'));
+});
+
+test('a new generation survives queued removal, a stale closed row and a delayed Delete reply', async t => {
+  const s = retirementShell(t);
+  const a = s.rows.find(row => row.session_name === 'a');
+  a.session_generation = 'first';
+  await flush(); s.choose('a'); s.inventory();
+  let acknowledge;
+  s.window.cc.chatClose = () => new Promise(resolve => { acknowledge = resolve; });
+  s.$('[data-pane=chat] [aria-label=Delete]').click();
+  s.$('[data-pane=chat] .next-chat-confirm').click();
+  const closed = { ...a, status: 'closed' };
+  s.frame({ type: 'session.inventory', sessions: s.rows.filter(row => row !== a) });
+  s.rows[s.rows.indexOf(a)] = { ...a, session_generation: 'second' };
+  s.inventory(); await flush();
+  const pane = s.$('[data-pane=chat]');
+  assert.equal(pane.hidden, false, 'queued retirement');
+  s.frame({ type: 'session.inventory', sessions: s.rows.map(row => row.session_name === 'a' ? closed : row) });
+  await flush();
+  assert.equal(pane.hidden, false, 'old closed row');
+  acknowledge({ ok: true }); await flush();
+  assert.equal(pane.hidden, false, 'late close.ok');
+  assert.equal(s.window.PentacleChatStore.getState().sessions.find(row => row.session_name === 'a')?.session_generation, 'second');
+  s.$('.chats-button').click();
+  assert.ok(s.$('.popover [data-stream-id="fixture:a"]'));
 });
 
 test('a chat missing after a reconnect or in a snapshot is a new view, not a close', async t => {
