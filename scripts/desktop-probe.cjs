@@ -12,7 +12,7 @@ async function verifyAssets(fetchBytes, manifest, entryBytes, config) {
   if (entryBytes.toString().split('<!--PENTACLE_CONFIG-->').length !== 2) return false;
   const substituted = Buffer.from(entryBytes.toString().replace(
     '<!--PENTACLE_CONFIG-->',
-    `<script>window.__PENTACLE_CONFIG__=${JSON.stringify(config).replace(/</g, '\\u003c')};</script>`,
+    () => `<script>window.__PENTACLE_CONFIG__=${JSON.stringify(config).replace(/</g, '\\u003c')};</script>`,
   ));
   for (const [name, expected] of Object.entries(manifest)) {
     if (!name || name.startsWith('/') || name.split('/').some(part => !/^[A-Za-z0-9._-]+$/.test(part) || part === '.' || part === '..')) return false;
@@ -22,7 +22,7 @@ async function verifyAssets(fetchBytes, manifest, entryBytes, config) {
   }
   return true;
 }
-function findDashboardSample(root, allowlist) {
+function* dashboardSamples(root, allowlist, embeds = false) {
   try {
     const realRoot = fs.realpathSync(root);
     for (const version of fs.readdirSync(realRoot).sort()) {
@@ -39,21 +39,48 @@ function findDashboardSample(root, allowlist) {
           if (!opened.isFile() || opened.dev !== catalogInfo.dev || opened.ino !== catalogInfo.ino) continue;
           raw = fs.readFileSync(fd);
         } finally { fs.closeSync(fd); }
-        const entries = allowlist(JSON.parse(raw.toString()), version);
+        const catalog = JSON.parse(raw.toString());
+        const entries = allowlist(catalog, version);
         if (!(entries instanceof Map)) continue;
+        if (embeds) validateCatalog(catalog);
         for (const [file, expected] of entries) {
           if (!/^web\/[a-z0-9][a-z0-9._-]{0,80}\.(js|css)$/.test(file) || !/^[a-f0-9]{64}$/.test(expected)) continue;
           try {
             const real = fs.realpathSync(path.join(directory, file));
             if (!real.startsWith(directory + path.sep)) continue;
             const data = fs.readFileSync(real);
-            if (digest(data) === expected) return { route: `/dashboards/private/${version}/${file}`, sha256: expected };
+            if (digest(data) !== expected) continue;
+            if (!embeds) {
+              yield { route: `/dashboards/private/${version}/${file}`, sha256: expected };
+              continue;
+            }
+            for (const board of catalog.boards) {
+              if (board.kind === 'web-adapter' && board.id !== 'design' && board.visible !== false
+                  && !board.actions?.length && board.web.script === file && board.web.sha256 === expected) yield board.id;
+            }
           } catch (_) { /* A missing candidate cannot prove content. */ }
         }
       } catch (_) { /* Ignore incomplete versions. */ }
     }
   } catch (_) { /* An unreadable root cannot prove content. */ }
-  return null;
+}
+function findDashboardSample(root, allowlist) {
+  return dashboardSamples(root, allowlist).next().value ?? null;
+}
+async function dashboardEmbedBytes(root, request) {
+  // The template itself is reserved. Only the live catalog can authorize its
+  // rendered route, even when older catalog versions remain on disk.
+  check((await request('/next/dashboard-embed.html')).status === 404, 'reserved dashboard entry');
+  const tried = new Set();
+  for (const id of dashboardSamples(root, catalogAllowlist, true)) {
+    if (tried.has(id)) continue;
+    tried.add(id);
+    const response = await request('/next/embed/dashboard/' + id);
+    if (response.status === 404) continue;
+    check(response.status === 200, 'dashboard embed');
+    return response.body;
+  }
+  throw new Error('dashboard embed unavailable');
 }
 function findDesignDigest(response) {
   try {
@@ -109,9 +136,10 @@ const { execFileSync } = require('node:child_process');
 const { isDeepStrictEqual } = require('node:util');
 const { WebSocket } = require('ws');
 const { desktopStartup } = require('../server/desktop_config');
-const { freezeWebDist, webHealthIdentity } = require('../server/web_build_id');
+const { freezeWebDist, webHealthIdentity, localBuildEvidence } = require('../server/web_build_id');
 const { createCcHandlers } = require('../main/cc_handlers');
 const { catalogAllowlist } = require('../server/private_dashboards');
+const { validateCatalog } = require('../renderer/dashboards/catalog_loader');
 
 function check(value, phase) {
   if (!value) throw new Error(phase);
@@ -220,10 +248,19 @@ function checkBuild(health, expected, sha) {
     Object.keys(expected).every(key => health[key] === expected[key]), 'build identity');
 }
 
+async function verifyRefusal(config, request = get) {
+  check(config.bind === '127.0.0.1' && Number.isInteger(config.port), 'loopback');
+  const denied = Buffer.from('{"error":"tailnet identity required"}');
+  for (const route of ['/', '/api/health', '/next/bundle.js']) {
+    const response = await request('http://127.0.0.1:' + config.port, route);
+    check(response.status === 401 && denied.equals(response.body), 'anonymous refusal');
+  }
+}
+
 async function runProbe(configPath, app, sha) {
   const { config, profile } = desktopStartup(['--config', configPath], {});
   check(config.identity === 'tailscale' && config.operator_login === config.allowed_login &&
-    config.bind === '127.0.0.1' && config.probe_stream && path.isAbsolute(app), 'inputs');
+    config.bind === '127.0.0.1' && path.isAbsolute(app), 'inputs');
   const request = route => get(config.origin, route);
   const json = async route => {
     const response = await request(route);
@@ -233,6 +270,18 @@ async function runProbe(configPath, app, sha) {
   const status = JSON.parse(command(config.tailscale, 'serve', 'status', '--json'));
   check(publicationOwned(config, status), 'proxy');
   const proxy = digest(JSON.stringify([config.origin, config.port, status.TCP[config.https_port]]));
+  if (config.readback === 'local') {
+    check(config.probe_stream === null && /^[a-f0-9]{40}$/.test(sha) &&
+      app === path.join(config.release_root, sha + '-web', 'app') && fs.realpathSync(app) === app, 'release folder');
+    const snapshot = freezeWebDist(path.join(app, 'renderer/dist/web'));
+    const identity = webHealthIdentity(snapshot);
+    check(identity.release_sha === sha && identity.build_id && Number.isInteger(identity.schema_version), 'local build');
+    const hashes = localBuildEvidence(snapshot, app);
+    await verifyRefusal(config);
+    return { ok: true, readback: 'local', refused: true, release_sha: sha, build_id: identity.build_id, ...hashes, proxy };
+  }
+  check((config.readback === undefined || config.readback === 'signed') &&
+    typeof config.probe_stream === 'string' && config.probe_stream, 'signed probe inputs');
   const headers = identityHeaders(config.allowed_login, JSON.parse(command(config.tailscale, 'status', '--json')));
   const local = 'http://' + config.bind + ':' + config.port;
   check(await checkUnauthorized(async values => (await get(local, '/api/health', values)).status, headers), 'viewer');
@@ -254,6 +303,7 @@ async function runProbe(configPath, app, sha) {
   let entry;
   check(['next/bundle.js', 'manifest.webmanifest', 'next/report.css', 'next/design-embed.html'].every(key => manifest[key]), 'manifest');
   check(await verifyAssets(async name => {
+    if (name === 'next/dashboard-embed.html') return dashboardEmbedBytes(profile.dashboards.catalogRoot, request);
     const response = await request(routes[name] || '/' + name);
     if (name === 'next/index.html') entry = digest(response.body);
     return response.status === 200 ? response.body : null;
@@ -279,7 +329,7 @@ async function runProbe(configPath, app, sha) {
     transcript, entry, assets: digest(JSON.stringify(manifest)), bundle: manifest['next/bundle.js'], dashboard: sample.sha256, design };
 }
 
-module.exports = { verifyAssets, findDashboardSample, findDesignDigest, publicationOwned, bridgeRange,
+module.exports = { verifyRefusal, verifyAssets, findDashboardSample, dashboardEmbedBytes, findDesignDigest, publicationOwned, bridgeRange,
   identityHeaders, checkUnauthorized, daemonIdentity, checkBuild, checkRoutes, runProbe };
 if (require.main === module) {
   runProbe(...process.argv.slice(2)).then(result => console.log(JSON.stringify(result)), () => {

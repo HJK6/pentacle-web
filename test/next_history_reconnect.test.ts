@@ -43,7 +43,7 @@ after(() => client.destroy());
 
 const session = (id: string) => ({ stream_id: id, host: 'h', session_name: id.slice(2), provider: 'claude', session_generation: 'g1' });
 const ev = (seq: number, stream: string, text = `Reply number ${seq}`) => ({
-  stream_id: stream, daemon_seq: seq, kind: 'ASSISTANT', text, message_id: `${stream}-${seq}`,
+  ...session(stream), daemon_seq: seq, kind: 'ASSISTANT', text, message_id: `${stream}-${seq}`,
   timestamp: new Date(1_800_000_000_000 + seq * 1000).toISOString(),
 });
 const range = (from: number, to: number, stream: string) => Array.from({ length: to - from + 1 }, (_, i) => ev(from + i, stream));
@@ -496,4 +496,35 @@ test('(p3) read-head record, none and value columns: live rows, probe, snapshot,
   await flush();
   assert.equal(head(tab, S), 'none', 'value + a page above it -> none, replaced');
   assert.deepEqual(tab.seqs(S), seqs(237, 300));
+});
+
+test('a filtered first row still joins the next older page at the exact wire cursor', async () => {
+  const w = world(), id = w.ids[0], tab = w.tab();
+  const helper = { ...ev(37, id, 'Summarize the run'), kind: 'USER' };
+  w.reply(w.last(id), [helper, ...range(38, 100, id)]);
+  await flush();
+  assert.deepEqual(tab.seqs(id), seqs(38, 100), 'the legacy suggestion stays hidden');
+  void tab.history.loadOlder(id, () => true);
+  const older = w.last(id);
+  assert.equal(older.before_daemon_seq, 37);
+  tab.frame({ type: 'stream_events', stream_id: id, before_daemon_seq: 36, events: [ev(35, id)] });
+  assert.deepEqual(tab.seqs(id), seqs(38, 100), 'a different boundary cannot skip a gap');
+  w.reply(older, range(1, 36, id));
+  await flush();
+  assert.deepEqual(tab.seqs(id), [...seqs(1, 36), ...seqs(38, 100)]);
+});
+
+test('a filtered cursor from a replaced window cannot join an older reply across a gap', async () => {
+  const w = world(), id = w.ids[0], tab = w.tab();
+  w.reply(w.last(id), [{ ...ev(37, id, 'Summarize the run'), kind: 'USER' }, ...range(38, 100, id)]);
+  await flush();
+  void tab.history.loadOlder(id, () => true);
+  const older = w.last(id);
+  assert.equal(older.before_daemon_seq, 37);
+  const other = w.tab();
+  w.reply(w.last(id), range(237, 300, id));
+  await flush();
+  w.reply(older, range(1, 36, id));
+  await flush();
+  for (const current of [tab, other]) assert.deepEqual(current.seqs(id), seqs(237, 300));
 });

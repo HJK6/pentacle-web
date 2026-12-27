@@ -3,6 +3,8 @@ import {
   mutatePentacleEventBuckets,
   applyPentacleEvent,
   applyFetchedStreamEvents,
+  decodeThreadOrigin,
+  replaceThreadOrigins,
   applyPentacleWorkingState,
   applyPentacleHostStatus,
   applyPentacleMachineStats,
@@ -28,6 +30,8 @@ import {
   selectChatList,
   selectSessionDetail,
   selectPentacleDerivedEventIndex,
+  applyPentacleMessageSummary,
+  applyPentacleMessageDuty,
   optimisticMatchesServerUser,
   OPTIMISTIC_RECONCILE_WINDOW_MS,
   logTelemetry,
@@ -42,6 +46,7 @@ import {
 } from './chat_reconnect_replay';
 import type {
   PentacleStreamState,
+  ThreadOriginWithdrawal,
   PentacleEvent,
   PentacleHostStatus,
   PentacleSessionSummary,
@@ -57,6 +62,13 @@ import type {
 } from 'pentacle-chat-core';
 
 type RawFrame = { type?: string; [key: string]: unknown };
+type OriginProjection = { page: readonly PentacleEvent[]; publish: () => void };
+
+function plainEvent(event: PentacleEvent): PentacleEvent {
+  if (!event?.raw || typeof event.raw !== 'object' || !('thread_origin' in event.raw)) return event;
+  const { thread_origin: _private, ...raw } = event.raw;
+  return { ...event, raw };
+}
 
 export type PentacleLimit = {
   id: 'claude' | 'fable' | 'codex';
@@ -142,6 +154,9 @@ export type ChatStoreDiagnosticsHook = (info: {
 // chatStreamClient.sendMessage({ ..., requestId })). Returns the IPC result so
 // the controller can mark dispatched/failed. Injectable for tests.
 type VoiceMeta = { voice: { duration_s: number } };
+// `waits`: verify itself waits for the present connection, so a send may outlive the one it began on.
+// Only a thread's own Chat has a `registration`; it names the agent the message was written to.
+type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => void };
 
 export type ChatSendBridge = (args: {
   streamId: string;
@@ -152,7 +167,8 @@ export type ChatSendBridge = (args: {
   meta?: VoiceMeta;
   replyToMessageId?: string;
   replyToQuestionId?: string;
-}) => Promise<{ ok?: boolean; error?: string; provider_queued?: boolean; reason?: string; delivery?: string; action_committed?: boolean; confirmation_pending?: boolean } | undefined>;
+  expectedChat?: { thread_id: string; generation: string };
+}) => Promise<{ ok?: boolean; error?: string; code?: string; provider_queued?: boolean; reason?: string; delivery?: string; action_committed?: boolean; confirmation_pending?: boolean } | undefined>;
 
 // B3 (chat_send_turn_lifecycle_batch2): how the controller asks main to
 // interrupt the RUNNING turn for a stream (daemon injects Escape into the agent
@@ -269,6 +285,8 @@ export class ChatStoreController {
   // Per stream, the oldest seq of the last latest-window page that replaced the
   // rows this tab held, until the history paging takes it.
   private historyReplaceFloors = new Map<string, number>();
+  private joinsHistoryPage?: (streamId: string, before: number) => boolean;
+
   // Per stream, the newest durable seq held when this tab sent a latest read
   // (null when it held none), kept until a latest page lands. A later read,
   // disconnect or reconnect keeps a seq, since only live rows can have arrived
@@ -284,6 +302,7 @@ export class ChatStoreController {
   private liveGuardScans = 0;
   private voiceMetas = new Map<string, VoiceMeta>();
   private sendSessionGenerations = new Map<string, string>();
+  private registeredSends = new Map<string, RegisteredSend>();
   private sendBridge: ChatSendBridge | null = null;
   private receiptBridge: ((args: { streamId: string; requestId: string; originalRequest?: unknown }) => Promise<any>) | null = null;
   private receiptTracking = new Map<string, { optimisticId: string; committedAt?: number; assumedSent: boolean; timer?: ReturnType<typeof setTimeout>; step: number; inFlight: boolean; reconnectPending: boolean }>();
@@ -722,8 +741,8 @@ export class ChatStoreController {
     return count;
   }
 
-  private setState(next: PentacleStreamState): void {
-    if (next === this.state) return;
+  private setState(next: PentacleStreamState, beforeNotify?: () => void): void {
+    if (next === this.state) { beforeNotify?.(); return; }
     for (const streamId of Object.keys(this.workingElapsedAnchors)) {
       const previous = this.state.sessions.find(item => item.stream_id === streamId);
       const session = next.sessions.find(item => item.stream_id === streamId);
@@ -801,7 +820,9 @@ export class ChatStoreController {
     for (const id of this.sendSessionGenerations.keys()) {
       if (!next.optimisticSends?.[id]) this.sendSessionGenerations.delete(id);
     }
+    for (const id of this.registeredSends.keys()) if (!next.optimisticSends?.[id]) this.registeredSends.delete(id);
     this.reconcileQueueEscapesAndNotices();
+    beforeNotify?.();
     this.notifyListeners();
   }
 
@@ -992,6 +1013,7 @@ export class ChatStoreController {
   /** Clear all pending settle timers (tests / teardown). */
   dispose(): void {
     this.sendSessionGenerations.clear();
+    this.registeredSends.clear();
     for (const id of this.receiptTracking.keys()) this.stopReceiptTracking(id);
     this.originalRequests.clear();
     for (const timer of this.proofBoundTimers.values()) clearTimeout(timer);
@@ -1080,7 +1102,7 @@ export class ChatStoreController {
    *      the visible running turn.
    * Returns the optimistic_id ('' only on empty/invalid input).
    */
-  sendTurn(streamId: string, text: string, attachments: ChatAttachment[] = [], reply: { reply_to_message_id?: string; reply_to_question_id?: string; meta?: VoiceMeta; identity?: { requestId: string; optimisticId: string; originalRequest?: unknown } } = {}): string {
+  sendTurn(streamId: string, text: string, attachments: ChatAttachment[] = [], reply: { reply_to_message_id?: string; reply_to_question_id?: string; meta?: VoiceMeta; identity?: { requestId: string; optimisticId: string; originalRequest?: unknown }; registered?: RegisteredSend } = {}): string {
     const literal = String(text || '');
     const composite = this.state.sessions.find(item => item.stream_id === streamId)?.session_kind === 'assistant_composite';
     if (this.disposed) return '';
@@ -1136,6 +1158,7 @@ export class ChatStoreController {
         previous: summaryFields(previousSession), previousOwner: priorOwner, written: summaryFields(writtenSession) });
       this.summaryOwners.set(streamId, optimisticId);
     }
+    if (reply.registered) this.registeredSends.set(optimisticId, reply.registered);
     this.setState(optimistic);
 
     // Optimistic-send lifecycle telemetry (mirrors mobile's beacons). Routed
@@ -1203,6 +1226,7 @@ export class ChatStoreController {
     this.voiceMetas.delete(optimisticId);
     this.originalRequests.delete(optimisticId);
     this.sendSessionGenerations.delete(optimisticId);
+    this.registeredSends.delete(optimisticId);
     const write = this.summaryWrites.get(optimisticId);
     const ownerId = this.summaryOwners.get(send.stream_id);
     const owner = ownerId && this.summaryWrites.get(ownerId);
@@ -1273,6 +1297,14 @@ export class ChatStoreController {
     if (!Number.isInteger(epoch) || epoch < this.webEpoch || this.disposed) return;
     this.webEpoch = epoch;
     this.webReady = false;
+    this.dropPushedFacts();
+  }
+
+  // A change may have been missed; the next accepted history read carries what is saved.
+  private dropPushedFacts(): void {
+    if (this.state.messageDuties || this.state.messageSummaries) {
+      this.setState({ ...this.state, messageDuties: undefined, messageSummaries: undefined });
+    }
   }
 
   /** Called only after a current, authenticated connected snapshot is merged. */
@@ -1340,13 +1372,33 @@ export class ChatStoreController {
     if (this.disposed || !this.sendBridge || this.sendDispatches.has(requestId)) return;
     this.sendDispatches.add(requestId);
     if (reconciling) this.reconcilingDispatches.add(requestId);
+    let refused: RegisteredSend['onRefused'];
     Promise.resolve()
-      .then(() => {
-        const current = this.state.optimisticSends?.[optimisticId];
-        if (this.disposed || !current || current.request_id !== requestId
-            || ['acked', 'echoed', 'reconciled', 'cancelled', 'failed'].includes(current.status)
-            || ((reconciling || reconnectReplay) && current.action_committed === true)) return undefined;
-        return this.sendBridge!({
+      .then(async () => {
+        const eligible = () => {
+          const current = this.state.optimisticSends?.[optimisticId];
+          return !this.disposed && current?.request_id === requestId
+            && !['acked', 'echoed', 'reconciled', 'cancelled', 'failed'].includes(current.status)
+            && !((reconciling || reconnectReplay) && current.action_committed === true);
+        };
+        if (!eligible()) return undefined;
+        const registered = this.registeredSends.get(optimisticId);
+        if (registered) {
+          try {
+            await registered.verify();
+            if (registered.waits) generation = this.socketGeneration;
+            else if (this.socketGeneration !== generation) throw new Error("Couldn’t verify the thread’s agent. Your draft is saved.");
+          } catch (error) {
+            try { registered.onRefused?.(error); } catch (_) { /* The delivery state still records the refusal. */ }
+            delete registered.onRefused;
+            if (eligible()) this.setComposerNotice(streamId, error instanceof Error ? error.message : String(error));
+            throw Object.assign(error instanceof Error ? error : new Error(String(error)), { registeredRefusal: true });
+          }
+          if (!eligible()) return undefined;
+        }
+        const chat = registered?.verify.registration;
+        refused = registered?.onRefused;
+        const result = this.sendBridge!({
         streamId,
         text,
         requestId,
@@ -1354,13 +1406,23 @@ export class ChatStoreController {
         meta: this.voiceMetas.get(optimisticId),
         replyToMessageId: this.state.optimisticSends?.[optimisticId]?.reply_to_message_id,
         replyToQuestionId: this.state.optimisticSends?.[optimisticId]?.reply_to_question_id,
+        ...(chat ? { expectedChat: { thread_id: chat.threadId, generation: chat.generation } } : {}),
         ...(attachments.length ? { attachments } : {}),
-      });
+        });
+        if (registered) {
+          const admitted = registered.onAdmitted;
+          delete registered.onAdmitted;
+          delete registered.onRefused;
+          try { admitted?.(); } catch (_) { /* A local view callback cannot change the delivery receipt. */ }
+        }
+        return result;
       })
       .then((result) => {
         if (this.disposed) return;
         if (result && result.ok === false) {
-          this.resolveSendDispatchError(streamId, optimisticId, requestId, String('error_code' in result && result.error_code === 'voice_answers_invalid' ? result.error_code : result.error || 'send_error'), reconciling);
+          const changed = result.code === 'thread_chat_stale' ? 'The thread’s agent changed.' : '';
+          if (changed) try { refused?.(new Error(changed)); } catch (_) { /* The failed row still records the refusal. */ }
+          this.resolveSendDispatchError(streamId, optimisticId, requestId, changed || String('error_code' in result && result.error_code === 'voice_answers_invalid' ? result.error_code : result.error || 'send_error'), reconciling);
           return;
         }
         if (result?.reason === 'provider_prompt_waiting' && result.action_committed === true) {
@@ -1372,12 +1434,12 @@ export class ChatStoreController {
         this.setState(next);
       })
       .catch((error: unknown) => {
-        const transport = error as { code?: unknown; webEpoch?: unknown } | null;
+        const transport = error as { code?: unknown; webEpoch?: unknown; registeredRefusal?: boolean } | null;
         const lostEpoch = transport?.code === 'pentacle_web_host_connection_lost'
           && Number.isInteger(transport.webEpoch) && error instanceof Error
           && error.message === 'pentacle web host connection lost' ? Number(transport.webEpoch) : undefined;
         this.resolveSendDispatchError(streamId, optimisticId, requestId,
-          error instanceof Error ? error.message : String(error || 'send_error'), reconciling, lostEpoch);
+          error instanceof Error ? error.message : String(error || 'send_error'), reconciling || (reconnectReplay && transport?.registeredRefusal === true), lostEpoch);
       })
       .finally(() => {
         this.sendDispatches.delete(requestId);
@@ -1404,7 +1466,9 @@ export class ChatStoreController {
     this.queuedSendNowDispatches.add(requestId);
     this.recordOperatorRoute('queued_now', streamId, requestId);
     this.notifyListeners();
-    Promise.resolve().then(() => {
+    Promise.resolve().then(async () => {
+      const registered = this.registeredSends.get(optimisticId);
+      if (registered) await registered.verify();
       const session = this.state.sessions.find(item => item.stream_id === streamId);
       const send = this.state.optimisticSends?.[optimisticId];
       if (this.disposed || session?.session_generation !== generation || session?.status === 'closed'
@@ -1676,6 +1740,10 @@ export class ChatStoreController {
     });
   }
 
+  setHistoryCursorCheck(check: (streamId: string, before: number) => boolean): void {
+    this.joinsHistoryPage = check;
+  }
+
   /** Record what this tab holds as it sends a latest read of one stream, or of every held stream. */
   noteHistoryRead(streamId?: string): void {
     const ids = streamId ? [streamId]
@@ -1693,13 +1761,21 @@ export class ChatStoreController {
     return floor;
   }
 
+  replaceThreadOrigins(streamId: string, page: readonly PentacleEvent[] | null, withdrawal?: ThreadOriginWithdrawal, publish?: () => void): void {
+    if (this.disposed) return;
+    const next = replaceThreadOrigins(this.state, streamId, page, withdrawal);
+    // Losing the accepted origins loses the pushed states too: the next read carries them.
+    const { [streamId]: dropped, ...kept } = next.messageDuties ?? {};
+    this.setState(!page && !withdrawal && dropped ? { ...next, messageDuties: kept } : next, publish);
+  }
+
   /**
    * Apply one RAW daemon frame. Switches on `frame.type` exactly like mobile's
    * handleMessage and dispatches to the matching reducer entry point. Unknown
    * or non-read-path frame types are ignored (no-op), keeping this purely
    * additive. Returns the resulting state.
    */
-  applyFrame(frame: RawFrame | null | undefined): PentacleStreamState {
+  applyFrame(frame: RawFrame | null | undefined, projection?: OriginProjection): PentacleStreamState {
     if (this.disposed || !frame || typeof frame !== 'object') return this.state;
     const type = frame.type;
 
@@ -1722,7 +1798,7 @@ export class ChatStoreController {
       // has no close/optimistic state) and no optimistic reconciliation side
       // effects beyond what the reducer does with an empty optimistic set.
       const next = applySnapshotWithOptimisticReconciliation(this.state, {
-        events: frame.events as PentacleEvent[] | undefined,
+        events: Array.isArray(frame.events) ? frame.events.map(plainEvent) : undefined,
         drafts: frame.drafts as Record<string, PentacleEvent> | undefined,
         hosts: frame.hosts as Record<string, PentacleHostStatus> | undefined,
         machine_stats: frame.machine_stats as Record<string, PentacleMachineStats> | undefined,
@@ -1779,7 +1855,8 @@ export class ChatStoreController {
       // client row, keep the server event, prune the optimistic). Every other
       // event applies plainly. The reconciliation path is a safe superset: with
       // no optimistic sends it falls back to applyPentacleEvent (no-op match).
-      const event = frame.event as PentacleEvent;
+      const wire = frame.event as PentacleEvent;
+      const event = plainEvent(wire);
       // A re-sent or late row older than every daemon row held would sit alone
       // under a gap; "Show earlier" reaches it instead.
       if (Number.isInteger(event.daemon_seq) && event.stream_id) {
@@ -1808,7 +1885,10 @@ export class ChatStoreController {
         if (summary && summary.last_text === event.text && summary.last_kind === event.kind
             && summary.last_event_at === event.timestamp) this.summaryOwners.delete(event.stream_id);
       }
-      this.setState(next);
+      const proof = frame.thread_origins_v1 === true && projection?.page[0] === wire && decodeThreadOrigin(wire);
+      if (proof && proof.direction === 'from' && proof.title) {
+        this.setState(replaceThreadOrigins(next, event.stream_id, [wire]), projection?.publish);
+      } else this.setState(next);
       if (hook) {
         const afterCount = this.countEventsForStream(event.stream_id);
         const persistedDelta = afterCount - beforeCount;
@@ -1833,10 +1913,11 @@ export class ChatStoreController {
       const streamId = typeof frame.stream_id === 'string' ? frame.stream_id : '';
       const seqs = (frame.events as PentacleEvent[]).map(event => event.daemon_seq).filter(Number.isInteger) as number[];
       if (streamId && Number.isFinite(frame.before_daemon_seq)) {
-        // An older page joins only rows held down to where it was read from;
-        // in a tab whose rows start higher it would sit under a gap.
+        // A filtered wire row can be a real boundary even when the store has
+        // no row at that sequence. Only the tab actively reading it can tell.
+        const before = frame.before_daemon_seq as number;
         const range = heldSeqRange(this.state, streamId);
-        if (!range || range.min > (frame.before_daemon_seq as number)) return this.state;
+        if ((!range || range.min > before) && !this.joinsHistoryPage?.(streamId, before)) return this.state;
       } else if (streamId && seqs.length && !(Number.isFinite(frame.limit) && (frame.limit as number) < HISTORY_WINDOW_EVENTS)) {
         // A latest-window page that starts above the newest row held when the
         // read was sent leaves a gap below it, so it replaces the held rows.
@@ -1856,7 +1937,8 @@ export class ChatStoreController {
         }
       }
       const remaining: PentacleEvent[] = [];
-      for (const event of frame.events as PentacleEvent[]) {
+      for (const wire of frame.events as PentacleEvent[]) {
+        const event = plainEvent(wire);
         const id = event.optimistic_id;
         const original = id && (next.optimisticSends?.[id]?.stream_id === event.stream_id
           || next.events.some(prior => prior.optimistic_id === id && prior.stream_id === event.stream_id));
@@ -1868,9 +1950,14 @@ export class ChatStoreController {
           next = applyPentacleEvent(next, event);
         } else remaining.push(event);
       }
-      this.setState(applyFetchedStreamEvents(next, remaining, {
+      next = applyFetchedStreamEvents(next, remaining, {
         requestedStreamId: typeof frame.stream_id === 'string' ? frame.stream_id : undefined,
-      }));
+      });
+      // Both reductions precede the first notification, including for the
+      // optimistic USER reconciliation path above. A raw frame cannot opt in.
+      if (projection && typeof frame.stream_id === 'string')
+        next = replaceThreadOrigins(next, frame.stream_id, projection.page);
+      this.setState(next, projection?.publish);
       for (const id of new Set((frame.events as PentacleEvent[]).map(event => event.stream_id).filter(Boolean))) {
         const ceiling = this.heldSeqCeilings.get(id);
         const added = (frame.events as PentacleEvent[]).filter(event => event.stream_id === id).map(event => event.daemon_seq)
@@ -1926,6 +2013,7 @@ export class ChatStoreController {
         : generation + 1;
       this.limits = nullLimits();
       this.limitsHealth = null;
+      this.dropPushedFacts();
       if (Number.isFinite(generation)) {
         if (frame.daemon_restarted === true) {
           this.setState(markDaemonRestartSurvivorsIndeterminate(this.state, generation));
@@ -1952,6 +2040,18 @@ export class ChatStoreController {
         this.armStaleTurnSettle(wsStreamId);
       }
       this.setState(applyPentacleWorkingState(this.state, frame as unknown as WorkingStateData));
+      return this.state;
+    }
+
+    if (type === 'message.duty') {
+      const next = applyPentacleMessageDuty(this.state, frame);
+      if (next !== this.state) this.setState(next);
+      return this.state;
+    }
+
+    if (type === 'message.summary') {
+      const next = applyPentacleMessageSummary(this.state, frame);
+      if (next !== this.state) this.setState(next);
       return this.state;
     }
 

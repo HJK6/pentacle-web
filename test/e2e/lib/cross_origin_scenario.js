@@ -174,7 +174,7 @@ async function credentialedDaemonProbe(page, wsUrl, tokenPath) {
 
 async function openPage(ctx, url, match) {
   const { session, cdp, cdpPort } = ctx;
-  const { targetId } = await session.send('Target.createTarget', { url });
+  const { targetId } = await session.send('Target.createTarget', { url, browserContextId: ctx.browserContextId });
   const page = await cdp.connect(cdpPort, { match, timeoutMs: 15000 });
   // cdp.connect falls back to ANY page when nothing matches; probing the
   // served app by mistake would invert this scenario's evidence.

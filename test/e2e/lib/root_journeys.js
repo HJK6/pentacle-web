@@ -6,14 +6,8 @@ const pane = '[data-pane=chat]';
 const field = pane + ' [data-next-message]';
 const survivor = 'local:web-gate-survivor';
 
-async function openChat({ session, timeoutMs }, stream, seat = pane) {
-  await session.waitFor(`window.PentacleChatStore?.getState().sessions.some(row => row.stream_id === '${stream}')`, { timeoutMs });
-  await session.click('.chats-button');
-  const row = `.popover [data-stream-id="${stream}"]`;
-  await session.waitFor(`!!document.querySelector('${row}')`, { timeoutMs });
-  await session.click(row);
-  await session.waitFor(`document.querySelector('${seat} .thread-inner')?.dataset.streamId === '${stream}'`, { timeoutMs });
-}
+const { visit, openChat, closeChat } = require('./real_page');
+const { command } = require('./next_chat_tools_scenarios');
 
 async function history(ctx) {
   const { session, report, timeoutMs, fixture } = ctx;
@@ -47,33 +41,54 @@ async function history(ctx) {
 
 async function drafts(ctx) {
   const { session, report, fixture, timeoutMs } = ctx;
-  const close = () => session.click(pane + ' [aria-label="Close"]');
   const value = () => session.eval(`document.querySelector('${field}').value`);
-  await openChat(ctx, fixture.streamId);
-  await session.type(field, 'unsent first');
-  await close();
-  await openChat(ctx, survivor);
-  report.ok('the second chat does not inherit the first draft', await value() === '');
-  await session.type(field, 'unsent second');
-  await close();
-  await openChat(ctx, fixture.streamId);
-  report.ok('the first draft stays with its stream', await value() === 'unsent first');
-  await session.eval(`window.__sends = []; window.PentacleChatStore.setSendBridge(async args => {
-    window.__sends.push(args); await new Promise(resolve => window.__release = resolve); return {ok:true};
-  }); true`);
-  await session.click(pane + ' [data-next-send]');
-  await session.waitFor('window.__sends.length === 1', { timeoutMs });
-  report.ok('only the submitted draft retires while its receipt is pending', await value() === ''
-    && await session.eval("window.__sends[0].text === 'unsent first'"));
-  await session.type(field, 'next draft');
-  await close();
-  await openChat(ctx, survivor);
-  await session.eval('window.__release(); true');
-  report.ok('late completion leaves the other draft alone', await value() === 'unsent second');
-  await close();
-  await openChat(ctx, fixture.streamId);
-  report.ok('the replacement draft survives without a second submission',
-    await value() === 'next draft' && await session.eval('window.__sends.length === 1'));
+  const first = 'unsent first\nsecond line';
+  const frames = [];
+  const onFrame = raw => {
+    const message = JSON.parse(String(raw));
+    if (message.method === 'Network.webSocketFrameSent') frames.push(message.params.response.payloadData || '');
+  };
+  session.ws.on('message', onFrame);
+  try {
+    await session.send('Network.enable');
+    await visit(ctx);
+    await openChat(ctx, fixture.streamId);
+    await session.type(field, first);
+    await closeChat(ctx);
+    await openChat(ctx, survivor);
+    report.ok('the second chat does not inherit the first draft', await value() === '');
+    await session.type(field, 'unsent second');
+    await closeChat(ctx);
+    await openChat(ctx, fixture.streamId);
+    report.ok('the first multiline draft stays with its stream', await value() === first);
+    await session.eval(`window.__sends = []; window.PentacleChatStore.setSendBridge(async args => {
+      window.__sends.push(args); await new Promise(resolve => window.__release = resolve); return {ok:true};
+    }); true`);
+    await session.click(pane + ' [data-next-send]');
+    await session.waitFor('window.__sends.length === 1', { timeoutMs });
+    report.ok('only the submitted draft retires while its receipt is pending', await value() === ''
+      && await session.eval(`window.__sends[0].text === ${JSON.stringify(first)}`));
+    await session.type(field, 'next draft');
+    await closeChat(ctx);
+    await openChat(ctx, survivor);
+    await session.eval('window.__release(); true');
+    report.ok('late completion leaves the other draft alone', await value() === 'unsent second');
+    await closeChat(ctx);
+    await openChat(ctx, fixture.streamId);
+    report.ok('the replacement draft survives without a second submission',
+      await value() === 'next draft' && await session.eval('window.__sends.length === 1'));
+    await session.type(field, '');
+    await closeChat(ctx);
+    await openChat(ctx, survivor);
+    await closeChat(ctx);
+    await openChat(ctx, fixture.streamId);
+    report.ok('an emptied draft stays empty', await value() === '');
+    const stored = await session.eval('JSON.stringify([{ ...localStorage }, { ...sessionStorage }])');
+    const unsent = ['unsent second', 'next draft'];
+    report.ok('unsent draft text is neither transmitted nor stored', frames.length > 0
+      && unsent.every(text => !stored.includes(text) && !frames.some(frame => frame.includes(text))),
+    { frames: frames.length });
+  } finally { session.ws.off('message', onFrame); }
 }
 
 async function schedule({ session, report }) {
@@ -99,6 +114,7 @@ async function questions(ctx) {
   const { session, runtime, report, timeoutMs } = ctx;
   const owned = [];
   const status = q => fixtureRequest(runtime, H.PRODUCER, { type: 'prompt.status', question_id: q.question_id });
+  await visit(ctx);
   try {
     const free = await H.seedQuestion(ctx, owned, { key: 'free-root', title: 'Synthetic free answer', responseMode: 'free_text' });
     const pending = await H.seedQuestion(ctx, owned, { key: 'pending-root', title: 'Leave me open' });
@@ -123,6 +139,12 @@ async function questions(ctx) {
     report.ok('one complete multiline response reaches only the selected question and its producer',
       answered.producer_stream_id === H.PRODUCER && answered.state === 'answered' && answered.answer.text === text
       && ids.length === 1 && ids[0] === free.notification_id && (await status(pending)).question.state === 'open', { ids, answered });
+    await visit(ctx);
+    await H.openQuestionList(ctx);
+    const listed = id => `.questions-face [data-question-id="${id}"]`;
+    await session.waitFor(`!!document.querySelector(${JSON.stringify(listed(pending.question_id))})`, { timeoutMs });
+    report.ok('a reload keeps the waiting question and does not offer the answered one again',
+      await session.eval(`!document.querySelector(${JSON.stringify(listed(free.question_id))})`));
   } finally { await H.cleanupQuestions(ctx, owned, report); }
 }
 
@@ -131,12 +153,12 @@ module.exports = { openChat, history, drafts, questions, schedule };
 module.exports.closedChat = async ctx => {
   const { session, fixture, runtime, report, timeoutMs } = ctx;
   const owned = [];
-  const pending = await H.seedQuestion(ctx, owned, { key: 'surviving', title: 'Second chat question', producerStreamId: survivor });
   try {
+    const pending = await H.seedQuestion(ctx, owned, { key: 'surviving', title: 'Second chat question', producerStreamId: survivor });
     // Get a distinct inventory into the host cache before this document goes away.
     // The daemon deduplicates unchanged inventories, so the next page can see
     // the removal as its very first inventory push.
-    await require('./next_chat_tools_scenarios').command(ctx, { reset: true,
+    await command(ctx, { reset: true,
       settings: { rows: { [fixture.sessionName]: { display_name: 'Closing after reload' } } } });
     await session.waitFor(`window.PentacleChatStore.getState().sessions.some(s =>
       s.stream_id === '${fixture.streamId}' && s.display_name === 'Closing after reload')`,
@@ -145,7 +167,7 @@ module.exports.closedChat = async ctx => {
     await session.send('Page.reload');
     await session.waitFor('!window.__beforeCloseReload && !!window.PentacleChatStore', { timeoutMs });
     await openChat(ctx, fixture.streamId);
-    await openChat(ctx, survivor, '[data-pane=chat2]');
+    await openChat(ctx, survivor, 'chat2');
     const other = '[data-pane=chat2] [data-next-message]';
     await session.type(other, 'surviving draft');
     const closed = await fixtureRequest(runtime, fixture.streamId, {
@@ -159,7 +181,10 @@ module.exports.closedChat = async ctx => {
     report.ok('the second card, its draft and pending question survive closure', stored.question?.state === 'open'
       && await session.eval(`!!document.querySelector('${other}').getClientRects().length &&
         document.querySelector('${other}').value === 'surviving draft'`));
-  } finally { await H.cleanupQuestions(ctx, owned, report); }
+  } finally {
+    try { await command(ctx, { reset: true }); }
+    finally { await H.cleanupQuestions(ctx, owned, report); }
+  }
 };
 
 module.exports.hostRecovery = async ctx => {
@@ -175,7 +200,7 @@ module.exports.hostRecovery = async ctx => {
   await ctx.cdp.sleep(8000);
   await ctx.startDaemonSamePort();
   await ctx.startHostSamePort();
-  await session.waitFor(`window.cc.webConnectionState().open && window.cc.getChatStreamState().then(s =>
+  await session.waitFor(`window.cc.webConnectionState().open && window.PentacleChatStore.getState().connected && window.cc.getChatStreamState().then(s =>
     s.connected && s.runtime_sha === '${pin.commit}' && s.sessions.some(row => row.stream_id === '${survivor}'))`,
     { timeoutMs, label: 'daemon first, fresh host, same socket address' });
   await session.eval(`document.querySelector('${field}').focus()`);

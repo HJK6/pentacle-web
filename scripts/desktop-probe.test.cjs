@@ -7,8 +7,8 @@ const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 
 test('all static bytes and exactly substituted entry HTML match', async () => {
   const entry = '<head><!--PENTACLE_CONFIG--></head>';
-  const config = { title: 'test<value' };
-  const expected = entry.replace('<!--PENTACLE_CONFIG-->', `<script>window.__PENTACLE_CONFIG__=${JSON.stringify(config).replace(/</g, '\\u003c')};</script>`);
+  const config = { title: 'test<value $&' };
+  const expected = entry.replace('<!--PENTACLE_CONFIG-->', () => `<script>window.__PENTACLE_CONFIG__=${JSON.stringify(config).replace(/</g, '\\u003c')};</script>`);
   const assets = { 'next/index.html': Buffer.from(entry), 'next/a.css': Buffer.from('a{}') };
   const served = { 'next/index.html': Buffer.from(expected), 'next/a.css': Buffer.from('a{}') };
   const manifest = Object.fromEntries(Object.entries(assets).map(([path, bytes]) => [path, digest(bytes)]));
@@ -68,6 +68,34 @@ test('an unrelated or incomplete catalog does not hide a valid version', () => {
     fs.writeFileSync(path.join(root, 'v1', 'web', 'sample.js'), 'sample');
     assert.equal(findDashboardSample(root, c => new Map([['web/sample.js', c.expected]])).sha256, digest('sample'));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('reserved dashboard HTML is read through an eligible verified board, never as a file', async t => {
+  const fs = require('node:fs'), path = require('node:path');
+  const { dashboardEmbedBytes } = require('./desktop-probe.cjs');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'board-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, 'v1', 'web'), { recursive: true });
+  const file = path.join(root, 'v1', 'web', 'sample.js');
+  fs.writeFileSync(file, 'sample');
+  const board = { name: 'Sample', kind: 'web-adapter', web: { script: 'web/sample.js', sha256: digest('sample') } };
+  const catalog = { catalog_version: 'v1', schema_version: 1, package: { repo: 'fixture', commit: 'a'.repeat(40) },
+    requires: { host_api: 1 }, boards: [
+      { ...board, id: 'hidden', visible: false }, { ...board, id: 'actions', actions: ['assetGet'] },
+      { ...board, id: 'design' }, { ...board, id: 'retired' }, { ...board, id: 'current' },
+    ] };
+  fs.writeFileSync(path.join(root, 'v1', 'catalog.json'), JSON.stringify(catalog));
+  const seen = [];
+  const request = route => {
+    seen.push(route);
+    return route === '/next/embed/dashboard/current' ? { status: 200, body: Buffer.from('page') } : { status: 404 };
+  };
+  assert.deepEqual(await dashboardEmbedBytes(root, request), Buffer.from('page'));
+  assert.deepEqual(seen, ['/next/dashboard-embed.html', '/next/embed/dashboard/retired', '/next/embed/dashboard/current']);
+  await assert.rejects(dashboardEmbedBytes(root, () => ({ status: 200, body: Buffer.from('page') })));
+  await assert.rejects(dashboardEmbedBytes(root, () => ({ status: 404 })));
+  fs.writeFileSync(file, 'changed');
+  await assert.rejects(dashboardEmbedBytes(root, request));
 });
 
 test('design digest requires an actual nonempty read-only catalog', () => {
@@ -181,4 +209,16 @@ test('failed command never prints its private input', () => {
   assert.equal(result.status, 1);
   assert.equal(result.stderr, '');
   assert.deepEqual(JSON.parse(result.stdout), { ok: false });
+});
+
+test('local verification stays on loopback and requires the identity refusal at every protected route', async () => {
+  const { verifyRefusal } = require('./desktop-probe.cjs');
+  const config = { bind: '127.0.0.1', port: 54321 };
+  const seen = [];
+  const denied = { status: 401, body: Buffer.from('{"error":"tailnet identity required"}') };
+  await verifyRefusal(config, async (...args) => { seen.push(args); return denied; });
+  assert.deepEqual(seen, ['/', '/api/health', '/next/bundle.js'].map(route => ['http://127.0.0.1:54321', route]));
+  for (const wrong of [{ ...denied, status: 200 }, { ...denied, status: 302 }, { ...denied, body: Buffer.from('{}') }]) {
+    await assert.rejects(verifyRefusal(config, async (_, route) => route === '/api/health' ? wrong : denied), /refusal/);
+  }
 });

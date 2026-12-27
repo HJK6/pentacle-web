@@ -1,10 +1,11 @@
 'use strict';
 const fs = require('fs'), path = require('path'), assert = require('assert/strict');
-const { headlessChromeArgs } = require('./lib/chrome_launch.cjs');
+const { headlessChromeArgs, localChromeEnv } = require('./lib/local_chrome.cjs');
 const root = path.resolve(process.env.PRODUCT_ROOT || path.join(__dirname,'../..'));
 const out = path.resolve(process.argv[2] || require('os').tmpdir());
 const {chromium} = require(path.join(root,'node_modules/playwright'));
 const {startDaemon, targetId} = require(path.join(root,'test/e2e/scenarios/assistant_direct'));
+const { installLinkedChatFixture } = require('./lib/next_linked_chat');
 async function run(){
   const dir = fs.mkdtempSync(require('os').tmpdir()+'/history-red-');
   const daemon=await startDaemon({artifactsDir:dir});
@@ -42,9 +43,12 @@ async function run(){
       raceTimer=setInterval(()=>{if (daemon.requests.some(r=>r.type==='request_stream_events'&&r.stream_id===targetId&&r.limit===48)) { clearInterval(raceTimer); daemon.appendTarget('Live arrival during final page'); }},5);
     }
     host=await require(path.join(root,'server')).main(['--profile',daemon.configFile,'--bind','127.0.0.1','--port','0']);
-    browser=await chromium.launch({ ...(process.env.PENTACLE_TEST_BROWSER ? {executablePath:process.env.PENTACLE_TEST_BROWSER} : {channel:'chrome'}), args:headlessChromeArgs(['--no-sandbox'],{playwright:true}) });
+    browser=await chromium.launch({ env:localChromeEnv(dir), ...(process.env.PENTACLE_TEST_BROWSER ? {executablePath:process.env.PENTACLE_TEST_BROWSER} : {channel:'chrome'}), args:headlessChromeArgs(['--no-sandbox'],{playwright:true}) });
     const width=Number(process.env.HISTORY_TEST_WIDTH || 1440);
     const page=await browser.newPage({viewport:{width,height:width===390?844:900},hasTouch:width===390});
+    let pageErrors = 0;
+    page.on('pageerror', () => { pageErrors++; });
+    await page.addInitScript(installLinkedChatFixture);
     const order=process.env.HISTORY_ORDER, spare=process.env.HISTORY_SPARE==='1';
     if (order) await page.addInitScript(({order,spare,id})=>{
       window.historySamples=[]; window.historyPhase='initial';
@@ -69,8 +73,8 @@ async function run(){
       };
     },{order,spare,id:targetId});
     await page.goto(host.url);
-    await page.locator('.chats-button').click();
-    await page.locator('.popover [data-stream-id="'+targetId+'"]').click();
+    await page.waitForFunction(id => window.__fixtureOpenLinkedChat && window.PentacleChatStore?.getState().sessions.some(row => row.stream_id === id), targetId);
+    await page.evaluate(id => window.__fixtureOpenLinkedChat(id), targetId);
     const inner=page.locator('.card .thread-inner[data-stream-id="'+targetId+'"]');
     await inner.getByText('Run finished',{exact:true}).first().waitFor();
     if (sparse || evict) {
@@ -123,11 +127,29 @@ async function run(){
       fs.mkdirSync(out,{recursive:true}); fs.writeFileSync(path.join(out,race?'history-race.json':'history-sparse.json'),JSON.stringify({retained,raceProof,requests:daemon.requests.filter(r=>r.type==='request_stream_events'&&r.stream_id===targetId).map(r=>({before:r.before_daemon_seq ?? null,limit:r.limit}))},null,2));
       return;
     }
-    await page.waitForFunction(id=>{const el=document.querySelector(`.card .thread-inner[data-stream-id="${id}"]`);if(!el)return false;const rows=[...el.querySelectorAll('[data-transcript-key]')].filter(x=>x.getBoundingClientRect().height);return rows.length && rows.at(-1).getBoundingClientRect().bottom-rows[0].getBoundingClientRect().top>=el.parentElement.clientHeight;},targetId,{timeout:15000});
+    const requests=()=>daemon.requests.filter(r=>r.type==='request_stream_events'&&r.stream_id===targetId);
+    try {
+      await page.waitForFunction(id=>{const el=document.querySelector(`.card .thread-inner[data-stream-id="${id}"]`);if(!el)return false;const rows=[...el.querySelectorAll('[data-transcript-key]')].filter(x=>x.getBoundingClientRect().height);return rows.length && rows.at(-1).getBoundingClientRect().bottom-rows[0].getBoundingClientRect().top>=el.parentElement.clientHeight;},targetId,{timeout:15000});
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      const state = await page.evaluate(id => {
+        const panes = [...document.querySelectorAll(`.card .thread-inner[data-stream-id="${id}"]`)];
+        const el = panes[0];
+        const rows = [...(el?.querySelectorAll('[data-transcript-key]') || [])].filter(row => row.getBoundingClientRect().height);
+        return { panes: panes.length, visiblePanes: panes.filter(pane => pane.getBoundingClientRect().height).length,
+          retained: window.PentacleChatStore?.getState().eventBucketsByStream?.[id]?.events.length,
+          rows: rows.length, earlier: !!el?.querySelector('.next-history-earlier'), retry: !!el?.querySelector('.next-history-retry'),
+          client: el?.parentElement.clientHeight,
+          span: rows.length ? Math.round(rows.at(-1).getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top) : 0 };
+      }, targetId).catch(() => null);
+      const reads = requests();
+      console.error('Initial history fill diagnostics', JSON.stringify({ pageErrors, state, reads: reads.length,
+        olderReads: reads.filter(r => Number.isFinite(r.before_daemon_seq)).length }));
+      throw error;
+    }
     const measure=()=>inner.evaluate(el=>{const s=el.parentNode,box=s.getBoundingClientRect(),earlier=el.querySelector('.next-history-earlier');
       return {client:s.clientHeight,scrollHeight:s.scrollHeight,top:s.scrollTop,leadGap:Math.round((el.firstElementChild?.getBoundingClientRect().top||box.top)-box.top),earlier:!!earlier,children:el.childElementCount,rows:el.querySelectorAll('.slot-chat-row').length};});
     const capture={initial:await measure()};
-    const requests=()=>daemon.requests.filter(r=>r.type==='request_stream_events'&&r.stream_id===targetId);
     capture.initial.requests=requests().map(r=>({before:r.before_daemon_seq ?? null,limit:r.limit}));
     capture.initial.span=await inner.evaluate(el=>{const rows=[...el.querySelectorAll('[data-transcript-key]')].filter(x=>x.getBoundingClientRect().height);return rows.at(-1).getBoundingClientRect().bottom-rows[0].getBoundingClientRect().top;});
     assert(capture.initial.span>=capture.initial.client,'real content fills the first viewport');

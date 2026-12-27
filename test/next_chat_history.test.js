@@ -229,8 +229,8 @@ test('automatic older reads use only remaining retention room and never expand t
   assert.deepEqual(expanded, []);
 });
 
-test('an evicted retained edge restores Earlier after a known history start', async () => {
-  const calls = [], events = [{ daemon_seq: 11 }, { daemon_seq: 14 }, { daemon_seq: 20 }];
+for (const more of [1, 1198]) test(`an evicted retained edge restores Earlier after a known history start, ${more + 2} rows`, async () => {
+  const calls = [], events = [{ daemon_seq: 11 }, { daemon_seq: 14 }, ...Array.from({ length: more }, (_, i) => ({ daemon_seq: 20 + i }))];
   const store = { getState: () => ({ eventBucketsByStream: { a: { events } } }), setFocusedChatStreams() {}, setHistoryExpanded() {},
     selectSessionDetail: () => ({ transcriptItems: [{ id: 'held' }], remainingCount: 0 }) };
   const history = createChatHistory({ store, cc: { requestStreamEvents: async args => { calls.push(args); return args.beforeDaemonSeq
@@ -305,3 +305,187 @@ test('a pending automatic page cannot continue after the reader switches chats',
   const pending=history.loadOlderPage('a'); await flush(); history.focus([]); release(); await pending;
   assert.equal(calls.length,2); assert.deepEqual(expanded,[]); assert.equal(history.loadingOlder('a'),false);
 });
+
+test('Assistant reads opt in only on the unique primary and replace loaded evidence after a complete refresh', async () => {
+  const stream = 'assistant:assistant', primary = { stream_id: stream, session_generation: 'exact' };
+  const calls = [], updates = [], requests = [], timers = [];
+  let retained = [];
+  const history = createChatHistory({
+    cc: { requestStreamEvents(args) { calls.push(args); return new Promise(resolve => requests.push(resolve)); } },
+    store: {
+      getState: () => ({eventBucketsByStream: {[stream]: { events: retained }}}),
+      selectSessionDetail: () => ({ transcriptItems: [{id:'held'}] }),
+      replaceThreadOrigins: (id, page) => updates.push([id, page]),
+    },
+    primary: () => primary, onChange() {}, logger: { warn() {} }, setTimer: (fn, ms) => timers.push({ fn, ms }),
+  });
+  history.setConnected(true);
+  history.focus([stream, 'fixture:agent']);
+  assert.deepEqual(calls, [
+    { streamId: stream, limit: 64, includeThreadOrigins: true },
+    { streamId: 'fixture:agent', limit: 64 },
+  ]);
+  const evidence = [{ daemon_seq: 100 }];
+  requests[0]({ ok: true, complete: true, stream_id: stream, received: 64, nextBeforeDaemonSeq: 37, originEvents: evidence });
+  requests[1]({ ok: true, complete: true, received: 0 });
+  await flush();
+  assert.deepEqual(updates, [[stream, evidence]]);
+  retained = Array.from({length:100}, (_, index) => ({daemon_seq:index + 1}));
+  history.invalidateOrigins(stream);
+  assert.deepEqual(updates.at(-1), [stream,null]);
+  assert.deepEqual(calls.at(-1), {streamId:stream, limit:64, includeThreadOrigins:true, originsOnly:true});
+  requests[2]({ ok:true, complete:true, stream_id:stream, nextBeforeDaemonSeq:37, originEvents:evidence });
+  await flush();
+  assert.deepEqual(calls.at(-1), {streamId:stream, limit:64, beforeDaemonSeq:37, includeThreadOrigins:true, originsOnly:true});
+  const older = [{daemon_seq:1}];
+  requests[3]({ ok:true, complete:true, stream_id:stream, exhausted:true, originEvents:older });
+  await flush();
+  assert.deepEqual(updates.slice(-2), [[stream, evidence], [stream, older]], 'each complete page takes effect independently');
+  for (let change = 0; change < 5; change++) history.invalidateOrigins(stream);
+  assert.deepEqual(updates.at(-1), [stream,null], 'old labels go at once');
+  assert.equal(calls.length, 4, 'a burst of changes waits for one shared refresh');
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms > 0 && timers[0].ms <= 5000);
+  const now = Date.now;
+  Date.now = () => now() + 5000;
+  try { timers[0].fn(); } finally { Date.now = now; }
+  assert.equal(calls.length, 5);
+  history.setConnected(false);
+  requests[4]({ ok:true, complete:true, stream_id:stream, exhausted:true, originEvents:evidence });
+  await flush();
+  assert.deepEqual(updates.at(-1), [stream,null], 'late response after loss must not restore metadata');
+});
+
+test('a denied thread read fences a pending advisory history page', async () => {
+  const stream = 'fixture:assistant', requests = [], updates = [];
+  const history = createChatHistory({
+    cc: { requestStreamEvents() { return new Promise(resolve => requests.push(resolve)); } },
+    store: {
+      getState: () => ({eventBucketsByStream:{}}),
+      selectSessionDetail: () => ({transcriptItems:[{id:'held'}]}),
+      replaceThreadOrigins: (_, page) => updates.push(page),
+    },
+    primary: () => ({stream_id:stream,session_generation:'exact'}), onChange() {},
+  });
+  history.setConnected(true);
+  history.focus([stream]);
+  const page = {ok:true,complete:true,stream_id:stream,received:1,exhausted:true,originEvents:[{daemon_seq:11}]};
+  requests[0](page);
+  await flush();
+  history.invalidateOrigins(stream, true);
+  assert.deepEqual(updates,[page.originEvents]);
+  const threadId = 'thr-' + 'a'.repeat(32);
+  history.denyThread(threadId);
+  requests[1]({...page,originEvents:[{daemon_seq:12,raw:{thread_origin:{direction:'from',thread_id:threadId}}}]});
+  await flush();
+  assert.deepEqual(updates,[page.originEvents,null]);
+});
+
+test('scoped corrections and merges fence late proof, cover dependent quotes and reject malformed scope', async () => {
+  const id = 'fixture:assistant', threadId = 'thr-' + 'a'.repeat(32);
+  const items = [{ daemonSeq: 3, threadOrigin: {direction:'for',threadIds:[threadId]} },
+    { daemonSeq: 4, threadOrigin: {direction:'from',threadId,parent:{daemonSeq:3}} },
+    { daemonSeq: 20, threadOrigin: {direction:'from',threadId:'thr-' + 'b'.repeat(32)} }];
+  for (const [notice, expected] of [
+    [{affected_seqs:[3]}, {sequences:new Set([3])}], [{affected_thread_id:threadId}, {threadId}],
+    [{affected_seqs:[]}, undefined], [{affected_seqs:[3,0]}, undefined], [{affected_seqs:[Number.MAX_SAFE_INTEGER+1]}, undefined],
+    [{affected_seqs:[3],affected_thread_id:threadId}, undefined], [{affected_thread_id:'invalid'}, undefined], [{}, undefined],
+  ]) {
+    const calls = [], pending = [], accepted = [];
+    const history = createChatHistory({ primary: () => ({stream_id:id}), onChange() {}, setTimer() {},
+      cc: { requestStreamEvents(args) { calls.push(args); return new Promise(resolve => pending.push(resolve)); } },
+      store: { selectSessionDetail: () => ({transcriptItems:items}),
+        getState: () => ({ eventBucketsByStream:{ [id]: { events:items.map(item=>({daemon_seq:item.daemonSeq})) } } }),
+        replaceThreadOrigins: (_, page, scope) => accepted.push({page,scope}) },
+    });
+    history.focus([id]); history.setConnected(true);
+    history.invalidateOrigins(id, false, notice);
+    assert.deepEqual(accepted, [{page:null,scope:expected}]);
+    assert.equal(calls[1].beforeDaemonSeq, expected ? 5 : undefined);
+    pending[0]({ok:true,complete:true,stream_id:id,originEvents:[{daemon_seq:4,raw:{thread_origin:{
+      direction:'from',thread_id:threadId,parent:{daemon_seq:3}}}}]});
+    await flush();
+    assert.equal(accepted.length, 1, 'an older page cannot restore the withdrawn proof');
+    pending[1]({ok:true,complete:true,stream_id:id,exhausted:true,threadOriginsIncomplete:true,originEvents:[{daemon_seq:4}]});
+    await flush();
+    assert.equal(accepted.length, 1, 'an interrupted proof cannot restore it either');
+  }
+});
+
+for (const change of ['rename', 'parent correction']) test('an older paired publication survives a pending ' + change, async () => {
+  const id = 'fixture:assistant', thread = 'thr-' + 'a'.repeat(32);
+  const older = Promise.withResolvers(), applied = [];
+  const post = {stream_id:id, daemon_seq:9, message_id:'publication:9', kind:'ASSIST_TEXT', text:'Notes'};
+  const origin = {direction:'from',thread_id:thread,title:'First',parent:{daemon_seq:8}};
+  const answer = value => ({ok:true,complete:true,stream_id:id,received:1,exhausted:true,events:[post],
+    originEvents:[{...post,raw:{thread_origin:value}}]});
+  let count = 0;
+  const history = createChatHistory({
+    primary:()=>({stream_id:id}), onChange(){}, setTimer(){},
+    cc:{async requestStreamEvents(args) {
+      if (args.originsOnly) return {ok:true,complete:true,stream_id:id,originEvents:[],exhausted:true};
+      if (!args.beforeDaemonSeq) return {ok:true,complete:true,stream_id:id,received:64,nextBeforeDaemonSeq:10,originEvents:[]};
+      if (++count === 1) return older.promise;
+      return answer({direction:'from',thread_id:thread,title:change === 'rename' ? 'Second' : 'First'});
+    }},
+    store:{
+      getState:()=>({eventBucketsByStream:{[id]:{events:[{daemon_seq:10}]}}}),
+      selectSessionDetail:()=>({transcriptItems:[{id:'held',daemonSeq:10}]}),
+      applyFrame(frame, proof) {
+        if (frame.events.some(event=>event.daemon_seq === 9)) applied.push(proof?.page?.[0]?.raw?.thread_origin);
+      },
+    },
+  });
+  history.setConnected(true);
+  history.focus([id]);
+  await flush();
+  const pending = history.loadOlder(id,()=>true);
+  await flush();
+  assert.equal(count,1);
+  history.invalidateOrigins(id, change === 'rename', change === 'rename' ? {} : {affected_seqs:[8]});
+  older.resolve(answer(origin));
+  await pending;
+  assert.deepEqual(applied,[{direction:'from',thread_id:thread,title:change === 'rename' ? 'Second' : 'First'}]);
+});
+
+for (const [count, switchReader] of [[1,false], [3,false], [3,true]]) {
+  test(`paired replies crossing two notices keep message bodies for their reader (${count}, switch ${switchReader})`, async () => {
+    const id = 'fixture:assistant', applied = [], requests = [];
+    let reader = 'first';
+    const history = createChatHistory({
+      primary: () => ({stream_id:id}), onChange() {}, setTimer() {},
+      readerCurrent: key => !key || key === reader,
+      cc: {async requestStreamEvents(args) {
+        if (args.limit !== 1 || args.originsOnly) return {ok:true,complete:true,stream_id:id,exhausted:true,originEvents:[]};
+        const pending = Promise.withResolvers();
+        requests.push(pending);
+        return pending.promise;
+      }},
+      store: {
+        selectSessionDetail: () => ({transcriptItems:[]}),
+        getState: () => ({eventBucketsByStream:{[id]:{events:[]}}}),
+        applyFrame(frame, proof) { for (const event of frame.events) applied.push([event.text, proof?.page]); },
+      },
+    });
+    history.setConnected(true);
+    history.focus([id]);
+    await flush();
+    const jobs = Array.from({length:count}, () => history.recoverSend(id));
+    const answer = seq => {
+      const post = {stream_id:id, daemon_seq:seq, message_id:'publication:'+seq, kind:'ASSIST_TEXT', text:'Post '+seq};
+      const label = {direction:'from',thread_id:'thr-'+'a'.repeat(32),title:'Superseded'};
+      return {ok:true,complete:true,stream_id:id,events:[post],threadOriginNamespace:'first',
+        originEvents:[{...post,raw:{thread_origin:label}}]};
+    };
+    history.invalidateOrigins(id, true);
+    for (let i = count; i > 0; i--) requests[i-1].resolve(answer(i));
+    await flush();
+    assert.equal(requests.length, count * 2);
+    if (switchReader) reader = 'second';
+    history.invalidateOrigins(id, true);
+    for (let i = 1; i <= count; i++) requests[count*2-i].resolve(answer(i));
+    await Promise.all(jobs);
+    assert.equal(requests.length, count * 2);
+    assert.deepEqual(applied, switchReader ? [] : Array.from({length:count}, (_, i) => ['Post '+(i+1), undefined]));
+  });
+}

@@ -148,6 +148,11 @@ async function multilineNotificationAnswer(ctx) {
 
 const SCENARIOS = [
   ['root-chat-history', require('./root_journeys').history],
+  ['real-page-live-append', require('./real_page_history').liveAppendBudget],
+  ['real-page-host-glyphs', require('./real_page_host_glyphs').hostGlyphs],
+  ['real-page-report-selection', require('./real_page_report_selection').realPageReportSelection],
+  ['real-page-dashboard-catalog', require('./real_page_dashboards').realPageDashboardCatalog],
+  ['real-page-hosted-viewer', require('./real_page_dashboards').realPageHostedViewerCredentials],
   ['multiline-notification-answer', multilineNotificationAnswer],
   ['chat-file-delivery', require('./chat_file_delivery_scenario').chatFileDelivery],
   ['web-wrap-paste', require('./wrap_paste_scenario').wrapPasteProof],
@@ -166,6 +171,7 @@ const SCENARIOS = [
   ...require('./next_picture_scenarios.cjs'),
   ['next-hosted-dashboards', require('./next_hosted_dashboards_scenario.cjs').nextHostedDashboards],
   ['next-dashboards-design-only', require('./next_dashboards_design_only_scenario.cjs').nextDashboardsDesignOnly],
+  ['next-dashboard-links', require('./next_dashboard_links_scenario.cjs').nextDashboardLinks],
   ['next-settings-width', require('./next_settings_scenarios').width],
   ['next-settings-mic', require('./next_settings_scenarios').mic],
   ['next-settings-scrollbars', require('./next_settings_scenarios').scrollbars],
@@ -195,6 +201,7 @@ const SCENARIOS = [
   ['next-fluid-boundaries', require('./next_scenarios').fluidBoundaries],
   ['next-fluid-phone', require('./next_scenarios').fluidPhone],
   ['next-home-rail', require('./next_scenarios').homeRail],
+  ['next-shell-bridge', require('./next_shell_bridge_scenario').nextShellBridge],
   ['next-chat-card', require('./next_scenarios').chatCard],
   ['next-attachment-thumbnail', require('./next_scenarios').attachmentThumbnail],
   ['next-lanes-fixed-width', require('./next_scenarios').fixedLanesWidth],
@@ -212,6 +219,8 @@ const SCENARIOS = [
   ['next-typed-questions-daemon', require('./next_lanes_scenarios').nextTypedQuestionsDaemon],
   ['next-lanes-root', require('./next_lanes_scenarios').nextLanesRoot],
   ['next-lanes-projects', require('./next_lanes_scenarios').nextLanesProjects],
+  ['next-lanes-slices', require('./next_lanes_scenarios').nextLanesSlices],
+  ['next-lanes-side-by-side', require('./next_lanes_scenarios').nextLanesSideBySide],
   ['next-lanes-drill', require('./next_lanes_scenarios').nextLanesDrill],
   ['next-lanes-waiting', require('./next_lanes_scenarios').nextLanesWaiting],
   ['next-lanes-stop-layout', require('./next_lanes_scenarios').nextLanesStopLayout],
@@ -221,6 +230,7 @@ const SCENARIOS = [
   ['next-question-note', require('./next_lanes_scenarios').nextQuestionNote],
   ['next-question-focus', require('./next_lanes_scenarios').nextQuestionFocus],
   ['next-question-uncertain', require('./next_lanes_scenarios').nextQuestionUncertain],
+  ['next-lanes-updates', require('./next_lanes_updates_scenario').nextLanesUpdates],
   ['next-lane-links', require('./next_lanes_e6_scenario').nextLaneLinks],
   ['next-lanes-phone', require('./next_lanes_phone_scenario').nextLanesPhone],
   ['next-lane-data-recovery', require('./next_lanes_late_scenarios').nextLaneDataRecovery],
@@ -240,4 +250,14 @@ const SCENARIOS = [
   ['host-restart-restores-input', require('./root_journeys').hostRecovery],
 ];
 
-module.exports = { waitForValue, pollUntil, rootStatus, SCENARIOS };
+// The promise fixture changes the daemon's thread writer policy and desk
+// binding. A fresh browser tab alone cannot isolate those persistent changes.
+function scenarioBatches(requested) {
+  const selected = SCENARIOS.map(([name]) => name)
+    .filter(name => !requested.length || requested.includes(name));
+  const seam = 'installed-client-seam';
+  return [selected.filter(name => name !== seam), selected.filter(name => name === seam)]
+    .filter(batch => batch.length);
+}
+
+module.exports = { waitForValue, pollUntil, rootStatus, SCENARIOS, scenarioBatches };

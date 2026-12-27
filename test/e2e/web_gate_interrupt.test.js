@@ -16,10 +16,15 @@ const { spawn, execFileSync } = require('node:child_process');
 const { resolveChrome, freePort, stopOwnedGroup } = require('./web_gate');
 const cdp = require('./lib/cdp');
 const os = require('node:os');
-const { headlessChromeArgs } = require('./lib/chrome_launch.cjs');
+const { headlessChromeArgs, localChromeEnv } = require('./lib/local_chrome.cjs');
 
 const ROOT = path.join(__dirname, '..', '..');
 const GATE = path.join(__dirname, 'web_gate.js');
+// A core candidate may run only the installed-client journey. The regular
+// Web gate continues to run these interruptions against its checked-in pin.
+const candidate = process.env.WEB_GATE_CANDIDATE_COMMIT;
+const gateArgs = [GATE, process.env.WEB_GATE_DAEMON,
+  ...(candidate ? ['--scenario', 'installed-client-seam', '--candidate-commit', candidate] : [])];
 const MARKER = 'WEB_GATE_TEST_HOLD ';
 const BOOT_TIMEOUT_MS = 90000;
 const EXIT_TIMEOUT_MS = 20000;
@@ -87,7 +92,7 @@ for (const [signal, expectedCode] of CASES) {
   test(`web gate ${signal} exits ${expectedCode} and leaves nothing running`, { timeout: 180000 }, async () => {
     audit(`before ${signal}`);
     let output = '';
-    const gate = spawn(process.execPath, [GATE, process.env.WEB_GATE_DAEMON], {
+    const gate = spawn(process.execPath, gateArgs, {
       cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, PENTACLE_WEB_GATE_TEST_HOLD_AFTER_ATTACH: '1' },
     });
@@ -130,12 +135,13 @@ for (const failPage of [false, true]) {
     const sentinelDir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-gate-sentinel-'));
     const sentinelPort = await freePort();
     const sentinel = spawn(resolveChrome(), [...headlessChromeArgs(), `--remote-debugging-port=${sentinelPort}`,
-      `--user-data-dir=${sentinelDir}`, 'about:blank'], { stdio: 'ignore', detached: true });
+      `--user-data-dir=${sentinelDir}`, 'about:blank'], { stdio: 'ignore', detached: true, env: localChromeEnv(sentinelDir) });
     let sentinelPage, page, marker, gate, primaryError;
     let output = '';
     try {
       sentinelPage = await cdp.connect(sentinelPort, { match: /about:blank/ });
-      gate = spawn(process.execPath, [GATE, process.env.WEB_GATE_DAEMON, '--keep', '--scenario', 'transport-and-config', '--timeout', '1500'], {
+      gate = spawn(process.execPath, [...gateArgs, '--keep',
+        ...(candidate ? [] : ['--scenario', 'transport-and-config']), ...(failPage ? ['--timeout', '1500'] : [])], {
         cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, PENTACLE_WEB_GATE_TEST_HOLD_AFTER_ATTACH: '1' },
       });
@@ -148,7 +154,7 @@ for (const failPage of [false, true]) {
         page = await cdp.connect(port);
         await page.send('Page.navigate', { url: 'about:blank' });
       }
-      assert.ok(await waitForExit(gate, EXIT_TIMEOUT_MS), output);
+      assert.ok(await waitForExit(gate, candidate && !failPage ? 120000 : EXIT_TIMEOUT_MS), output);
       assert.equal(gate.exitCode, failPage ? 1 : 0, output);
       const reportDir = output.match(/artifacts: (.+)/)?.[1].trim();
       assert.ok(reportDir, output);
@@ -158,6 +164,7 @@ for (const failPage of [false, true]) {
       assert.deepEqual(survivors, [], 'run-owned Chrome and descendants must be absent even with --keep');
       assert.equal(verdict.chrome_cleanup.exited, true);
       assert.equal(verdict.chrome_cleanup.pid, marker.chromePid);
+      assert.equal(verdict.chrome_cleanup.normal_close?.closed, true, 'Chrome closed itself on Browser.close');
       for (const dir of [marker.userDataDir, marker.scratch]) assert.ok(fs.existsSync(dir), `debug files retained: ${dir}`);
       assert.equal(alive(marker.daemonPid), false);
       assert.ok(alive(sentinel.pid), 'foreign Chrome sentinel remains alive');

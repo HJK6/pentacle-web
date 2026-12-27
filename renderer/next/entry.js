@@ -6,10 +6,7 @@ require('../web_cc').installWebCc();
 const { filterSidebarSessions } = require('../sidebar_filter');
 const { uniqueAssistantComposite } = require('../workspace_layout');
 const { createSpawnCatalogLoader } = require('../spawn_catalog_loader');
-const { Terminal } = require('@xterm/xterm');
-const { FitAddon } = require('@xterm/addon-fit');
-const { Unicode11Addon } = require('@xterm/addon-unicode11');
-const { WebglAddon } = require('@xterm/addon-webgl');
+const { createTerminalLibrary } = require('./terminal_library');
 const layout = require('./layout');
 const pictures = require('./picture');
 const { createDesignViewer } = require('./design_viewer');
@@ -17,55 +14,78 @@ const { dashboardChoices } = require('./dashboard_choices');
 const { createHostedDashboards } = require('./hosted_dashboards');
 const hostedPanel = require('../dashboards/modeler-3d');
 const { initialDesignRoute, replaceDesignAddress } = require('./design_location');
-const { hydrateDesignPreviews, markDesignLinks } = require('./design_links');
+const { hydrateDesignPreviews, markDashboardLinks, markDesignLinks } = require('./design_links');
 const { createImageAttachments } = require('./image_attachments');
 const { parseDesignRoute } = require('../../lib/design_routes.cjs');
-const { mountComposer } = require('./composer');
+const { setChatFullScreen } = require('./chat_frame');
 const { mountChatCard, NEW_CHAT } = require('./chat_card');
 const { mountStageLayout } = require('./stage_layout');
 const { mountLimitsView } = require('./limits_view');
 const { createUpdateCheck } = require('./update_notice');
 const hostPresentation = require('../host_presentation');
 const { createLaneReads } = require('./lane_reads');
-const { linkAssistantNames } = require('./lane_links');
 const { createQuestions } = require('./questions');
 const { createQuestionNotifications } = require('./question_notifications');
 const { mountLanesCard, renderLaneIcon } = require('./lanes');
+const { createLaneFeed } = require('./lanes_updates');
 const { applyVersionedConnectionState } = require('../chat_stream_connection_state');
 const { mountChatList, PENCIL, TRASH } = require('./chat_list');
 const { isProtectedAssistant } = require('../chat_presentation');
 const { configuredAssistantRole } = require('../assistant_role');
-const { isWorking, hasConfirmedWork, workingClock, createSeenMarks, mountWorkingRow, decorateSendLines, decorateAgentRows } = require('./chat_status');
+const { isWorking, hasConfirmedWork, workingClock, createSeenMarks, mountWorkingRow } = require('./chat_status');
 const { createReadingWidth } = require('./reading_width');
 const { createMicrophonePreference } = require('./microphone');
 const { mountSettingsFields } = require('./settings_fields');
 const { trackScroll } = require('./scroll_activity');
 const { createShellBridge } = require('./shell_bridge');
-const { FIRST_ROWS, PAGE_ROWS, PENTACLE_PER_STREAM_MAX_EVENTS, newTailRows, createChatHistory } = require('./chat_history');
+const { promiseMarkers } = require('./promise_markers');
+const { createThreadPopover } = require('./thread_popover');
+const { rememberBoundary } = require('./history_boundary');
+const { decodeThreadTimelineKey, readAssistantHistoryPage } = require('./threads_read_model');
+const { createChatWindow, chatFor, renderLedgerHistory, setDashboardBoards, paneFor, selecting, atLatest, moveTo, transcriptPlace, restoreTranscriptPlace } = require('./chat');
+const { createChatHistory } = require('./chat_history');
+const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
+const { registeredSendGuard } = require('./thread_chat');
+const { createAccountDrafts } = require('./draft_records');
+const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const store = window.PentacleChatStore;
 const view = window.PentacleChatView;
 const core = window.PentacleChatCore;
 const cc = window.cc;
+// Thread access remains inert until the host supplies a verified scope and the
+// thread face explicitly opens. Disconnect invalidates every captured target.
+const mountThreadPopover = createThreadPopover(cc);
 const config = window.__PENTACLE_CONFIG__ || {};
 const catalogLoader = createSpawnCatalogLoader(() => cc.chatSpawnCatalog());
 const root = document.getElementById('app');
-const drafts = new Map();
-const panes = new WeakMap();
+const drafts = createAccountDrafts();
 let laneInventory = core.emptyWorkLanesInventory();
 let laneInventoryCurrent = false;
 let pendingLaneLink = new URLSearchParams(location.search).get('lane');
+let ordinaryThreadLink = null;
+let pendingThreadLink = new URLSearchParams(location.search).get('thread');
 const laneReads = createLaneReads({ show: (laneId, options) => cc.workLanesShow(laneId, options) });
+// The lane updates feed lives as long as a connection that confirmed it; seen marks are shared with the phone.
+const laneFeed = createLaneFeed({ read: request => cc.workLanesUpdates(request), mark: request => cc.workLanesUpdatesSeen(request) });
 const laneConnection = { stateVersion: null, connected: false, error: null };
 const laneListeners = new Set();
+function invalidateLaneInventory() {
+  if (!laneInventoryCurrent) return;
+  laneInventoryCurrent = false;
+  for (const listener of laneListeners) listener(laneInventory);
+}
 let lanesControl = null;
 let questionsControl = null;
 const questionNotifications = createQuestionNotifications(() => questionsControl?.update({ notifications: questionNotifications.values() }), { promptList: args => cc.promptList(args) });
 function applyLaneFrame(frame) {
   if (!frame) return;
+  laneFeed.frame(frame);
   if (frame.connected === false) {
     if (!applyVersionedConnectionState(laneConnection, frame, () => {})) return;
     renderVersionNotice();
-    laneInventoryCurrent = false;
+    // Slices are read again once the reconnect snapshot arrives; each page keeps its layout until then.
+    laneReads.disconnected();
+    invalidateLaneInventory();
     lanesControl?.render();
     return;
   }
@@ -75,10 +95,10 @@ function applyLaneFrame(frame) {
     // Connection snapshots carry state_version; daemon inventory pushes do not.
     if (frame.connected !== true || !applyVersionedConnectionState(laneConnection, frame, () => {})) return;
     renderVersionNotice();
-    if (!frame.work_lanes) return;
+    if (!frame.work_lanes) { invalidateLaneInventory(); return; }
   }
   const next = core.applyWorkLanesFrame(laneInventory, frame);
-  if (next === laneInventory) return;
+  if (next === laneInventory) { invalidateLaneInventory(); return; }
   laneInventory = next;
   laneInventoryCurrent = laneConnection.connected;
   laneReads.updateInventory(next);
@@ -111,15 +131,15 @@ const hiddenClosed = new Map();
 const role = configuredAssistantRole(config.features);
 const isProtected = session => isProtectedAssistant([session], role);
 let chatList = null;
-let switchSeat = null;
+let switchSeat = null, threadSwitch = null;
 let inventorySeen = false;
 const railKey = 'pentacle.next.rail';
 const state = { layout: layout.createLayoutState(innerWidth, readSetting(railKey)), popover: null, hosts: {}, connected: false };
 const icons = {
-  lanes: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 12m-2.2 0a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0-4.4 0M5 6m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M19 6m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M12 20m-1.8 0a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M6.4 7.2l3.9 3.3M17.6 7.2l-3.9 3.3M12 14.2v4"/></svg>',
+  lanes: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l5-9 6 6 5-9M15 13l4 7"/><circle cx="4" cy="16" r="1.5" fill="currentColor"/><circle cx="9" cy="7" r="1.5" fill="currentColor"/><circle cx="15" cy="13" r="1.5" fill="currentColor"/><circle cx="20" cy="4" r="1" fill="currentColor"/><circle cx="19" cy="20" r="1" fill="currentColor"/></svg>',
   questions: '<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM9.5 9.6a2.5 2.5 0 1 1 3.7 2.2c-.8.5-1.2 1-1.2 1.8M12 16.8h.01"/></svg>',
   dashboards: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg>',
-  chats: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 5h12a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H9l-4 3v-3a3 3 0 0 1-2-3V8a3 3 0 0 1 1-3Z"/><path d="M19 9h1a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2v2l-3-2"/></svg>',
+  threads: '<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="8.1"/><path d="M3.5 6.5Q12 7 14.6 17.4M6.5 3.6Q15.4 5.5 17.7 14M9.6 8.9Q5 10.2 3.7 14.6M12.1 12Q8.7 12.8 7.1 17.5M10.5 18.6c2.6 0 3.7 3 6.6 3 2.7 0 3.6-3.1 5-3.1"/></svg>',
   limits: '<svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="11" width="4" height="8" rx="2"/><rect x="10" y="6" width="4" height="13" rx="2"/><rect x="17" y="14" width="4" height="5" rx="2"/></svg>',
   settings: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 7h16M4 17h16M9 4v6m6 4v6"/></svg>',
   update: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5"/></svg>',
@@ -140,8 +160,8 @@ root.classList.add('next-shell');
 root.innerHTML = '<div class="version-notice" role="status" hidden></div><div class="next-app"><div class="stage"></div><nav class="rail" aria-label="Navigation"></nav></div>';
 const versionNotice = root.querySelector('.version-notice');
 function renderVersionNotice() {
-  const copy = { app_too_old: 'This Pentacle desktop is too old for your daemon. Update Pentacle desktop.',
-    daemon_too_old: 'Your Pentacle daemon is too old for this desktop. Update the daemon.' }[laneConnection.error] || '';
+  const copy = { app_too_old: 'Your daemon requires a newer version of Pentacle Web. Update Pentacle Web.',
+    daemon_too_old: 'Pentacle Web requires a newer version of your daemon. Update the daemon.' }[laneConnection.error] || '';
   versionNotice.textContent = copy;
   versionNotice.hidden = !copy;
 }
@@ -158,20 +178,104 @@ const assistantThread = node('div', 'thread', assistant);
 const assistantInner = node('div', 'thread-inner', assistantThread);
 const assistantVoice = node('div', 'voice-host', assistantThread);
 const assistantComposer = node('div', 'composer-host', assistant);
+let earlierAssistantReader = null;
 const showAssistantWorking = mountWorkingRow(assistantComposer);
 const chatHistory = new Map();
 const usePane = key => { state.layout = layout.markUsed(state.layout, key); };
-const historyReads = createChatHistory({ cc, store, onChange: () => render(), setTimer: (fn, ms) => window.setTimeout(fn, ms) });
+const assistantItems = id => id ? store.selectSessionDetail(id, { visibleCount: 'all', includeDraft: false })?.transcriptItems || [] : [];
+function visibleAssistantItems(id, rows) {
+  if (assistant.hidden || document.hidden || assistantInner.dataset.streamId !== id) return [];
+  const box = assistantThread.getBoundingClientRect();
+  const top = Math.max(0, box.top), bottom = Math.min(window.innerHeight, box.bottom);
+  const left = Math.max(0, box.left), right = Math.min(window.innerWidth, box.right);
+  if (top >= bottom || left >= right) return [];
+  const keys = new Set();
+  for (const row of assistantInner.querySelectorAll('[data-transcript-key]')) {
+    const rect = row.getBoundingClientRect();
+    if (rect.height > 0 && rect.width > 0 && rect.bottom > top && rect.top < bottom && rect.right > left && rect.left < right)
+      keys.add(row.dataset.transcriptKey);
+  }
+  return rows.filter(item => keys.has(JSON.stringify([id, item.id])));
+}
+const assistantLabels = createAssistantThreadLabels({ cc,
+  readBrowse: options => mountThreadPopover.readBrowse?.(options),
+  getInventory: () => ({ inventory: laneInventory, inventoryCurrent: laneInventoryCurrent }),
+  primary: () => assistantSession()?.stream_id, items: assistantItems, visibleItems: visibleAssistantItems, onChange: paintAssistantLabels,
+  nativeAvailable: binding => visibleChats().some(row => row.stream_id === binding.stream_id && row.session_generation === binding.generation),
+  seats: () => visibleChats().map(row => `${row.stream_id} ${row.session_generation} ${row.display_name || row.title}`).sort().join('\n'),
+  onDenied: id => historyReads.denyThread(id),
+  onScopeLost: () => { historyReads.loseOrigins(); mountThreadPopover.retireScope(); void checkReplyAccount(); },
+});
+let refreshAssistantBrowse = false;
+const historyReads = createChatHistory({ cc, store, primary: assistantSession,
+  inUse: () => state.layout.last === 'assistant' ? assistantSession()?.stream_id : state.layout[state.layout.last],
+  readerCurrent: assistantLabels.readerCurrent,
+  onRefresh: () => { assistantLabels.suspend(); refreshAssistantBrowse = true; },
+  onOriginsChanged: (id, evidence, order, withdrawal) => {
+    if (withdrawal) {
+      assistantLabels.acceptHistory(id, [], order);
+      if (assistantQuote) {
+        const [, , parent, thread, , answer] = JSON.parse(assistantQuote.key);
+        if (thread === withdrawal.threadId || withdrawal.sequences?.has(parent) || withdrawal.sequences?.has(answer)) clearAssistantQuote();
+      }
+    } else if (evidence === null) { assistantLabels.clear(); clearAssistantQuote(); refreshAssistantBrowse = true; }
+    else {
+      assistantLabels.acceptHistory(id, evidence, order);
+      const refresh = refreshAssistantBrowse;
+      refreshAssistantBrowse = false;
+      void assistantLabels.request(refresh);
+    }
+  }, onChange: () => render(), setTimer: (fn, ms) => window.setTimeout(fn, ms) });
+function paintAssistantLabels() {
+  // Revocation also removes old quote markup when the reader is selecting
+  // text or the viewport is held. The ordinary scroll anchor is preserved.
+  chatWindow.paintRows(assistantInner, assistantSession()?.stream_id, true, true);
+}
+let layingOut = false;
+const chatWindow = createChatWindow({
+  env: window,
+  source: {
+    store, historyReads, layingOut: () => layingOut,
+    context(element, id) {
+      const seat = threadSeat();
+      const bound = seat && element === cards[seat].transcript && threadContext?.id && threadStream() === id;
+      const model = bound && threadContext.summaryModel, actions = bound && threadContext.summaryActions;
+      const linked = model?.homeStream && listCurrent && model.homeStream === assistantSession()?.stream_id;
+      return { home: element === assistantInner,
+        thread: bound ? { id: threadContext.id, receipts: threadContext.receipts, summary: model?.summary, hue: model?.hue,
+          ...(linked && { exchanges: model.exchanges, exchangeVersion: threadContext.exchangeVersion,
+            hasOlder: model.hasOlder, retryHistory: model.retryHistory, loadingOlder: model.timelineLoading,
+            coverNative: actions.coverNative, onOlder: actions.onOlder }) } : null };
+    },
+  },
+  actions: { cc },
+  extras: {
+    laneTargets: laneNameTargets,
+    assistantLabels: assistantLabels.labels,
+    paintMedia(element) {
+      markLinks(element);
+      pictures.markPictures(element, pictureCard.hidden ? null : currentPicture?.id);
+      for (const row of element.querySelectorAll('[data-home-exchange]'))
+        threadContext.summaryActions.paintExchangeMedia(row);
+      hydrateDesignPreviews(element, key => cc.chatFetchBlob(key));
+      imageAttachments.hydrate(element);
+      void view.hydrateFileAttachments(element);
+    },
+  },
+});
+// A build that no longer has this page's terminal files is a newer one: offer it at once.
+const terminalLibrary = createTerminalLibrary(window, { onFailure: () => checkForUpdate() });
 const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, mountChatCard(stage, {
   key, slot, icons, node, button, sessions, store, cc, config, drafts, history: chatHistory,
-  paintTranscript, attachTranscript, transcriptPlace, catalogLoader, hostPresentation,
-  terminalDeps: { Terminal, FitAddon, Unicode11Addon, WebglAddon },
+  paintTranscript, attachTranscript, transcriptPlace: element => transcriptPlace(element, true), catalogLoader, hostPresentation,
+  loadTerminal: terminalLibrary.load,
   onClose: closeCard, onFullScreen: toggleChatFullScreen, onStarted: admitChat, onUse: usePane,
   // The header offers only what renameChat and deleteChat will act on.
   onRename: renameChat, onDelete: deleteChat, canEdit: s => !isProtected(s) && visibleChats().some(row => row.stream_id === s.stream_id),
   isPending: id => pendingNames.has(id) || pendingDeletes.has(id),
   knownHosts: () => [...visibleChats().filter(s => !isProtected(s)).map(s => s.host || (String(s.stream_id || '').includes(':') ? s.stream_id.split(':')[0] : '')), ...Object.keys(state.hosts || {})],
-  onSwitch: openChatSwitch, nameFor: chatName, recorderOptions: microphone.recorderOptions, onMode: () => paintWorking(),
+  onSwitch: seat => seat === threadSeat() ? openThreadSwitch(threadContext.id, cards[seat].title) : openChatSwitch(seat),
+  nameFor: chatName, recorderOptions: microphone.recorderOptions, onMode: () => paintWorking(),
 })]));
 // The bridge keeps one listener per event, so both cards' terminals are fed from here.
 cc.onPtyData((slot, data) => Object.values(cards)[slot]?.writeTerminal(data));
@@ -206,23 +310,51 @@ hostedFull.onclick = toggleDashboardFullScreen;
 const hostedClose = button('Close dashboard', icons.close, 'icon-button');
 hostedClose.onclick = closeDashboard;
 hostedHead.append(hostedFull, hostedClose);
+const hostedNotice = node('div', 'hosted-notice', hostedCard);
+hostedNotice.setAttribute('role', 'status');
 const hostedBody = node('div', 'hosted-body', hostedCard);
-let hostedMounted = null;
+let hostedMounted = null, boardUsed = 0, boardTimer = null;
+// Text a person typed into the open board; a field the board emptied or replaced no longer counts.
+const boardTyped = new Set();
+for (const type of ['pointerdown', 'keydown', 'wheel']) hostedBody.addEventListener(type, () => { boardUsed = Date.now(); }, { capture: true, passive: true });
+hostedBody.addEventListener('input', event => { if (event.inputType) boardTyped.add(event.composedPath()[0]); }, true);
+const boardInUse = () => Date.now() - boardUsed < 30_000 ||
+  [...boardTyped].some(field => field.isConnected && (field.value ?? field.textContent));
 const hostedDashboards = createHostedDashboards({
   specId: config.dashboards?.catalogSpecId || null,
+  canAsk: () => pageVisible() && cc.webConnectionState?.()?.open !== false,
+  onNotice: text => { if (hostedNotice.textContent !== text) hostedNotice.textContent = text; },
   onChange: () => {
     if (state.popover === 'dashboards') renderPopover();
-    // A board no longer in the catalog closes; an outage keeps the cached entries.
-    const open = catalogSlotId(state.layout.dash);
-    if (open && catalogSlot(hostedDashboards.find(open)) !== state.layout.dash) closeDashboard();
+    followCatalog();
+    // Typed links to catalog boards become cards, or ordinary messages again, everywhere they are drawn.
+    if (setDashboardBoards(hostedDashboards.state?.entries)) render();
   },
 });
-const catalogSlot = entry => entry ? (entry.kind === 'web-adapter' ? 'adapter:' : 'hosted:') + entry.id : null;
-const catalogSlotId = slot => /^(?:hosted|adapter):/.test(slot || '') ? slot.slice(slot.indexOf(':') + 1) : null;
-function mountCatalogEntry(entry) {
+// A board no longer in the catalog closes, a changed one is mounted again; an outage keeps the cached
+// entries. Either waits while the board is in use, except that a missing one closes at once under the open menu.
+function followCatalog() {
+  window.clearTimeout(boardTimer);
+  const slot = state.layout.dash, id = catalogSlotId(slot);
+  if (!id) return;
+  const entry = hostedDashboards.find(id), gone = catalogSlot(entry, catalogSlotTarget(slot)) !== slot;
+  if (!gone) hostedTitle.textContent = entry.name;
+  if (!gone && (!hostedMounted || hostedMounted.runs === (entry.url || entry.code))) return;
+  if (hostedMounted && !(gone && state.popover === 'dashboards') && boardInUse()) { boardTimer = window.setTimeout(followCatalog, 5_000); return; }
+  if (gone) closeDashboard();
+  else { hostedMounted.slot = null; syncLayout(); }
+}
+// A catalog slot is `hosted:<id>` or `adapter:<id>[/<segment>...]`: an adapter link's target rides in its slot,
+// so another target replaces what the card shows and only the link showing is pressed.
+const catalogSlot = (entry, target = []) => !entry || (target.length && entry.kind !== 'web-adapter') ? null
+  : (entry.kind === 'web-adapter' ? 'adapter:' : 'hosted:') + [entry.id, ...target].join('/');
+const catalogSlotId = slot => /^(?:hosted|adapter):/.test(slot || '') ? slot.slice(slot.indexOf(':') + 1).split('/')[0] : null;
+const catalogSlotTarget = slot => catalogSlotId(slot) ? slot.split('/').slice(1) : [];
+void hostedDashboards.read();
+function mountCatalogEntry(entry, target) {
   if (entry.kind === 'web-adapter') {
     const mounted = hostedDashboards.mountAdapter(entry.id, hostedBody,
-      { mode: 'interactive', width: hostedBody.clientWidth, onClose: closeDashboard, onFullScreen: toggleDashboardFullScreen });
+      { mode: 'interactive', width: hostedBody.clientWidth, target, onClose: closeDashboard, onFullScreen: toggleDashboardFullScreen });
     return () => { hostedDashboards.unmountAdapter(mounted); hostedBody.replaceChildren(); delete hostedBody.dataset.boardState; };
   }
   const refs = hostedPanel.mount(hostedBody, { hostedUrl: entry.url, name: entry.name });
@@ -274,24 +406,438 @@ const lanesCard = node('section', 'card lanes-card', stage); lanesCard.hidden = 
 const lanesFace = node('div', 'seat-face lanes-face', lanesCard);
 const questionsFace = node('div', 'seat-face questions-face', lanesCard); questionsFace.hidden = true;
 let seatFace = 'lanes';
-const brand = button('Assistant', '<span class="logo"></span>', 'rail-button brand on'); const group = node('div', 'rail-group', rail); const lanesButton = button('Lanes', icons.lanes, 'rail-button'); const dashboardsButton = button('Dashboards', icons.dashboards, 'rail-button'); const chatsButton = button('Chats', icons.chats, 'rail-button'); const questionsButton = button('Questions', icons.questions, 'rail-button'); group.append(lanesButton, dashboardsButton, chatsButton, questionsButton); rail.prepend(brand); node('div', 'rail-spacer', rail); const limitsButton = button('Limits and machines', icons.limits, 'rail-button'); const settingsButton = button('Settings', icons.settings, 'rail-button'); rail.append(limitsButton, settingsButton);
+const brand = button('Assistant', '<span class="logo"></span>', 'rail-button brand on'); const group = node('div', 'rail-group', rail); const lanesButton = button('Atlas', icons.lanes, 'rail-button'); const dashboardsButton = button('Dashboards', icons.dashboards, 'rail-button'); const threadsButton = button('Threads', icons.threads, 'rail-button'); const questionsButton = button('Questions', icons.questions, 'rail-button'); group.append(threadsButton, lanesButton, dashboardsButton, questionsButton); rail.prepend(brand); node('div', 'rail-spacer', rail); const limitsButton = button('Limits and machines', icons.limits, 'rail-button'); const settingsButton = button('Settings', icons.settings, 'rail-button'); rail.append(limitsButton, settingsButton);
 const popover = node('div', 'popover', root.querySelector('.next-app')); popover.hidden = true; popover.id = 'next-workspace-popover';
-chatsButton.classList.add('chats-button');
-chatsButton.setAttribute('aria-expanded', 'false');
-chatsButton.setAttribute('aria-controls', popover.id);
 let assistantComposerControl = null; let assistantComposerStream = null; let limitsControl = null;
-function mountAssistantComposer(id) { if (!id || id === assistantComposerStream) return; assistantComposerControl?.dispose(); assistantComposerStream = id; assistantComposerControl = mountComposer({ host: assistantComposer, transcript: assistantVoice, streamId: id, drafts, cc, chatStore: store, env: window, recorderOptions: microphone.recorderOptions }); }
+let threadsProtection = false;
+// One selection owns the scoped history. Its verified live stream and picker
+// use the ordinary Chat card in that same seat, including its store and drafts.
+const THREAD_PANE = Symbol('thread');
+const threadCard = node('section', 'card chat-card thread-card', stage);
+threadCard.hidden = true;
+let threadsControl = null, activeThread = null, threadContext = null, reconnectThread = null;
+async function jumpNativeSource(id, source, control, valid) {
+  const seat = threadSeat(), stream = threadStream(), context = threadContext;
+  if (!seat || context?.id !== id || !stream || cards[seat].id !== stream) return false;
+  const current = () => valid() && threadContext === context && threadStream() === stream && cards[seat].id === stream;
+  return chatWindow.revealNativeSource(cards[seat].transcript, stream, source, control, current);
+}
+const threadSeat = () => Object.keys(cards).find(key => state.layout[key] === THREAD_PANE);
+function threadStream() {
+  if (threadContext?.picker) return NEW_CHAT;
+  const chat = threadContext?.chat;
+  if (!chat) return null;
+  const session = visibleChats().find(row => row.stream_id === chat.stream_id);
+  return session && !session.closed_at && session.session_generation === chat.generation ? chat.stream_id : null;
+}
+const seatElement = key => state.layout[key] === THREAD_PANE && !cards[key].id ? threadCard : cards[key].element;
+for (const event of ['focusin', 'pointerdown']) threadCard.addEventListener(event, () => usePane(threadSeat()));
+threadCard.addEventListener('click', event => {
+  const dashboardLink = event.target.closest('[data-next-dashboard-link]');
+  if (dashboardLink && threadSeat()) { followDashboardLink(threadSeat(), dashboardLink.dataset.nextDashboardLink); return; }
+  const button = event.target.closest(pictures.selector);
+  if (button?.dataset.viewerSrc && threadSeat()) openPicture(threadCard, button, threadSeat());
+});
+function closeThread() {
+  const key = threadSeat();
+  if (key) closeCard(key);
+}
+function revokeThreadPicture(control, id) {
+  if (control !== activeThread || id !== threadContext?.id || !currentPicture?.thread) return;
+  if (state.layout.dash === currentPicture.id) state.layout = pictures.leavePicture(state.layout, innerWidth);
+  syncLayout();
+}
+// A stream-keyed draft alone cannot identify the thread or agent generation
+// that owned the edit. Mark only keystrokes in the verified native thread.
+const threadEdits = new WeakMap();
+stage.addEventListener('input', event => {
+  const seat = threadSeat(), stream = threadStream();
+  if (!seat || !threadContext?.chat || cards[seat].id !== stream || !event.target.matches('[data-next-message]')
+    || !cards[seat].element.contains(event.target)) return;
+  const draft = drafts.get(stream);
+  if (draft) threadEdits.set(draft, { id: threadContext.id, generation: threadContext.chat.generation, version: draft.version });
+});
+function leadChange(id, { prior, lead }) {
+  const current = sessions().find(row => row.stream_id === lead.stream_id);
+  if (current && (current.session_generation !== lead.generation || isClosed(current) || current.closed_at)) return null;
+  const name = current && visibleChats().some(row => row.stream_id === lead.stream_id)
+    && (current.display_name || current.title);
+  const draft = drafts.get(prior.stream_id), edit = threadEdits.get(draft);
+  const text = edit?.id === id && edit.generation === prior.generation && edit.version === draft.version ? draft.text : '';
+  return { name: name && name !== lead.stream_id ? name : 'A new agent', text };
+}
+function bindThread(control, id, chat, receipts) {
+  if (control !== activeThread || id !== threadContext?.id) return;
+  const prior = threadContext.receipts;
+  if (threadContext.chat?.stream_id !== chat?.stream_id || threadContext.chat?.generation !== chat?.generation) {
+    threadContext.summaryModel = null;
+    threadContext.exchangeVersion = undefined;
+  }
+  threadContext.chat = chat;
+  threadContext.receipts = chat ? receipts : null;
+  const seat = threadSeat();
+  if (seat && cards[seat].id !== threadStream()) syncLayout();
+  else if (seat && chat && (prior || receipts)) paintRows(cards[seat].transcript, chat.stream_id);
+}
+function updateThreadSummary(control, id, model, actions) {
+  if (control !== activeThread || id !== threadContext?.id) return;
+  const prior = threadContext.summaryModel;
+  const pagingChanged = model.homeStream && (prior?.hasOlder !== model.hasOlder
+    || prior?.retryHistory !== model.retryHistory || prior?.timelineLoading !== model.timelineLoading);
+  if (JSON.stringify(prior?.exchanges) !== JSON.stringify(model.exchanges))
+    threadContext.exchangeVersion = model.exchanges?.length ? {} : undefined;
+  threadContext.summaryModel = model;
+  threadContext.summaryActions = actions;
+  const seat = threadSeat(), stream = threadStream();
+  if (seat && stream && cards[seat].id === stream) {
+    const card = cards[seat]; card.updateThreadSummary(model, actions);
+    if (pagingChanged) paintRows(card.transcript, stream);
+    chatFor(card.transcript).setQuestions(questionsControl, { threadId: id, questions: model.questions, review: model.review, verify: actions.verifyQuestion });
+    chatWindow.updateNativeSummary(card.transcript, stream, model.summary, model.hue);
+    if (currentPicture?.exchange === threadContext && ![...card.transcript.querySelectorAll(pictures.selector)]
+      .some(button => pictures.pictureFrom(card.transcript, button).id === currentPicture.id)) closeDashboard();
+  }
+}
+function colorThreadMark(control, id, hue) {
+  if (control !== activeThread || id !== threadContext?.id) return 'neutral';
+  const seat = threadSeat(), stream = threadStream();
+  if (threadContext.chat && !stream) hue = 'neutral';
+  threadContext.hue = hue;
+  if (seat && stream && cards[seat].id === stream) cards[seat].setThreadMarkHue(hue);
+  return hue;
+}
+function navigateThread(control, id, picker, browseChoice = false, pending = false) {
+  if (control !== threadsControl && control !== activeThread) return;
+  threadContext = { id, picker, chat: null, namespace: control.getNamespace() };
+  if ((id || picker || pending) && control === threadsControl) {
+    activeThread?.destroy();
+    activeThread = control;
+    threadsControl = null;
+    control.moveTo(threadCard);
+    closePopover();
+    state.layout = layout.show(pictures.leavePicture(state.layout, innerWidth), 'chat', THREAD_PANE, innerWidth);
+    const seat = threadSeat();
+    if (browseChoice && seat && state.layout.solo !== seat) state.layout = layout.toggleFullScreen(state.layout, seat, innerWidth);
+    syncLayout();
+  } else if ((id || pending) && control === activeThread) {
+    syncLayout();
+  } else if (!id && control === activeThread) {
+    // Keep the same draft and source when starting a linked thread.
+    closePopover();
+    threadsControl = control;
+    activeThread = null;
+    control.moveTo(popover);
+    closeThread();
+    openThreads();
+  }
+}
+let pairingRequested = false;
+function openThreads(allowPairing = false) {
+  reconnectThread = null;
+  pairingRequested = allowPairing;
+  try { showPopover('threads'); } finally { pairingRequested = false; }
+  threadsButton.setAttribute('aria-expanded', 'true');
+}
+function disconnectLocalThreads(namespace, revoked) {
+  const replyStream = addressedThread?.messageId && addressedThread.home;
+  drafts.suspendThreads(namespace, revoked, (stream, draft) => {
+    const edit = threadEdits.get(draft);
+    return stream === replyStream || (edit && edit.version === draft.version)
+      || (stream === threadContext?.chat?.stream_id && draft.pictures?.items.length);
+  });
+  clearAddress();
+  releaseReplies(reply => reply.scope.namespace === namespace);
+  if (revoked) {
+    for (const [key, records] of addressedDrafts) {
+      if (JSON.parse(key)[0] !== namespace) continue;
+      addressedDrafts.delete(key);
+      for (const record of records.values()) record.pictures?.drop(record.pictures.items);
+    }
+  }
+}
+const addressedDrafts = new Map();
+const addressNotice = node('div', 'assistant-thread-address-error', assistantComposer);
+addressNotice.setAttribute('role', 'status'); addressNotice.hidden = true;
+let addressedThread = null, addressRevision = 0;
+// A reply can fail or stay unclear after its label closed. Its row is in the
+// thread; the assistant composer says where to look for as long as one needs it.
+// A thread record keeps its address alive off the page to follow the receipt.
+const sentReplies = new Map();
+const FAILED_TURNS = new Set(['not_delivered', 'failed_after_delivery', 'refused_stale_lead']);
+let addressText = '';
+function paintAddressNotice() {
+  const text = addressText || ([...sentReplies.values()].some(reply => reply.failed) ? 'Check delivery in the thread.' : '');
+  addressNotice.textContent = text; addressNotice.hidden = !text;
+}
+function showAddressNotice(text = '') { addressText = text; paintAddressNotice(); }
+const following = address => [...sentReplies.values()].some(reply => reply.address === address);
+function releaseReply(id) {
+  const address = sentReplies.get(id)?.address;
+  sentReplies.delete(id);
+  if (address?.finish && !following(address)) { address.finish(); address.finish = null; }
+  paintAddressNotice();
+}
+function releaseReplies(done) { for (const [id, reply] of [...sentReplies]) if (done(reply, id)) releaseReply(id); }
+const dismissReplies = () => releaseReplies(reply => reply.failed);
+function checkSentReplies() {
+  closeLockedAddress();
+  if (!sentReplies.size) return;
+  const sends = store.getState().optimisticSends || {};
+  for (const [id, reply] of sentReplies) if (!reply.address) reply.failed = ['failed', 'indeterminate'].includes(sends[id]?.status);
+  releaseReplies((reply, id) => !reply.address && !sends[id]);
+  paintAddressNotice();
+}
+function followRecords(states) { releaseReplies((reply, id) => reply.failed && states.get(id)?.receiptCaption === 'sent'); }
+function checkReplyAccount() { if (sentReplies.size || addressedThread) void askAccount(); }
+// One answer serves the unsent drafts and the replies.
+async function askAccount() {
+  let scope = null;
+  try { scope = await cc.threadScopeGet?.(); } catch (_) { return; }
+  if (scope && !assistantLabels.readerCurrent(scope.namespace)) historyReads.loseOrigins();
+  if (scope === null && cc.webConnectionState?.()?.open !== false && assistantLabels.labels().size) historyReads.loseOrigins();
+  if (!scope) return;
+  drafts.name(scope.namespace);
+  releaseReplies(reply => reply.scope.namespace !== scope.namespace);
+  if (addressedThread && addressedThread.scope.namespace !== scope.namespace) refuseAddress(addressedThread);
+}
+// The label can close between the two halves of a double tap on Send. The
+// second half belongs to the reply, not to the composer that is now under it.
+const SECOND_TAP_MS = 500;
+let replySentAt = -Infinity;
+const dropSecondTap = event => {
+  if ((event.type === 'keydown' && event.key !== 'Enter') || window.performance.now() - replySentAt >= SECOND_TAP_MS) return;
+  event.preventDefault(); event.stopPropagation();
+};
+assistantComposer.addEventListener('click', dropSecondTap, true);
+assistantComposer.addEventListener('keydown', dropSecondTap, true);
+// The label closes once its message is taken over.
+function closeSentAddress(address, closeBox) {
+  if (addressedThread !== address || (address.refused && !address.messageId)) return;
+  const focused = address.root.contains(document.activeElement);
+  address.closed = true;
+  // The pane has one message box: this one goes at once, only the receipt is followed on.
+  if (following(address)) { address.finish = address.dispose; address.dispose = null; void closeBox?.(); }
+  removeAddress(); showAddressNotice();
+  replySentAt = window.performance.now();
+  mountAssistantComposer(assistantSession()?.stream_id);
+  if (focused) assistantComposerControl?.focus();
+}
+// A locked label waits for its message to get through, for example with Retry
+// once the flag is back. A message missing here went out from the service.
+const THROUGH = new Set(['dispatched', 'acked', 'echoed', 'reconciled']);
+function closeLockedAddress() {
+  const address = addressedThread;
+  if (!address?.refused || !address.sent) return;
+  const send = store.getState().optimisticSends?.[address.sent];
+  if (send && !THROUGH.has(send.status)) return;
+  address.sent = null;
+  if (assistantComposerControl?.isClear()) closeSentAddress(address);
+}
+function deliverAddressed(address, { id, left, result, clear, closeBox }) {
+  if (left || result?.state === 'not_submitted') {
+    dismissReplies();
+    sentReplies.set(id, { scope: address.scope, address });
+    if (clear) closeSentAddress(address, closeBox);
+  }
+  const reply = sentReplies.get(id);
+  if (left || !reply) return;
+  if (!address.closed || (result?.dispatchId && !FAILED_TURNS.has(result.state))) releaseReply(id);
+  else { reply.failed = true; paintAddressNotice(); }
+}
+function clearAddress() { addressRevision++; showAddressNotice(); removeAddress(); }
+function removeAddress() {
+  if (!addressedThread) return;
+  const prior = addressedThread;
+  addressedThread = null;
+  prior.dispose?.();
+  prior.root.remove();
+  if (prior.messageId) return; // Its composer is the assistant's own and stays.
+  prior.voice.remove();
+  assistantComposerControl = null;
+  assistantComposerStream = null;
+  if (currentPicture?.addressed === prior) closeDashboard();
+}
+function cancelAddress() {
+  clearAddress(); mountAssistantComposer(assistantSession()?.stream_id);
+  assistantComposerControl?.focus();
+}
+const ADDRESS_LOST = 'Thread unavailable. Your draft is saved.';
+function refuseAddress(address) {
+  if (addressedThread !== address || address.refused) return;
+  address.refused = true;
+  address.dispose?.();
+  address.root.querySelector('.assistant-thread-address-heading span').textContent = 'Thread reply unavailable';
+  if (address.messageId) { showAddressNotice(ADDRESS_LOST); return; }
+  address.editor.replaceChildren();
+  address.voice.replaceChildren();
+  address.editor.textContent = ADDRESS_LOST;
+  if (currentPicture?.addressed === address) closeDashboard();
+}
+function addressHeading(label) {
+  const root = node('div', 'assistant-thread-address', assistantComposer);
+  const heading = node('div', 'assistant-thread-address-heading', root);
+  const name = node('span', '', heading); name.textContent = 'Reply in ' + label.title;
+  const cancel = button('Cancel thread reply', icons.close, 'icon-button'); heading.append(cancel);
+  cancel.onclick = cancelAddress;
+  return root;
+}
+// While the service takes a reply to a line as an ordinary assistant message,
+// the assistant composer sends it and only a label is added. The way is chosen
+// here and stays with the message, also for Retry.
+const homeReplies = () => assistantSession()?.capabilities?.home_direct_reply_v1 === true;
+// A protected assistant reply keeps its parent even when the server cannot take it.
+const usesHomeComposer = () => homeReplies() || assistantSession()?.capabilities?.protected_home_v1 === true;
+const NOT_CONNECTED = 'Not connected. Try again when the connection is back.';
+// Home replies and linked history need the list from the present connection.
+let listCurrent = false;
+const listWaiters = [];
+function setListCurrent(current) {
+  const reconnecting = !listCurrent && current;
+  listCurrent = current;
+  if (threadContext?.chat) {
+    if (!current || reconnecting) threadContext.summaryActions?.clearExchanges?.();
+    if (reconnecting) void threadContext.summaryActions?.refreshExchanges?.();
+  }
+  if (!current) return;
+  for (const resolve of listWaiters.splice(0)) resolve();
+  if (addressText === NOT_CONNECTED) showAddressNotice(addressedThread?.refused ? ADDRESS_LOST : '');
+}
+const freshList = () => listCurrent ? Promise.resolve() : new Promise(resolve => { listWaiters.push(resolve); });
+function addressHomeReply(label, messageId) {
+  const home = assistantSession().stream_id;
+  clearAddress(); mountAssistantComposer(home);
+  const root = addressHeading(label);
+  assistantComposer.insertBefore(root, assistantComposerControl.element);
+  // Every way out of the page asks here. A tap needs a fresh list now; a message
+  // already under way waits for it, and is then checked against the same account.
+  const address = { id: label.id, home, root, scope: label.scope, messageId,
+    connected() {
+      if (!listCurrent) showAddressNotice(NOT_CONNECTED);
+      return listCurrent;
+    },
+    async check() {
+      const scope = await cc.threadScopeGet();
+      if (!listCurrent) return false;
+      if (scope?.namespace !== label.scope.namespace || assistantSession()?.stream_id !== home || !homeReplies())
+        throw new Error('Thread reply unavailable.');
+      return true;
+    },
+    async verify() { do await freshList(); while (!await address.check()); } };
+  addressedThread = address;
+  if (!homeReplies()) refuseAddress(address);
+  assistantComposerControl.focus();
+}
+// A thread's own composer takes the place of the present one, and with it a recording.
+function recordingInTheWay() {
+  if (!assistantComposerControl?.recording()) return false;
+  showAddressNotice('Send or discard the recording first.');
+  return true;
+}
+async function addressAssistantReply(id, messageId) {
+  const label = assistantLabels.labels().get(id);
+  if (!label?.writable || !label.route || !label.scope) return;
+  if (!usesHomeComposer() && recordingInTheWay()) return;
+  const ticket = ++addressRevision; showAddressNotice(); dismissReplies(); replySentAt = -Infinity;
+  const failed = () => {
+    if (ticket !== addressRevision) return;
+    showAddressNotice('Thread unavailable. Select it again.');
+    assistantLabels.suspend(id); void assistantLabels.request(true);
+  };
+  if (usesHomeComposer()) { if (messageId) addressHomeReply(label, messageId); else failed(); return; }
+  const home = assistantSession()?.stream_id;
+  let start, route;
+  try {
+    start = await cc.threadScopeGet();
+    if (!sameScope(start, label.scope)) { failed(); void assistantLabels.checkScope(); return; }
+    const show = decodeThreadShow(await cc.threadShow(start.namespace, id, 'composite_v2', 'refresh'), id);
+    if (!sameScope(start, await cc.threadScopeGet())) { failed(); void assistantLabels.checkScope(); return; }
+    if (ticket !== addressRevision || assistantLabels.labels().get(id) !== label) return;
+    if (!show || show.canonical_thread_id !== id || show.merged_into !== null || show.state === 'unregistered' || !show.filing) {
+      assistantLabels.withdraw(id); failed(); return;
+    }
+    route = replyRoute(show, id);
+  } catch (error) {
+    if (ticket === addressRevision && assistantLabels.labels().get(id) === label && error?.code === 'thread_unavailable')
+      assistantLabels.withdraw(id);
+    failed(); return;
+  }
+  if (ticket !== addressRevision || assistantSession()?.stream_id !== home) return;
+  if (usesHomeComposer() || assistantLabels.labels().get(id) !== label || !route || JSON.stringify(route) !== JSON.stringify(label.route)) { failed(); return; }
+  if (recordingInTheWay()) return; // Started during the lookup.
+  clearAddress();
+  void assistantComposerControl?.dispose?.();
+  assistantComposerStream = home;
+  const root = addressHeading(label);
+  const editor = node('div', 'assistant-thread-address-editor', root);
+  const voice = node('div', '', assistantVoice);
+  const address = { id, home, root, editor, voice, scope: start, route };
+  addressedThread = address;
+  voice.addEventListener('click', event => {
+    if (addressedThread !== address || address.refused) return;
+    const copy = event.target.closest('.assistant-thread-delivery .slot-chat-copy-btn');
+    if (copy) { copyChatText(copy); return; }
+    const thumbnail = event.target.closest('.assistant-thread-delivery ' + pictures.selector);
+    if (thumbnail?.dataset.viewerSrc) void cc.threadScopeGet().then(current => {
+      if (addressedThread === address && !address.refused && voice.contains(thumbnail) && sameScope(start, current))
+        openPicture(assistantInner, thumbnail, 'assistant', address);
+    }).catch(() => {});
+  });
+  assistantComposerControl = { focus: () => editor.querySelector('[data-next-message]')?.focus(),
+    recording: () => address.control?.recording?.(), cancelRecording: () => address.control?.cancelRecording?.(), dispose: clearAddress };
+  if (route.kind === 'native') {
+    const key = JSON.stringify([start.namespace, id, route.binding.stream_id, route.binding.generation]);
+    if (!addressedDrafts.has(key)) addressedDrafts.set(key, new Map());
+    const verify = registeredSendGuard({ cc, namespace: start.namespace, threadId: id,
+      streamId: route.binding.stream_id, generation: route.binding.generation });
+    const control = chatFor(assistantInner).compose({ host: editor, transcript: voice, streamId: route.binding.stream_id,
+      drafts: addressedDrafts.get(key), cc, chatStore: store, env: window, recorderOptions: microphone.recorderOptions,
+      registered: { verify }, placeholder: 'Message ' + label.title,
+      onSent(sent, clear) {
+        dismissReplies();
+        sentReplies.set(sent, { scope: start });
+        checkSentReplies();
+        if (clear) closeSentAddress(address);
+      } });
+    address.control = control; address.dispose = () => void control.dispose();
+    control.focus();
+  } else {
+    const control = mountThreadPopover(editor, { env: window, initialThreadId: id,
+      addressedRoute: route, addressedVoice: voice, addressedScope: start, addressedConversation: chatFor(assistantInner), recorderOptions: microphone.recorderOptions,
+      getInventory: () => ({ inventory: laneInventory, inventoryCurrent: laneInventoryCurrent }),
+      onDelivery: delivery => deliverAddressed(address, delivery), onDeliveryStates: followRecords,
+      onScopeLost: () => refuseAddress(address), onRevoke: () => refuseAddress(address) });
+    address.control = control;
+    address.dispose = () => control.destroy();
+  }
+}
+function mountAssistantComposer(id) {
+  if (addressedThread && id !== addressedThread.home) clearAddress();
+  else if (addressedThread && (addressedThread.messageId ? !homeReplies() : usesHomeComposer())) refuseAddress(addressedThread);
+  if (!id || id === assistantComposerStream) return;
+  assistantComposerControl?.dispose();
+  assistantComposerStream = id;
+  assistantComposerControl = chatFor(assistantInner).compose({ host: assistantComposer, transcript: assistantVoice, streamId: id,
+    drafts, cc, chatStore: store, env: window, recorderOptions: microphone.recorderOptions,
+    replyTarget: () => addressedThread?.messageId ? addressedThread : null,
+    onSent(sent, clear, reply) { showAddressNotice(); dismissReplies();
+      if (reply?.refused) { reply.sent = sent; closeLockedAddress(); }
+      else if (reply && clear) closeSentAddress(reply);
+    } });
+}
 function closePopover() {
-  if (shellBridge && state.popover === 'chats') {
-    queueMicrotask(paintChatStatus);
+  if (state.popover === 'threads') {
+    threadSwitch?.title.setAttribute('aria-expanded', 'false');
+    threadSwitch = null;
+    threadsControl?.destroy();
+    threadsControl = null;
+    popover.classList.remove('threads-popover');
   }
   settingsFields?.destroy(); settingsFields = null;
   chatList?.destroy(); chatList = null;
   if (switchSeat) cards[switchSeat].title.setAttribute('aria-expanded', 'false');
   switchSeat = null;
-  chatsButton.setAttribute('aria-expanded', 'false');
-  limitsControl?.destroy(); limitsControl = null; state.popover = null; popover.hidden = true; dashboardsButton.classList.remove('open'); dashboardsButton.setAttribute('aria-expanded', 'false'); chatsButton.classList.remove('open'); limitsButton.classList.remove('open'); settingsButton.classList.remove('open'); }
-function showPopover(name) { if (state.popover === name) return; closePopover(); state.popover = name; popover.hidden = false; popover.classList.remove('chat-switch'); ({ dashboards: dashboardsButton, chats: chatsButton, limits: limitsButton, settings: settingsButton })[name].classList.add('open'); popover.classList.toggle('bottom', name === 'limits' || name === 'settings'); popover.classList.toggle('limits-popover', name === 'limits'); renderPopover(); anchorPopover(); }
+  limitsControl?.destroy(); limitsControl = null; state.popover = null; popover.hidden = true; dashboardsButton.classList.remove('open'); dashboardsButton.setAttribute('aria-expanded', 'false'); threadsButton.classList.remove('open'); threadsButton.setAttribute('aria-expanded', 'false'); limitsButton.classList.remove('open'); settingsButton.classList.remove('open'); }
+function showPopover(name) { if (state.popover === name) return; closePopover(); state.popover = name; popover.hidden = false; popover.classList.remove('chat-switch'); ({ dashboards: dashboardsButton, threads: threadsButton, limits: limitsButton, settings: settingsButton })[name].classList.add('open'); popover.classList.toggle('bottom', name === 'limits' || name === 'settings'); popover.classList.toggle('limits-popover', name === 'limits'); popover.classList.toggle('threads-popover', name === 'threads'); renderPopover(); anchorPopover(); }
 function togglePopover(name) {
   if (state.popover === name) closePopover();
   else showPopover(name);
@@ -344,7 +890,7 @@ async function deleteChat(id) {
         store.retireSession(id);
       }
       seen.forget(id);
-      if (seat) closeCard(seat);
+      if (seat && seat !== threadSeat()) closeCard(seat);
     }
   } catch {
     // A refusal or failed transport leaves the row and its card alone.
@@ -362,8 +908,10 @@ function applyStoreFrame(frame, cachedInventory = false) {
     inventoryIds = null;
     sessionUpdates++;
   } else if (frame?.type === 'session.inventory' && Array.isArray(frame.sessions)) sessionUpdates++;
+  if (frame && (frame.connected === false || frame.type === '__reconnect')) setListCurrent(false);
   if (!frame || frame.connected === false || !Array.isArray(frame.sessions) ||
       !['snapshot', 'session.inventory'].includes(frame.type)) return store.applyFrame(frame);
+  setListCurrent(true);
   const rows = [];
   const closed = new Set();
   const ids = new Set();
@@ -405,15 +953,14 @@ function applyStoreFrame(frame, cachedInventory = false) {
   shellBridge?.receiveInventory();
   store.applyFrame({ ...frame, sessions: rows });
 }
+const pageVisible = () => shellTransport ? shellBridge?.canMarkSeen(document.hidden) === true : !document.hidden;
 function paintChatStatus() {
+  hostedDashboards.resume();
   const a = assistantSession();
   const active = new Set(Object.values(cards).filter(card => !card.element.hidden && card.id !== NEW_CHAT).map(card => card.id));
   if (a && !assistant.hidden) active.add(a.stream_id);
-  const pageVisible = shellTransport ? shellBridge?.canMarkSeen(document.hidden, state.popover) === true : !document.hidden;
-  seen.update(sessions().filter(s => !hiddenClosed.has(s.stream_id)), active, pageVisible, inventorySeen);
+  seen.update(sessions().filter(s => !hiddenClosed.has(s.stream_id)), active, pageVisible(), inventorySeen);
   const unread = visibleChats().filter(s => seen.unread(s)).length;
-  if (unread) chatsButton.dataset.count = String(unread); else delete chatsButton.dataset.count;
-  chatsButton.setAttribute('aria-label', unread ? 'Chats, ' + unread + ' unread' : 'Chats');
   const assistantUnread = seen.unread(a);
   brand.classList.toggle('assistant-unread', assistant.hidden && assistantUnread);
   shellBridge?.publish({ chats: unread, assistant: Number(assistantUnread) });
@@ -445,10 +992,10 @@ function paintWorking() {
   if (wait !== null) workingTimer = window.setTimeout(paintWorking, wait + 15);
 }
 function paintChatList() {
-  const selected = switchSeat ? [cards[switchSeat].id] : Object.values(cards).filter(c => !c.element.hidden).map(c => c.id);
+  const selected = cards[switchSeat].id;
   chatList.update(visibleChats().sort((a,b) => String(b.last_activity || b.last_event_at || '').localeCompare(String(a.last_activity || a.last_event_at || '')))
     .map(s => ({ id: s.stream_id, name: chatName(s), working: !!working(s), unread: seen.unread(s),
-      selected: selected.includes(s.stream_id), protectedRow: isProtected(s),
+      selected: selected === s.stream_id, protectedRow: isProtected(s),
       pending: pendingNames.has(s.stream_id) || pendingDeletes.has(s.stream_id) })));
 }
 function openChatSwitch(seat) {
@@ -456,7 +1003,18 @@ function openChatSwitch(seat) {
   closePopover();
   switchSeat = seat;
   state.popover = 'switch';
-  cards[seat].title.setAttribute('aria-expanded', 'true');
+  showConversationSwitch(cards[seat].title);
+}
+function openThreadSwitch(id, title) {
+  const toggle = threadSwitch?.title === title;
+  closePopover();
+  if (toggle) return;
+  threadSwitch = { id, title };
+  state.popover = 'threads';
+  showConversationSwitch(title);
+}
+function showConversationSwitch(title) {
+  title.setAttribute('aria-expanded', 'true');
   popover.hidden = false;
   popover.classList.remove('bottom', 'limits-popover');
   popover.classList.add('chat-switch');
@@ -466,8 +1024,9 @@ function openChatSwitch(seat) {
 function chooseChat(id) {
   const seat = switchSeat;
   closePopover();
-  if (!seat) { openChat(id || NEW_CHAT); return; }
-  state.layout = layout.switchChat(state.layout, seat, id || NEW_CHAT);
+  if (!seat) return;
+  const next = id && id === threadStream() ? THREAD_PANE : id || NEW_CHAT;
+  state.layout = layout.switchChat(state.layout, seat, next);
   syncLayout();
   cards[seat].focus();
   render();
@@ -486,339 +1045,94 @@ function openLaneTarget(laneId, goalId) {
   setSeatFace('lanes');
   state.layout = layout.show(state.layout, 'lanes', true, innerWidth); syncLayout();
 }
-function paneFor(element) {
-  let pane = panes.get(element);
-  if (!pane) panes.set(element, pane = { rows: FIRST_ROWS, tail: null, anchor: null, loading: false, pinned: true, deferred: false, touched: 0, opened: true, waiting: false, lastTop: 0 });
-  return pane;
-}
-function selecting(element) {
-  const selection = document.getSelection?.();
-  return !!selection && !selection.isCollapsed && (element.contains(selection.anchorNode) || element.contains(selection.focusNode));
-}
-const atLatest = scroller => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-// A move made here is not the reader's, so it is not later read as them scrolling up.
-function moveTo(scroller, pane, top) { scroller.scrollTop = top; pane.lastTop = scroller.scrollTop; }
-// The line above the messages: why there are none yet, or the way to earlier ones.
-function historyNote(id, detail, status) {
-  if (status.message) return `<div class="next-history-note" role="status">${status.message}${status.retry
-    ? '<button type="button" class="next-history-retry">Retry</button>' : ''}</div>`;
-  if (!(detail?.remainingCount > 0) && !historyReads.hasOlder(id)) return '';
-  return historyReads.loadingOlder(id) ? '<div class="next-history-note" role="status">Loading earlier messages…</div>'
-    : '<button type="button" class="next-history-earlier">Show earlier messages</button>';
-}
-// Measure real rows, not the thread's synthetic minimum height or its status line.
-function transcriptRows(element) {
-  return [...element.querySelectorAll('[data-transcript-key]')].filter(row => {
-    const rect = row.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0 && !row.parentElement.closest('[data-transcript-key]');
-  });
-}
-function normalBoundary(element) {
-  const rows = transcriptRows(element), scroller = element.parentElement;
-  if (!rows.length || !scroller.clientHeight) return null;
-  const bottom = rows.at(-1).getBoundingClientRect().bottom;
-  const padding = scroller.scrollHeight - (bottom - scroller.getBoundingClientRect().top + scroller.scrollTop);
-  const leading = rows[0].getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-  const limit = bottom + Math.max(0, padding) + Math.max(0, leading) - 8 * scroller.clientHeight;
-  return rows.find(row => row.getBoundingClientRect().top >= limit) || rows.at(-1);
-}
-function rowCountFor(element, id, key, max) {
-  let rowId;
-  try { rowId = JSON.parse(key)[1]; } catch { return max; }
-  const contains = count => store.selectSessionDetail(id, { visibleCount: count, includeDraft: false })
-    ?.transcriptItems?.some(item => item.id === rowId);
-  if (!contains(max)) return max; // Indivisible groups and synthetic rows stay whole.
-  let low = 1, high = max;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (contains(mid)) high = mid; else low = mid + 1;
+function paintTranscript(...args) { return chatWindow.paintTranscript(...args); }
+function paintRows(...args) { return chatWindow.paintRows(...args); }
+function showEarlier(...args) { return chatWindow.showEarlier(...args); }
+function attachTranscriptScroll(...args) { return chatWindow.attachTranscriptScroll(...args); }
+function openPicture(transcript, thumbnail, source, addressed) {
+  const picture = pictures.pictureFrom(transcript, thumbnail);
+  state.layout = layout.follow(state.layout, source, picture.id, innerWidth);
+  if (state.layout.dash === picture.id) {
+    const exchange = thumbnail.closest('[data-home-exchange]') ? threadContext : null;
+    currentPicture = { ...picture, thread: transcript === threadCard || !!exchange, exchange, addressed };
+    void pictureViewer.open(picture, () => exchange
+      ? exchange.summaryActions.exchangePicture(thumbnail) : imageAttachments.source(thumbnail));
   }
-  return low;
+  syncLayout();
 }
-// `place` is a saved scroll offset to return to: always for a chat just opened
-// here, and for one coming back into view only if its reader had moved up.
-// It is taken (true) once the stage has its final widths, since text reflows
-// with them, and once the chat's messages are there to return to.
-let layingOut = false;
-// Where a reader further up the chat is; null for one following the latest message.
-function transcriptPlace(element) {
-  if (paneFor(element).pinned) return null;
-  const scroller = element.parentElement, top = scroller.scrollTop;
-  const viewport = scroller.getBoundingClientRect();
-  if (!scroller.clientHeight || viewport.width <= 0 || viewport.height <= 0) return { top };
-  const rows = [...element.querySelectorAll('[data-transcript-key]')].map(row => ({ row, rect: row.getBoundingClientRect() }))
-    .filter(({ rect }) => rect.width > 0 && rect.height > 0);
-  const visible = rows.find(({ rect }) => rect.top >= viewport.top && rect.top < viewport.bottom)
-    || rows.find(({ rect }) => rect.top < viewport.top && rect.bottom > viewport.top);
-  return visible ? { top, key: visible.row.dataset.transcriptKey, offset: visible.rect.top - viewport.top } : { top };
+let assistantQuote = null;
+const assistantQuoteBack = button('Back to reply', 'Back to reply', 'assistant-thread-source-back');
+assistantQuoteBack.hidden = true;
+assistantHead.append(assistantQuoteBack);
+function clearAssistantQuote() {
+  assistantQuote?.row?.classList.remove('thread-source-highlight');
+  assistantQuote = null; assistantQuoteBack.hidden = true;
 }
-function restoreTranscriptPlace(element, place) {
-  const scroller = element.parentElement, viewport = scroller.getBoundingClientRect();
-  if (place.key && scroller.clientHeight && viewport.width > 0 && viewport.height > 0) {
-    const row = [...element.querySelectorAll('[data-transcript-key]')].find(item => item.dataset.transcriptKey === place.key);
-    const rect = row?.getBoundingClientRect();
-    if (rect && rect.width > 0 && rect.height > 0) return scroller.scrollTop + rect.top - viewport.top - place.offset;
+assistantQuoteBack.addEventListener('click', () => {
+  const saved = assistantQuote; clearAssistantQuote();
+  if (!saved) return;
+  assistantThread.scrollTop = restoreTranscriptPlace(assistantInner, saved.place);
+  paneFor(assistantInner).pinned = saved.pinned;
+  const control = [...assistantInner.querySelectorAll('[data-assistant-thread-source]')].find(node => node.dataset.assistantThreadSource === saved.key);
+  control?.focus({ preventScroll: true });
+});
+async function jumpAssistantQuote(key) {
+  let identity;
+  try { identity = JSON.parse(key); } catch (_) { return; }
+  if (!Array.isArray(identity) || identity.length !== 6) return;
+  const [stream, messageId, daemonSeq, threadId, answerId, answerSeq] = identity;
+  const current = () => assistantSession()?.stream_id === stream && assistantLabels.labels().has(threadId)
+    && assistantItems(stream).some(item => item.messageId === answerId && item.daemonSeq === answerSeq
+      && item.threadOrigin?.direction === 'from' && item.threadOrigin.threadId === threadId
+      && item.threadOrigin.parent?.streamId === stream && item.threadOrigin.parent.messageId === messageId
+      && item.threadOrigin.parent.daemonSeq === daemonSeq);
+  if (!current()) return;
+  clearAssistantQuote();
+  const saved = { key, place: transcriptPlace(assistantInner) || { top: assistantThread.scrollTop }, pinned: paneFor(assistantInner).pinned };
+  assistantQuote = saved;
+  const row = await chatWindow.revealNativeOccurrence(assistantInner, stream, messageId, daemonSeq, () => assistantQuote === saved && current());
+  if (assistantQuote !== saved) return;
+  if (!current()) { clearAssistantQuote(); return; }
+  if (!row) {
+    assistantQuoteBack.textContent = 'Source unavailable · Back'; assistantQuoteBack.hidden = false; return;
   }
-  return place.top;
+  saved.row = row; row.classList.add('thread-source-highlight');
+  row.scrollIntoView?.({ block: 'center' });
+  assistantQuoteBack.textContent = 'Back to reply'; assistantQuoteBack.hidden = false;
 }
-function updateBottom(element) {
-  const pane = paneFor(element), scroller = element.parentElement, control = pane.bottom;
-  if (!control) return;
-  control.hidden = !scroller.clientHeight || scroller.scrollHeight <= scroller.clientHeight || atLatest(scroller);
-  control.style.top = `${scroller.offsetTop + scroller.clientHeight - 40}px`;
-}
-function scheduleFill(element, id) {
-  const pane = paneFor(element), scroller = element.parentElement;
-  if (pane.fillDone || pane.fillPending || !id || !historyReads.canFill(id)) return;
-  if (pane.fillAwait) {
-    const retained = historyReads.retained(id);
-    if (!(retained.oldest < pane.fillAwait.oldest)) {
-      if (retained.count >= PENTACLE_PER_STREAM_MAX_EVENTS) pane.fillDone = true;
-      return;
-    }
-    pane.fillAwait = null;
-  }
-  const generation = pane.generation;
-  pane.fillPending = true;
-  window.requestAnimationFrame(async () => {
-    if (pane.generation !== generation) return;
-    pane.fillPending = false;
-    if (element.dataset.streamId !== id || pane.fillDone || !scroller.clientHeight) return;
-    const rows = transcriptRows(element);
-    if (rows.length && rows.at(-1).getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top >= scroller.clientHeight) {
-      pane.fillDone = true; return;
-    }
-    const detail = store.selectSessionDetail(id, { visibleCount: pane.rows, includeDraft: false });
-    if (detail?.remainingCount > 0) {
-      pane.rows += Math.min(PAGE_ROWS, detail.remainingCount);
-      paintTranscript(element, id); return;
-    }
-    if (!historyReads.hasOlder(id)) { pane.fillDone = true; return; }
-    const retained = historyReads.retained(id);
-    pane.fillPending = true;
-    const result = await historyReads.loadOlderPage(id, () => pane.generation === generation && element.dataset.streamId === id && !pane.fillDone);
-    if (pane.generation !== generation || element.dataset.streamId !== id) return;
-    pane.fillPending = false;
-    const repeated = pane.lastFill?.before === result?.before && pane.lastFill?.next === result?.next;
-    pane.lastFill = result && { before: result.before, next: result.next };
-    if (!result?.ok || !result.received || result.before === result.next || repeated) { pane.fillDone = true; return; }
-    pane.fillAwait = { oldest: retained.oldest };
-    const waiting = pane.fillAwait;
-    window.setTimeout(() => {
-      if (pane.generation === generation && pane.fillAwait === waiting) { pane.fillDone = true; pane.fillAwait = null; }
-    }, 5000);
-    paintTranscript(element, id);
-    scheduleFill(element, id);
-  });
-}
-function paintTranscript(element, id, place = null) {
-  const pane = paneFor(element), scroller = element.parentElement;
-  paintRows(element, id);
-  if (!id || layingOut || pane.waiting) return false;
-  const opened = pane.opened;
-  pane.opened = false;
-  if (place === null) return false;
-  if (opened || !pane.pinned) {
-    moveTo(scroller, pane, restoreTranscriptPlace(element, place));
-    pane.pinned = atLatest(scroller);
-  } else moveTo(scroller, pane, scroller.scrollHeight);
-  return true;
-}
-function paintRows(element, id) {
-  const pane = paneFor(element);
-  if (element.dataset.streamId !== (id || '')) {
-    delete element.dataset.rendered;
-    Object.assign(pane, { rows: FIRST_ROWS, tail: null, anchor: null, loading: false, older: null, pinned: true, deferred: false, touched: 0, opened: true, waiting: false, lastTop: 0, fillDone: false, fillPending: false, fillAwait: null, lastFill: null, generation: {}, expanded: false, holding: false });
-  }
-  element.dataset.streamId = id || '';
-  if (!id) { element.textContent = 'Loading chat…'; return; }
-  // Repainting would drop a selection the reader is still making.
-  if (element.dataset.rendered !== undefined && selecting(element)) { pane.deferred = true; return; }
-  pane.deferred = false;
-  const scroller = element.parentElement;
-  // A pane out of view has no height to measure, so it keeps what its reader last chose.
-  // A live frame can paint after native scrolling moves the viewport but before
-  // its scroll event arrives. Respect that upward move before choosing to stick.
-  if (element.dataset.rendered !== undefined && pane.pinned && scroller.clientHeight > 0 && scroller.getBoundingClientRect().width > 0
-      && scroller.scrollTop < pane.lastTop && !atLatest(scroller)) pane.pinned = false;
-  const stick = !element.dataset.rendered || pane.pinned;
-  if (pane.holding && !stick) return;
-  if (pane.holding) { pane.holding = false; pane.rows = FIRST_ROWS; }
-  const oldHtml = element.dataset.rendered, oldRows = pane.rows, oldTail = pane.tail;
-  const place = !stick && oldHtml !== undefined ? transcriptPlace(element) : null;
-  const select = () => store.selectSessionDetail(id, { visibleCount: pane.rows, includeDraft: false });
-  let detail = select();
-  // Further up the chat, new messages extend the window instead of sliding it.
-  const arrived = stick ? 0 : newTailRows(store.selectSessionDetail(id, { visibleCount: 'all', includeDraft: false })?.transcriptItems, pane.tail);
-  if (arrived) { pane.rows += arrived; detail = select(); }
-  pane.tail = detail?.transcriptItems?.at(-1)?.id ?? null;
-  const transcript = view.renderTranscriptTimelineHtml(detail, undefined, { showDashboardLinks: true, pictureCards: true, streamId: id, allowQueuedSendNow: true, allowFailedDiscard: true });
-  const status = historyReads.status(id);
-  pane.waiting = !!status.message;
-  const note = historyNote(id, detail, status);
-  const html = note + (transcript || (note ? '' : '<div class="empty">No messages yet.</div>'));
-  const targets = element === assistantInner ? laneNameTargets() : [];
-  const linkVersion = JSON.stringify(targets);
-  if (element.dataset.rendered === html && element.dataset.linkVersion === linkVersion) {
-    decorateSendLines(element, store);
-    pane.anchor = null;
-    updateBottom(element);
-    scheduleFill(element, id);
-    return;
-  }
-  // Open agent and tool rows stay open across a repaint.
-  if (view.replaceTranscriptHtml) view.replaceTranscriptHtml(element, html);
-  else element.innerHTML = html;
-  decorateSendLines(element, store);
-  decorateAgentRows(element);
-  element.dataset.rendered = html;
-  element.dataset.linkVersion = linkVersion;
-  if (element === assistantInner) {
-    linkAssistantNames(element, targets);
-    for (const update of element.querySelectorAll('.slot-chat-lane-update[data-lane-id]')) {
-      update.tabIndex = 0;
-      update.setAttribute('role', 'button');
-    }
-  }
-  markDesignLinks(element, designCard.hidden ? null : currentDesignPath);
-  pictures.markPictures(element, pictureCard.hidden ? null : currentPicture?.id);
-  hydrateDesignPreviews(element, key => cc.chatFetchBlob(key));
-  imageAttachments.hydrate(element);
-  void view.hydrateFileAttachments(element);
-  if (!pane.expanded && scroller.clientHeight && scroller.scrollHeight > 8 * scroller.clientHeight + 2) {
-    const boundary = normalBoundary(element);
-    const visible = place?.key && [...element.querySelectorAll('[data-transcript-key]')].find(row => row.dataset.transcriptKey === place.key);
-    const first = boundary && transcriptRows(element)[0];
-    const removed = first && boundary ? boundary.getBoundingClientRect().top - first.getBoundingClientRect().top : 0;
-    if (place?.key && (!visible || (boundary && (visible.getBoundingClientRect().top < boundary.getBoundingClientRect().top
-        || restoreTranscriptPlace(element, place) - removed < 0)))) {
-      // Preserve the reader if trimming removes the row or makes its offset unreachable.
-      if (view.replaceTranscriptHtml) view.replaceTranscriptHtml(element, oldHtml);
-      else element.innerHTML = oldHtml;
-      element.dataset.rendered = oldHtml; pane.rows = oldRows; pane.tail = oldTail; pane.holding = true;
-      decorateSendLines(element, store); decorateAgentRows(element);
-      if (element === assistantInner) linkAssistantNames(element, targets);
-      markDesignLinks(element, designCard.hidden ? null : currentDesignPath);
-      pictures.markPictures(element, pictureCard.hidden ? null : currentPicture?.id);
-      hydrateDesignPreviews(element, key => cc.chatFetchBlob(key));
-      imageAttachments.hydrate(element); void view.hydrateFileAttachments(element);
-      moveTo(scroller, pane, restoreTranscriptPlace(element, place));
-      updateBottom(element);
-      return;
-    }
-    const count = boundary && rowCountFor(element, id, boundary.dataset.transcriptKey, pane.rows);
-    if (count && count < pane.rows) {
-      pane.rows = count;
-      paintRows(element, id);
-      if (place && !stick) moveTo(scroller, pane, restoreTranscriptPlace(element, place));
-      return;
-    }
-  }
-  if (pane.anchor) {
-    // Earlier messages were added above; keep the reader's place.
-    const top = pane.anchor.key ? restoreTranscriptPlace(element, pane.anchor)
-      : pane.anchor.top + scroller.scrollHeight - pane.anchor.height;
-    moveTo(scroller, pane, Math.max(0, top));
-    pane.anchor = null;
-  } else if (stick) moveTo(scroller, pane, scroller.scrollHeight);
-  pane.pinned = pane.expanded ? atLatest(scroller) : stick;
-  updateBottom(element);
-  scheduleFill(element, id);
-}
-async function showEarlier(element) {
-  const pane = paneFor(element), id = element.dataset.streamId, scroller = element.parentElement;
-  if (!id || pane.loading) return;
-  pane.fillDone = true;
-  if (pane.holding) {
-    const all = store.selectSessionDetail(id, { visibleCount: 'all', includeDraft: false });
-    pane.rows += newTailRows(all?.transcriptItems, pane.tail);
-    pane.holding = false;
-  }
-  const remaining = () => store.selectSessionDetail(id, { visibleCount: pane.rows, includeDraft: false })?.remainingCount || 0;
-  if (!remaining()) {
-    if (!historyReads.hasOlder(id)) return;
-    // A chat switch resets the pane; a request from before it must not touch the pane after it.
-    const request = pane.older = {};
-    pane.loading = true;
-    try { await historyReads.loadOlder(id, () => remaining() > 0, () => element.dataset.streamId === id); }
-    catch (error) { console.warn('[next] earlier messages failed:', error?.message || error); }
-    finally { if (pane.older === request) pane.loading = false; }
-    if (pane.older !== request || element.dataset.streamId !== id) return;
-    pane.older = null;
-  }
-  const more = remaining();
-  if (more && !selecting(element)) {
-    pane.anchor = { ...(transcriptPlace(element) || { top: scroller.scrollTop }), height: scroller.scrollHeight };
-    pane.rows += Math.min(PAGE_ROWS, more);
-    pane.expanded = true;
-  }
-  paintTranscript(element, id);
+function copyChatText(copy) {
+  void navigator.clipboard.writeText(copy.dataset.copyText || '');
+  copy.textContent = 'Copied';
+  setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
 }
 function attachTranscript(transcript, source) {
-  const scroller = transcript.parentElement;
-  const pane = paneFor(transcript);
-  const bottom = pane.bottom = button('Scroll to bottom', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v15m-6-6 6 6 6-6"/></svg>', 'next-scroll-bottom');
-  bottom.hidden = true;
-  scroller.parentElement.insertBefore(bottom, scroller.nextSibling);
-  bottom.addEventListener('click', () => {
-    pane.fillDone = true; pane.expanded = false; pane.holding = false; pane.rows = FIRST_ROWS; pane.pinned = true;
-    paintTranscript(transcript, transcript.dataset.streamId);
-    moveTo(scroller, pane, scroller.scrollHeight); updateBottom(transcript);
-  });
-  for (const type of ['wheel', 'touchstart']) scroller.addEventListener(type, () => { pane.fillDone = true; }, { passive: true });
-  scroller.addEventListener('keydown', event => {
-    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) pane.fillDone = true;
-  });
-  scroller.addEventListener('scroll', () => {
-    // Only the reader moving up lets go of the latest message; a pane that grows or narrows does not.
-    if (!scroller.clientHeight) return;
-    const top = scroller.scrollTop, up = top < pane.lastTop, down = top > pane.lastTop;
-    pane.lastTop = top;
-    if (up || down) pane.fillDone = true;
-    if (atLatest(scroller)) {
-      pane.pinned = true;
-      if (pane.holding) { pane.holding = false; pane.rows = FIRST_ROWS; paintTranscript(transcript, transcript.dataset.streamId); }
-    } else if (up) pane.pinned = false;
-    if (down && pane.expanded) {
-      const boundary = normalBoundary(transcript), viewport = scroller.getBoundingClientRect();
-      if (boundary && viewport.top >= boundary.getBoundingClientRect().top) {
-        const place = transcriptPlace(transcript);
-        pane.expanded = false; pane.rows = rowCountFor(transcript, transcript.dataset.streamId, boundary.dataset.transcriptKey, pane.rows);
-        paintTranscript(transcript, transcript.dataset.streamId, place);
-      }
-    }
-    updateBottom(transcript);
-  }, { passive: true });
-  // Late pictures, a new width or a returning card change the height; a reader at the latest message stays there.
-  // A row the reader just opened is theirs to read, so that growth does not move them.
-  if (window.ResizeObserver) new ResizeObserver(() => {
-    updateBottom(transcript);
-    if (!pane.fillDone && !pane.fillPending) scheduleFill(transcript, transcript.dataset.streamId);
-    if (!pane.pinned || pane.anchor || !scroller.clientHeight) return;
-    if (Date.now() - pane.touched < 500) pane.pinned = atLatest(scroller);
-    else moveTo(scroller, pane, scroller.scrollHeight);
-  }).observe(transcript);
+  attachTranscriptScroll(transcript, () => paintTranscript(transcript, transcript.dataset.streamId));
   transcript.addEventListener('click', event => {
-  if (event.target.closest('summary')) pane.touched = Date.now();
+  if (transcript === assistantInner) {
+    const origin = event.target.closest('[data-assistant-thread-open]');
+    if (origin && assistantLabels.labels().has(origin.dataset.assistantThreadOpen)) {
+      ordinaryThreadLink = origin.dataset.assistantThreadOpen;
+      try { if (state.popover === 'threads') closePopover(); openThreads(); } finally { ordinaryThreadLink = null; }
+      return;
+    }
+    const quote = event.target.closest('[data-assistant-thread-source]');
+    if (quote) { void jumpAssistantQuote(quote.dataset.assistantThreadSource); return; }
+    const reply = event.target.closest('[data-assistant-thread-reply]');
+    if (reply) { void addressAssistantReply(reply.dataset.assistantThreadReply, reply.dataset.assistantThreadMessage); return; }
+  }
   const historyButton = event.target.closest('.next-history-retry,.next-history-earlier');
   // A selection holds the transcript still; asking for history lets go of it.
   if (historyButton && selecting(transcript)) document.getSelection().removeAllRanges();
   if (historyButton?.matches('.next-history-retry')) { historyReads.retry(transcript.dataset.streamId); render(); return; }
   if (historyButton) { void showEarlier(transcript); return; }
-  const designLink = event.target.closest('[data-next-design-link]');
-  if (designLink) {
-    followDesignLink(source, designLink.dataset.nextDesignLink);
+  const dashboardLink = event.target.closest('[data-next-dashboard-link]');
+  if (dashboardLink) {
+    followDashboardLink(source, dashboardLink.dataset.nextDashboardLink);
     return;
   }
   const thumbnail = event.target.closest(pictures.selector);
   if (thumbnail) {
-    const picture = pictures.pictureFrom(transcript, thumbnail);
-    state.layout = layout.follow(state.layout, source, picture.id, innerWidth);
-    if (state.layout.dash === picture.id) {
-      currentPicture = picture;
-      void pictureViewer.open(picture, () => imageAttachments.source(thumbnail));
-    }
-    syncLayout();
+    openPicture(transcript, thumbnail, source);
     return;
   }
   const laneLink = event.target.closest('.next-lane-name-link');
@@ -826,30 +1140,65 @@ function attachTranscript(transcript, source) {
   const laneUpdate = event.target.closest('.slot-chat-lane-update[data-lane-id]');
   if (laneUpdate && transcript === assistantInner) { openLaneTarget(laneUpdate.dataset.laneId); return; }
   const copy = event.target.closest('.slot-chat-copy-btn');
-  if (copy) {
-    void navigator.clipboard.writeText(copy.dataset.copyText || '');
-    copy.textContent = 'Copied';
-    setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
-  }
+  if (copy) copyChatText(copy);
   const retry = event.target.closest('.slot-chat-send-retry');
   if (retry) store.retryOptimisticSend(retry.dataset.optimisticId);
   const discard = event.target.closest('.slot-chat-send-discard');
-  if (discard) store.discardFailedOptimisticSend(discard.dataset.optimisticId);
+  if (discard) {
+    if (addressedThread?.sent === discard.dataset.optimisticId) addressedThread.sent = null;
+    store.discardFailedOptimisticSend(discard.dataset.optimisticId);
+  }
   const sendNow = event.target.closest('.slot-chat-send-now');
   if (sendNow && store.canSendQueuedNow(sendNow.dataset.streamId, sendNow.dataset.optimisticId)) store.sendQueuedNow(sendNow.dataset.streamId, sendNow.dataset.optimisticId);
   });
 }
 attachTranscript(assistantInner, 'assistant');
+let labelFrame = false;
+function scheduleVisibleLabels() {
+  if (labelFrame) return;
+  labelFrame = true;
+  window.requestAnimationFrame(() => {
+    labelFrame = false;
+    assistantLabels.viewportChanged();
+  });
+}
+assistantThread.addEventListener('scroll', scheduleVisibleLabels, { passive: true });
+document.addEventListener('visibilitychange', scheduleVisibleLabels);
+if (window.ResizeObserver) {
+  const labelSize = new window.ResizeObserver(scheduleVisibleLabels);
+  labelSize.observe(assistantThread);
+  labelSize.observe(assistantInner);
+}
 assistantInner.addEventListener('keydown', event => { const update = event.target.closest('.slot-chat-lane-update[data-lane-id]'); if (update && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openLaneTarget(update.dataset.laneId); } });
 function renderPopover() {
-  const isChatList = state.popover === 'chats' || state.popover === 'switch';
+  if (state.popover === 'threads') {
+    popover.classList.toggle('next-chat-list-popover', !!threadSwitch);
+    if (!threadsControl) threadsControl = mountThreadPopover(popover, {
+      allowPairing: pairingRequested,
+      initialThreadId: ordinaryThreadLink,  env: window, recorderOptions: microphone.recorderOptions, onClose: closeThread, onReady: anchorPopover,
+      onNavigate: navigateThread, onBinding: bindThread, onSummary: updateThreadSummary, jumpNativeSource, markLinks,
+      questionController: () => questionsControl, onDeliveryStates: followRecords,
+      onQuestion: async (id, control, valid) => {
+        const context = threadContext, seat = threadSeat(), stream = threadStream();
+        if (!control || !seat || !stream || !valid() || cards[seat].id !== stream) return false;
+        await questionNotifications.refreshIdentities();
+        if (threadContext !== context || !valid() || cards[seat].id !== stream) return false;
+        const chat = chatFor(cards[seat].transcript);
+        if (!chat.openQuestion(id)) return false;
+        return control.jump(() => chat.findQuestion(id), () => valid() && threadContext === context && cards[seat].id === stream);
+      }, onFiling: colorThreadMark, leadChange, onRevoke: revokeThreadPicture, onSwitch: openThreadSwitch, switchFrom: threadSwitch?.id, attachTranscriptScroll, onFullScreen: () => toggleChatFullScreen(threadSeat()), icons,
+      getInventory: () => ({ inventory: laneInventory, inventoryCurrent: laneInventoryCurrent }),
+      subscribeInventory: listener => { laneListeners.add(listener); return () => laneListeners.delete(listener); },
+    });
+    return;
+  }
+  const isChatList = state.popover === 'switch';
   popover.classList.toggle('next-chat-list-popover', isChatList);
   if (isChatList) {
     if (!chatList) {
       popover.replaceChildren();
       chatList = mountChatList(popover, { choose: chooseChat, rename: renameChat, remove: deleteChat });
     }
-    if (!switchSeat) chatsButton.setAttribute('aria-expanded', 'true');
     paintChatList();
     return;
   }
@@ -941,6 +1290,23 @@ function focusOnScreen() {
 }
 function render() {
   const a = assistantSession();
+  const protectedHome = a?.capabilities?.protected_home_v1 === true;
+  if (threadsProtection !== protectedHome) {
+    threadsProtection = protectedHome;
+    if (activeThread) closeThread();
+    if (state.popover === 'threads') {
+      threadsControl?.destroy();
+      threadsControl = null;
+      popover.replaceChildren();
+    }
+  }
+  if (earlierAssistantReader && (a?.stream_id !== earlierAssistantReader.streamId
+      || a?.capabilities?.shared_home_history_v1 !== true)) earlierAssistantReader.close();
+  earlierAssistantReader?.refresh();
+  void earlierAssistantReader?.checkScope();
+  if (protectedHome && pendingThreadLink) void openProtectedThreadLink(a);
+  const seat = threadSeat();
+  if (!layingOut && seat && cards[seat].id !== threadStream()) syncLayout();
   focusOnScreen();
   paintTranscript(assistantInner, a?.stream_id); mountAssistantComposer(a?.stream_id);
   const assistantName = a?.assistant_display_name || a?.display_name || a?.title || 'Assistant'; brand.setAttribute('aria-label', assistantName); brand.title = assistantName;
@@ -955,11 +1321,27 @@ function render() {
   if (state.popover) renderPopover();
 }
 function syncLayout(admitted = null) {
+  const seat = threadSeat();
+  const stream = seat && threadStream();
+  if (seat && !stream && threadContext?.chat && cards[seat].id === threadContext.chat.stream_id) {
+    threadContext.hue = 'neutral';
+    threadContext.summaryActions?.clearExchanges?.();
+    activeThread?.invalidateFiling(threadContext.id);
+  }
+  if (!stream || stream === NEW_CHAT || cards[seat].id !== stream) chatWindow.clearBoundMarkers();
+  if (stream && stream !== NEW_CHAT) {
+    const other = seat === 'chat' ? 'chat2' : 'chat';
+    if (state.layout[other] === stream) state.layout = layout.shut(state.layout, other, innerWidth);
+  }
+  if (currentPicture?.thread && state.layout.dash === currentPicture.id
+      && (!seat || (currentPicture.exchange && (!stream || currentPicture.exchange !== threadContext))))
+    state.layout = pictures.leavePicture(state.layout, innerWidth);
   document.documentElement.dataset.rail = state.layout.rail;
   const visible = layout.fits(state.layout, innerWidth);
   if ((visible.assistant || innerWidth < layout.PHONE_WIDTH) && state.layout.overlay) state.layout = layout.dismissAssistant(state.layout);
   const overlay = state.layout.overlay;
-  if (!assistant.hidden && !visible.assistant && !overlay) void assistantComposerControl?.cancelRecording();
+  // A recording after its Stop is a message: it stays or goes out while the chat is away.
+  if (!assistant.hidden && !visible.assistant && !overlay && assistantComposerControl?.recording() !== 'stopped') void assistantComposerControl?.cancelRecording();
   assistant.hidden = !visible.assistant && !overlay;
   assistant.classList.toggle('assistant-overlay', overlay);
   keepButton.hidden = !overlay && (innerWidth < layout.PHONE_WIDTH || !visible.assistant || (!state.layout.solo && !visible.cards.some(key => key !== 'lanes')));
@@ -967,24 +1349,41 @@ function syncLayout(admitted = null) {
   const assistantAction = overlay ? `Put ${assistantName} on the page` : state.layout.solo === 'assistant' ? 'Leave full screen' : 'Full screen';
   keepButton.setAttribute('aria-label', assistantAction); keepButton.title = assistantAction;
   keepButton.innerHTML = overlay ? icons.page : state.layout.solo === 'assistant' ? icons.unfull : icons.full;
-  for (const [key, card] of Object.entries(cards)) if (card.id !== state.layout[key]) card.saveHistory();
+  for (const [key, card] of Object.entries(cards)) if (card.id !== (key === seat ? stream : state.layout[key])) card.saveHistory();
   layingOut = true;
   for (const [key, card] of Object.entries(cards)) {
-    const id = state.layout[key];
-    card.setStream(id, id && admitted?.stream_id === id ? admitted : null);
-    card.setVisible(visible.cards.includes(key), state.layout.solo === key, overlay);
+    if (key === seat && !stream) delete card.element.dataset.pane;
+    else card.element.dataset.pane = key;
+    const id = key === seat ? stream : state.layout[key];
+    const bound = key === seat && stream ? threadContext : null;
+    card.setStream(id, id && admitted?.stream_id === id ? admitted : null, bound);
+    if (bound) chatFor(card.transcript).setQuestions(questionsControl, { threadId: bound.id, questions: bound.summaryModel?.questions, review: bound.summaryModel?.review, verify: bound.summaryActions?.verifyQuestion });
+    else chatFor(card.transcript).clearQuestions();
+    card.setThreadMarkHue(key === seat && stream ? threadContext.hue : 'neutral');
+    card.setVisible(!!id && visible.cards.includes(key), state.layout.solo === key, overlay);
+  }
+  if (!seat || stream) delete threadCard.dataset.pane;
+  if (!seat && activeThread) { activeThread.destroy(); activeThread = null; threadContext = null; }
+  const threadVisible = !!seat && visible.cards.includes(seat);
+  threadCard.hidden = !threadVisible || !!stream;
+  threadsButton.classList.toggle('on', threadVisible);
+  if (seat && !stream) {
+    threadCard.dataset.pane = seat;
+    setChatFullScreen(threadCard.querySelector('.fullscreen'), icons, state.layout.solo === seat);
   }
   designCard.hidden = !visible.cards.includes('dash') || !state.layout.dash.startsWith('design:');
   const catalogId = visible.cards.includes('dash') ? catalogSlotId(state.layout.dash) : null;
   const catalogEntry = catalogId ? hostedDashboards.find(catalogId) : null;
-  const openSlot = catalogSlot(catalogEntry) === state.layout.dash ? state.layout.dash : null;
+  const catalogTarget = catalogSlotTarget(state.layout.dash);
+  // A mounted board stays until `followCatalog` lets it go.
+  const openSlot = catalogId && [hostedMounted?.slot, catalogSlot(catalogEntry, catalogTarget)].includes(state.layout.dash) ? state.layout.dash : null;
   if ((hostedMounted?.slot ?? null) !== openSlot) {
     hostedMounted?.unmount();
     hostedMounted = null;
     if (openSlot) {
       hostedTitle.textContent = catalogEntry.name;
       hostedCard.hidden = false;
-      hostedMounted = { slot: openSlot, unmount: mountCatalogEntry(catalogEntry) };
+      hostedMounted = { slot: openSlot, runs: catalogEntry.url || catalogEntry.code, unmount: mountCatalogEntry(catalogEntry, catalogTarget) };
     }
   }
   hostedCard.hidden = !hostedMounted;
@@ -1011,17 +1410,16 @@ function syncLayout(admitted = null) {
   pictureFull.setAttribute('aria-label', fullLabel);
   pictureFull.title = fullLabel;
   pictureFull.setAttribute('aria-pressed', String(state.layout.solo === 'dash'));
-  const lanesWereHidden = lanesCard.hidden;
   lanesCard.hidden = !visible.cards.includes('lanes');
   lanesCard.classList.toggle('alone', !lanesCard.hidden && visible.cards.length === 1 && assistant.hidden);
-  if (lanesWereHidden && !lanesCard.hidden) lanesControl?.render();
+  // Lanes draws again when its card comes back on screen, and leaves once when it goes.
+  lanesControl?.visibilityChanged();
   stageLayout.paint();
   layingOut = false;
   focusOnScreen();
   for (const card of Object.values(cards)) card.settle();
   brand.classList.toggle('on', visible.assistant || overlay);
   brand.setAttribute('aria-pressed', String(visible.assistant || overlay));
-  chatsButton.classList.toggle('on', visible.cards.some(key => key === 'chat' || key === 'chat2'));
   dashboardsButton.classList.toggle('on', dashboardVisible);
   dashboardsButton.setAttribute('aria-pressed', String(dashboardVisible));
   paintSeatFace();
@@ -1037,16 +1435,23 @@ function syncLayout(admitted = null) {
     history.replaceState(history.state, '', '/');
   }
   if (state.popover === 'dashboards') renderPopover();
-  if (switchSeat && cards[switchSeat].element.hidden) closePopover();
+  if ((switchSeat && cards[switchSeat].element.hidden) || (threadSwitch && threadSwitch.title.closest('.chat-card')?.hidden !== false)) closePopover();
   paintChatStatus();
   anchorPopover();
   syncDesignLinkMarks();
 }
 
+// Every typed link is pressed while its Design path or catalog slot is on screen.
+function markLinks(transcript) {
+  markDesignLinks(transcript, designCard.hidden ? null : currentDesignPath);
+  markDashboardLinks(transcript, hostedMounted?.slot ?? null);
+}
+
 function syncDesignLinkMarks() {
-  const path = designCard.hidden ? null : currentDesignPath;
-  markDesignLinks(assistantInner, path);
-  for (const card of Object.values(cards)) markDesignLinks(card.transcript, path);
+  const open = earlierAssistantReader?.transcript;
+  for (const transcript of [assistantInner, threadCard, ...Object.values(cards).map(card => card.transcript), ...(open ? [open] : [])]) {
+    markLinks(transcript);
+  }
 }
 
 // The viewer's target carries the review that owns what it shows; the address is the rest.
@@ -1069,6 +1474,15 @@ function openDesign(target = null, context = null) {
   closePopover();
   state.layout = layout.show(state.layout, 'dash', 'design:' + path, innerWidth);
   openDesignViewer(target, context);
+}
+
+// Every typed link's click: a Design path, or a catalog slot this page's catalog still opens.
+function followDashboardLink(source, slot) {
+  if (slot?.startsWith('design:')) { followDesignLink(source, slot.slice('design:'.length)); return; }
+  if (!slot || catalogSlot(hostedDashboards.find(catalogSlotId(slot)), catalogSlotTarget(slot)) !== slot) return;
+  closePopover();
+  state.layout = layout.follow(state.layout, source, slot, innerWidth);
+  syncLayout();
 }
 
 function followDesignLink(source, path) {
@@ -1110,7 +1524,7 @@ function closeDashboard() {
 }
 
 const stageLayout = mountStageLayout({
-  stage, brand, onAssistantDrop: () => { if (!assistant.hidden) assistantComposerControl?.focus(); }, panes: () => ({ assistant, chat: cards.chat.element, chat2: cards.chat2.element,
+  stage, brand, onAssistantDrop: () => { if (!assistant.hidden) assistantComposerControl?.focus(); }, panes: () => ({ assistant, chat: seatElement('chat'), chat2: seatElement('chat2'),
     dash: !pictureCard.hidden ? pictureCard : !hostedCard.hidden ? hostedCard : !reportCard.hidden ? reportCard : designCard, lanes: lanesCard }),
   getState: () => state.layout,
   onLayout: next => { state.layout = next; syncLayout(); },
@@ -1123,29 +1537,31 @@ function dismissOverlay() {
 }
 function anchorPopover() {
   if (!state.popover) return;
-  if (switchSeat) {
-    const rect = cards[switchSeat].title.getBoundingClientRect();
-    const low = cards[switchSeat].title.closest('.card-title').getBoundingClientRect().bottom;
+  const title = threadSwitch?.title || (switchSeat && cards[switchSeat].title);
+  if (title) {
+    const rect = title.getBoundingClientRect();
+    const low = title.closest('.card-title').getBoundingClientRect().bottom;
     popover.style.setProperty('--switch-x', Math.max(8, Math.min(rect.left - 8, innerWidth - 324)) + 'px');
     popover.style.setProperty('--switch-y', Math.min(low + 6, innerHeight - 70) + 'px');
     return;
   }
-  const anchor = ({ dashboards: dashboardsButton, chats: chatsButton,
+  const anchor = ({ dashboards: dashboardsButton, threads: threadsButton,
     limits: limitsButton, settings: settingsButton })[state.popover].getBoundingClientRect();
   const top = rail.getBoundingClientRect().bottom;
   const maxLeft = innerWidth - popover.offsetWidth - 8;
   const maxTop = innerHeight - popover.offsetHeight - 8;
   popover.style.setProperty('--anchor-x', `${Math.max(8, Math.min(anchor.left, maxLeft))}px`);
-  popover.style.setProperty('--anchor-y', `${Math.max(8, Math.min(anchor.top, maxTop))}px`);
+  const anchorTop = state.popover === 'threads' ? Math.min(anchor.top, 82) : anchor.top;
+  popover.style.setProperty('--anchor-y', `${Math.max(8, Math.min(anchorTop, maxTop))}px`);
   popover.style.setProperty('--rail-bottom', `${top}px`);
 }
 function openChat(id) {
+  if (id && id !== NEW_CHAT && id === threadStream()) id = THREAD_PANE;
   state.layout = layout.show(pictures.leavePicture(state.layout, innerWidth), 'chat', id, innerWidth);
   syncLayout();
   cards[state.layout.last]?.focus();
   render();
 }
-function openNewChat() { openChat(NEW_CHAT); }
 function admitChat(key, id, session) {
   closingCards.delete(key);
   state.layout = layout.replaceChat(state.layout, key, id);
@@ -1179,6 +1595,177 @@ function showAssistant() {
   syncLayout();
   if (!wasOnStage && !wasOverlay && !assistant.hidden && innerWidth >= layout.PHONE_WIDTH) assistantComposerControl?.focus();
 }
+function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey) {
+  earlierAssistantReader?.close();
+  const dialog = node('dialog', 'threads-view assistant-earlier-history', document.body);
+  dialog.setAttribute('aria-label', 'Earlier history');
+  const frame = node('section', 'threads-detail', dialog);
+  const closeButton = node('button', 'threads-older', frame);
+  closeButton.textContent = 'Back to conversation';
+  const body = node('div', 'thread threads-history', frame);
+  const older = node('button', 'threads-older', body);
+  older.hidden = true;
+  const transcript = node('div', 'thread-inner', body);
+  const entries = new Map();
+  const markers = promiseMarkers(cc, window);
+  let boundary = null, loading = false, checkingScope = false, rendered;
+  function accept(page) {
+    boundary = rememberBoundary(boundary, page);
+    older.hidden = boundary.state === 'finished';
+    older.textContent = boundary.state === 'unknown' ? 'Retry earlier history' : 'Load earlier messages';
+  }
+  function matchesScope(current) {
+    return current?.namespace === scope.namespace && current.connectionGeneration === scope.connectionGeneration;
+  }
+  async function fetchBlob(key) {
+    if (!dialog.open || !matchesScope(await cc.threadScopeGet())) return null;
+    const result = await cc.chatFetchBlob(key);
+    return dialog.open && matchesScope(await cc.threadScopeGet()) ? result : null;
+  }
+  const images = createImageAttachments(fetchBlob);
+  async function checkScope() {
+    if (!dialog.open || earlierAssistantReader !== reader || checkingScope) return;
+    checkingScope = true;
+    try {
+      if (!matchesScope(await cc.threadScopeGet?.())) reader.close();
+    } catch { reader.close(); }
+    finally { checkingScope = false; }
+  }
+  function refresh() {
+    if (!dialog.open || earlierAssistantReader !== reader) return;
+    const visible = new Set(store.selectSessionDetail(streamId, { visibleCount: 'all', includeDraft: false })
+      ?.transcriptItems.map(item => item.messageId));
+    const rows = [...entries.values()].filter(entry => {
+      const message = entry.subjectKind === 'publication' ? `publication:${entry.subjectId}` : entry.subjectId;
+      return entry.subjectStream !== streamId || !visible.has(message);
+    });
+    const stamp = JSON.stringify([rows.map(row => row.identity), hostedDashboards.state?.entries]);
+    if (stamp === rendered) return;
+    rendered = stamp;
+    renderLedgerHistory(transcript, rows.reverse());
+    hydrateDesignPreviews(transcript, fetchBlob);
+    // A pictured link whose board is not in the catalog is an ordinary picture.
+    images.hydrate(transcript);
+    markLinks(transcript);
+    markers.showHistory(transcript, 'home', streamId, rows);
+    if (!rows.length && (anchorKey === null || boundary?.state === 'finished')) chatFor(transcript).clear('Earlier history unavailable');
+  }
+  const reader = { streamId, transcript, refresh, checkScope, close: () => { entries.clear(); if (dialog.open) dialog.close(); } };
+  earlierAssistantReader = reader;
+  dialog.addEventListener('close', () => {
+    markers.clear();
+    chatFor(transcript).destroy();
+    dialog.remove();
+    if (earlierAssistantReader !== reader) return;
+    earlierAssistantReader = null;
+    if (place && assistantSession()?.stream_id === streamId) assistantThread.scrollTop = restoreTranscriptPlace(assistantInner, place);
+  }, { once: true });
+  closeButton.onclick = reader.close;
+  transcript.addEventListener('click', async event => {
+    const link = event.target.closest('[data-next-dashboard-link]');
+    const thumbnail = !link && event.target.closest(pictures.selector);
+    if (!link && !thumbnail?.dataset.viewerSrc) return;
+    try {
+      if (!dialog.open || !matchesScope(await cc.threadScopeGet())) return;
+      reader.close();
+      if (link) followDashboardLink('assistant', link.dataset.nextDashboardLink);
+      else openPicture(assistantInner, thumbnail, 'assistant');
+    } catch { reader.close(); }
+  });
+  async function load() {
+    if (!dialog.open || loading || boundary?.state === 'finished' || anchorKey === null) return;
+    loading = true;
+    older.disabled = true;
+    const cursor = boundary?.cursor;
+    const first = !cursor;
+    try {
+      let reply;
+      try {
+        reply = await cc.threadHomeHistory(scope.namespace, sourceId, cursor ?? null, first ? anchorKey : undefined);
+      } catch (error) {
+        // Only an explicit timeout is safe to retry after a scoped RPC fails.
+        if (error?.code !== 'thread_read_timeout') throw error;
+      }
+      const current = await cc.threadScopeGet();
+      if (!dialog.open || earlierAssistantReader !== reader) return;
+      if (!matchesScope(current)) { reader.close(); return; }
+      if (reply === undefined) { accept(); return; }
+      if (reply?.error_code || reply?.type !== 'thread_ledger.assistant.home.history.ok'
+          || reply.source_thread_id !== sourceId || reply.stream_id !== streamId) {
+        reader.close(); return;
+      }
+      let page;
+      try {
+        page = readAssistantHistoryPage(reply, sourceId, streamId, first ? anchorKey : undefined, cursor);
+      } catch {
+        // A rejected continuation cannot move the anchor or replace authorized rows.
+        accept(); return;
+      }
+      const top = body.scrollTop, height = body.scrollHeight;
+      for (const entry of page.entries) entries.set(JSON.stringify(entry.identity), entry);
+      accept(page);
+      rendered = undefined;
+      refresh();
+      if (first && anchorKey) body.scrollTop = body.scrollHeight;
+      else if (!first) body.scrollTop = top + body.scrollHeight - height;
+    } catch {
+      if (earlierAssistantReader === reader) reader.close();
+    } finally {
+      loading = false;
+      older.disabled = false;
+    }
+  }
+  older.onclick = () => void load();
+  dialog.showModal();
+  if (anchorKey === null) refresh();
+  else void load();
+}
+async function openProtectedThreadLink(session) {
+  const threadId = pendingThreadLink;
+  pendingThreadLink = null;
+  const query = new URLSearchParams(location.search);
+  let messageId = query.get('message');
+  try {
+    const ledgerParam = query.get('ledgerAnchor');
+    const requestedAnchor = ledgerParam && decodeThreadTimelineKey(JSON.parse(ledgerParam));
+    if (ledgerParam && (!requestedAnchor || messageId)) return;
+    const scope = await cc.threadScopeGet?.();
+    if (!scope) return;
+    let resolved;
+    try {
+      resolved = await cc.threadHomeResolve?.(scope.namespace, threadId, messageId, ...(requestedAnchor ? [requestedAnchor] : []));
+    } catch (_) {
+      if (messageId || ledgerParam) return;
+    }
+    const current = await cc.threadScopeGet?.();
+    if (!messageId && !ledgerParam && /^thr-[a-f0-9]{32}$/.test(threadId)
+        && (!resolved || resolved.type === 'thread_ledger.assistant.home.resolve.error')
+        && current?.namespace === scope.namespace && current.connectionGeneration === scope.connectionGeneration
+        && assistantSession()?.stream_id === session.stream_id && !activeThread && !state.popover) {
+      ordinaryThreadLink = threadId;
+      try { openThreads(); } finally { ordinaryThreadLink = null; }
+      return;
+    }
+    const anchor = decodeThreadTimelineKey(resolved?.ledger_anchor);
+    if (current?.namespace !== scope.namespace || current.connectionGeneration !== scope.connectionGeneration
+        || assistantSession()?.stream_id !== session.stream_id
+        || resolved?.type !== 'thread_ledger.assistant.home.resolve.ok' || resolved.source_thread_id !== threadId
+        || resolved.stream_id !== session.stream_id || messageId && resolved.message_id !== messageId
+        || requestedAnchor && JSON.stringify(requestedAnchor) !== JSON.stringify(anchor)) return;
+    if (!messageId && typeof resolved.message_id === 'string') messageId = resolved.message_id;
+    if (assistant.hidden) showAssistant();
+    const place = transcriptPlace(assistantInner) || { top: assistantThread.scrollTop };
+    const sameReader = () => assistantSession()?.stream_id === session.stream_id
+      && assistantInner.dataset.streamId === session.stream_id && !assistant.hidden;
+    if (messageId) {
+      const row = await chatWindow.revealNativeMessage(assistantInner, session.stream_id, messageId, sameReader);
+      if (row) { row.scrollIntoView?.({ block: 'center' }); return; }
+    }
+    if (sameReader() && resolved.earlier_history === true && assistantSession()?.capabilities?.shared_home_history_v1 === true) {
+      openEarlierAssistantHistory(session.stream_id, threadId, scope, place, messageId ? anchor : anchor ?? undefined);
+    }
+  } catch { /* Treat an unavailable protected link like an unavailable thread. */ }
+}
 brand.onclick = showAssistant;
 keepButton.onclick = () => {
   state.layout = state.layout.overlay ? layout.keepAssistant(state.layout, innerWidth) : layout.toggleFullScreen(state.layout, 'assistant', innerWidth);
@@ -1194,6 +1781,7 @@ function paintSeatFace() {
   questionsButton.classList.toggle('on', open && seatFace === 'questions');
   lanesButton.setAttribute('aria-pressed', String(open && seatFace === 'lanes'));
   questionsButton.setAttribute('aria-pressed', String(open && seatFace === 'questions'));
+  lanesControl?.visibilityChanged();
 }
 // The face shown in the seat. Questions keeps its place when Lanes takes the seat; leaving it lets go of a design opened for it.
 function setSeatFace(face) {
@@ -1241,12 +1829,10 @@ function showShellView(destination) {
         dashboardsButton.setAttribute('aria-expanded', 'true');
       }
       break;
-    case 'chats':
-      showPopover(destination);
-      break;
   }
 }
-chatsButton.onclick = () => togglePopover('chats');
+threadsButton.setAttribute('aria-controls', popover.id); threadsButton.setAttribute('aria-expanded', 'false');
+threadsButton.onclick = () => { if (state.popover === 'threads') closePopover(); else openThreads(true); };
 questionsButton.onclick = () => seatButton('questions');
 limitsButton.onclick = () => togglePopover('limits');
 settingsButton.onclick = () => togglePopover('settings');
@@ -1259,10 +1845,13 @@ const updates = createUpdateCheck({ ownId: config.buildId, getBuild: () => cc.ge
 const checkForUpdate = () => { void updates.check(); };
 setInterval(checkForUpdate, 10 * 60 * 1000);
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && state.popover && chatList) {
-    if (chatList.escape()) return;
-    const anchor = switchSeat ? cards[switchSeat].title : chatsButton;
-    closePopover(); anchor.focus(); return;
+  if (event.key === 'Escape' && state.popover === 'threads' && !threadSwitch) {
+    event.preventDefault(); closePopover(); threadsButton.focus(); return;
+  }
+  if (event.key === 'Escape' && state.popover && (chatList || threadSwitch)) {
+    if (chatList?.escape()) return;
+    const anchor = threadSwitch?.title || cards[switchSeat]?.title;
+    closePopover(); anchor?.focus(); return;
   }
   if (event.key === 'Escape' && state.layout.overlay) { event.preventDefault(); dismissOverlay(); return; }
   if (state.popover && event.key === 'Escape') { closePopover(); return; }
@@ -1275,7 +1864,25 @@ document.addEventListener('keydown', event => {
     syncLayout();
   }
 });
-document.addEventListener('click', event => { const path = event.composedPath?.() || []; if (state.popover === 'switch') { if (!path.includes(cards[switchSeat].title) && !path.includes(popover)) closePopover(); return; } if (state.popover && !path.includes(popover) && !path.includes(rail) && !popover.contains(event.target) && !rail.contains(event.target)) closePopover(); });
+// A tap elsewhere can open the thread list. That same click is not one outside it.
+let listBeforeClick = null;
+document.addEventListener('click', () => { listBeforeClick = threadsControl; }, true);
+document.addEventListener('click', event => {
+  const path = event.composedPath?.() || [];
+  if (state.popover === 'switch') {
+    if (!path.includes(cards[switchSeat].title) && !path.includes(popover)) closePopover();
+    return;
+  }
+  if (state.popover === 'threads' && !threadSwitch) {
+    if (threadsControl === listBeforeClick && !path.includes(popover) && !path.includes(threadsButton)
+      && !popover.contains(event.target) && !threadsButton.contains(event.target)) {
+      closePopover(); threadsButton.focus();
+    }
+    return;
+  }
+  if (state.popover && !path.includes(popover) && !path.includes(rail)
+    && !popover.contains(event.target) && !rail.contains(event.target)) closePopover();
+});
 document.addEventListener('pointerdown', event => {
   if (state.layout.overlay && !event.composedPath().includes(assistant) && !event.composedPath().includes(brand)) dismissOverlay();
 });
@@ -1337,6 +1944,22 @@ const questionReport = {
 };
 questionsControl = createQuestions({ document, cc, buildId: config.buildId, laneReads, renderLaneIcon, storage, design: questionDesign, report: questionReport, recorderOptions: microphone.recorderOptions,
   notificationStore: questionNotifications,
+  threadHome: () => assistantSession()?.capabilities?.thread_home_v2 === true, openThreads,
+  protectedHome: () => assistantSession()?.capabilities?.protected_home_v1 === true,
+  openHomeDiscussion: message => {
+    const session = assistantSession();
+    if (!session) return;
+    if (assistant.hidden) showAssistant();
+    mountAssistantComposer(session.stream_id);
+    // Words under a label are a reply to its thread. A question's text is not one.
+    if (addressedThread?.messageId) {
+      if (!assistantComposerControl.isClear()) { showAddressNotice('Finish or cancel the thread reply first.'); return false; }
+      clearAddress();
+    }
+    const prior = drafts.get(session.stream_id)?.text;
+    assistantComposerControl?.setText([prior, message].filter(Boolean).join('\n\n'));
+    assistantComposerControl?.focus();
+  },
   sendLaterMessage: message => { const assistant = assistantSession(); return assistant ? store.sendTurn(assistant.stream_id, message) : ''; },
   retryLaterMessage: id => store.retryOptimisticSend(id), laterMessageState,
  getInventory: () => laneInventory, getNotifications: () => questionNotifications.values(), getSessions: sessions, retryQuestionIdentity: () => questionNotifications.refreshIdentities(), questionReadFailed: () => questionNotifications.readFailed(),
@@ -1345,13 +1968,47 @@ questionsControl = createQuestions({ document, cc, buildId: config.buildId, lane
 let laneRenderPending = false;
 questionsControl.subscribe(snapshot => { shellBridge?.publish({ questions: snapshot.openCount }); questionsButton.dataset.count = String(snapshot.openCount); questionsButton.setAttribute('aria-label', snapshot.openCount ? `Questions (${snapshot.openCount})` : 'Questions'); if (lanesControl && !laneRenderPending) { laneRenderPending = true; queueMicrotask(() => { laneRenderPending = false; lanesControl?.render(); }); } });
 lanesControl = mountLanesCard(lanesFace, { getState: () => ({ inventory: laneInventory, current: laneInventoryCurrent }), reads: laneReads, questions: questionsControl,
+  updates: { getFeed: laneFeed.getFeed, subscribe: laneFeed.subscribe }, visible: () => !lanesCard.hidden && seatFace === 'lanes',
   navigation: { onClose: () => { state.layout = layout.shut(state.layout, 'lanes', innerWidth); syncLayout(); } } });
 questionsControl.mountCard(questionsFace, { onClose: () => setLanesVisible(false) });
-store.subscribe(() => { questionsControl.update({ sessions: sessions() }); render(); });
-laneListeners.add(() => { questionsControl.update({ inventory: laneInventory }); lanesControl?.render(); render(); });
+store.subscribe(() => { questionsControl.update({ sessions: sessions() }); render(); checkSentReplies(); });
+laneListeners.add(() => {
+  questionsControl.update({ inventory: laneInventory }); lanesControl?.render();
+  if (laneInventoryCurrent) assistantLabels.inventoryChanged();
+  render();
+});
+mountThreadPopover.subscribeBrowse?.(assistantLabels.browseChanged);
 laneReads.subscribe(() => render());
 let recoveryEpoch = null; let recoveryPending = false; let readySignals = 0;
-cc.onChatStreamFrame(frame => { applyStoreFrame(frame); historyReads.frame(frame); applyLaneFrame(frame); historyReads.setConnected(laneConnection.connected); if (frame?.type === '__reconnect') historyReads.reconnected(); questionNotifications.frame(frame); questionsControl?.assetFrame(frame); if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); } if (state.popover === 'limits') renderPopover(); if (frame?.connected === true || frame?.type === '__reconnect') { readySignals++; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
+cc.onChatStreamFrame(frame => {
+  if (frame?.threadOriginsDenied) historyReads.loseOrigins();
+  else if (frame?.type === '__reconnect' || frame?.connected === false) assistantLabels.suspend();
+  if (frame?.type !== 'chat.event' || !historyReads.applyLive(frame)) applyStoreFrame(frame);
+  historyReads.frame(frame);
+  applyLaneFrame(frame);
+  const reconnected = frame?.type === '__reconnect';
+  if (reconnected || (frame?.connected === false && !laneConnection.connected)) earlierAssistantReader?.close();
+  if (frame?.type === 'pong') void earlierAssistantReader?.checkScope();
+  historyReads.setConnected(laneConnection.connected);
+  if (reconnected) historyReads.reconnected();
+  if (frame?.type === 'assistant.thread_origins.changed') {
+    historyReads.invalidateOrigins(frame.stream_id, frame.refresh_only === true, frame);
+    threadsControl?.refreshReview?.();
+    activeThread?.refreshReview?.();
+  }
+  if (frame?.type === 'session.inventory') void assistantLabels.sessionsChanged();
+  if ((frame?.type === 'pong' || reconnected) && assistantLabels.labels().size) void assistantLabels.checkScope();
+
+  questionNotifications.frame(frame);
+  questionsControl?.assetFrame(frame);
+  hostedDashboards.frame(frame);
+  if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); }
+  if (state.popover === 'limits') renderPopover();
+  if (frame?.connected === true || reconnected) {
+    readySignals++;
+    if (recoveryEpoch !== null) void loadSnapshot().catch(() => {});
+  }
+});
 async function loadSnapshot() {
   if (recoveryPending) return; recoveryPending = true;
   const signal = readySignals;
@@ -1378,23 +2035,53 @@ async function loadSnapshot() {
     }
     if (snapshot?.connected && recoveryEpoch !== null && current?.epoch === recoveryEpoch) {
       const unresolved = Object.values(store.getState().optimisticSends || {}).filter(send => ['queued','dispatched','indeterminate'].includes(send.status));
-      for (const id of new Set(unresolved.map(send => send.stream_id))) { const result = await cc.requestStreamEvents({ streamId:id, limit:1 }); if (!result?.ok) return; }
-      if (cc.webConnectionState?.()?.epoch === recoveryEpoch) { store.webHostReady?.(recoveryEpoch); recoveryEpoch = null; }
+      for (const id of new Set(unresolved.map(send => send.stream_id))) {
+        if (!(await historyReads.recoverSend(id))?.ok) return;
+      }
+      if (cc.webConnectionState?.()?.epoch === recoveryEpoch) {
+        store.webHostReady?.(recoveryEpoch); recoveryEpoch = null;
+        const restore = reconnectThread; reconnectThread = null;
+        if (restore && !activeThread && !state.popover && state.layout === restore.layout) {
+          const scope = await cc.threadScopeGet?.();
+          if (scope?.namespace === restore.namespace && scope.connectionGeneration === String(current.epoch) && !activeThread && !state.popover && state.layout === restore.layout) {
+            ordinaryThreadLink = restore.id;
+            try { openThreads(); } finally { ordinaryThreadLink = null; }
+          }
+        }
+      }
     }
     render();
   } finally { recoveryPending = false; if (recoveryEpoch !== null && readySignals !== signal && cc.webConnectionState?.()?.open) void loadSnapshot().catch(() => {}); }
 }
-cc.onDisconnect?.(({ epoch }) => {
+cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
+  chatWindow.clearMarkers();
+  if (revoked) historyReads.loseOrigins();
+  else assistantLabels.suspend();
+  if (localNamespace) disconnectLocalThreads(localNamespace, revoked);
+  // A label over the assistant composer waits for the reconnect: only another account ends it.
+  if (addressedThread && !addressedThread.messageId) refuseAddress(addressedThread);
+  earlierAssistantReader?.close();
+  if (state.popover === 'threads') closePopover();
+  const id = threadContext?.id, namespace = activeThread?.getNamespace?.();
+  closeThread();
+  if (localNamespace) mountThreadPopover.disconnect(window, localNamespace, revoked);
+  reconnectThread = !revoked && id && namespace ? { id, namespace, layout: state.layout } : null;
   recoveryEpoch = null;
+  // The session list stops being current before the cards hear of the drop.
   inventoryIds = null;
-  laneInventoryCurrent = false;
+  setListCurrent(false);
+  for (const card of Object.values(cards)) card.setConnected(false);
+  invalidateLaneInventory();
+  laneFeed.disconnect();
+  // The host socket dropped with no connected:false frame: slices are read again once the reconnect snapshot arrives.
+  laneReads.disconnected();
   laneConnection.connected = false;
   laneConnection.stateVersion = null;
   historyReads.setConnected(false);
   lanesControl?.render();
   store.webHostDisconnected?.(epoch);
 });
-cc.onReconnect?.(({ epoch }) => { questionsControl?.assetFrame({ type: '__reconnect' }); recoveryEpoch = epoch; inventoryIds = null; void loadSnapshot().catch(() => {}); checkForUpdate(); });
+cc.onReconnect?.(({ epoch }) => { void askAccount(); hostedDashboards.resume(); questionsControl?.assetFrame({ type: '__reconnect' }); hostedDashboards.frame({ type: '__reconnect' }); recoveryEpoch = epoch; inventoryIds = null; for (const card of Object.values(cards)) card.setConnected(true); void loadSnapshot().catch(() => {}); checkForUpdate(); });
 const designRoute = initialDesignRoute(window, 'workspace');
 if (designRoute) openDesign(designRoute.target);
 else syncLayout();
@@ -1402,4 +2089,6 @@ document.addEventListener('visibilitychange', paintChatStatus);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 document.addEventListener('selectionchange', () => { if (transcripts.some(transcript => paneFor(transcript).deferred && !selecting(transcript))) render(); });
 shellBridge?.bind();
-void loadSnapshot().catch(() => render());
+// Before the first answer the connection is not open yet, and a pong does not come on every connection.
+void loadSnapshot().catch(() => render()).then(askAccount);
+setInterval(askAccount, 30 * 1000);

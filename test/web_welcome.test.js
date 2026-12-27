@@ -6,13 +6,14 @@ const { once } = require('node:events');
 const { WebSocketServer } = require('ws');
 const { chromium } = require('playwright');
 const { withProfileHost, temp, writeProfile } = require('./fixtures/identity_host.cjs');
-const { headlessChromeArgs } = require('./e2e/lib/chrome_launch.cjs');
+const { headlessChromeArgs } = require('./e2e/lib/local_chrome.cjs');
 
 test('the browser classifies the daemon welcome through the live host bridge', async t => {
   const daemon = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(daemon, 'listening');
   t.after(() => new Promise(resolve => daemon.close(resolve)));
-  const browser = await chromium.launch({ headless: true, args: headlessChromeArgs([], { playwright: true }) });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PENTACLE_CHROME || undefined,
+    args: headlessChromeArgs([], { playwright: true }) });
   t.after(() => browser.close());
   let range, hellos;
   daemon.on('connection', socket => {
@@ -27,7 +28,7 @@ test('the browser classifies the daemon welcome through the live host bridge', a
     });
   });
   for (const [min, max, error, notice] of [
-    [3, 3, 'app_too_old', 'Update Pentacle desktop.'],
+    [3, 3, 'app_too_old', 'Update Pentacle Web.'],
     [1, 1, 'daemon_too_old', 'Update the daemon.'],
     [2, undefined, 'operator_auth_v2_required', ''],
     [undefined, undefined, null, ''],

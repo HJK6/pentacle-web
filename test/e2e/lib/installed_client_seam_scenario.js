@@ -43,7 +43,11 @@ async function installedClientSeam(ctx) {
   const identity = {
     schema: 'pentacle.client-seam.v1', producer_sha: pin(daemonPath()), consumer_sha: pin(consumer),
     producer_sources: Object.fromEntries(['services/chat-stream-v2/session_summary.py', 'test/e2e/lib/web_gate_daemon.py',
-      'test/e2e/lib/seed_web_gate.py'].map(file => [file, sha256(fs.readFileSync(daemonPath(file)))])),
+      'test/e2e/lib/seed_web_gate.py', 'test/e2e/lib/plus_journey_fixture.py', 'test/e2e/lib/thread_promises_fixture.py',
+      'services/chat-stream-v2/requirements.txt'].map(file => [file, sha256(fs.readFileSync(daemonPath(file)))])),
+    consumer_sources: Object.fromEntries(['test/e2e/lib/installed_client_seam_scenario.js',
+      'test/e2e/lib/thread_promises_scenario.js', 'test/e2e/lib/plus_journey_scenario.js', 'package-lock.json']
+      .map(file => [file, sha256(fs.readFileSync(path.join(consumer, file)))])),
     consumer_assets: Object.fromEntries(['bundle.js', 'chat_core.bundle.js'].map(file =>
       [file, sha256(fs.readFileSync(path.join(consumer, 'renderer/dist/web/next', file)))])),
     stream_id: STREAM, expected: { text: fixture.text, update: fixture.update },
@@ -86,7 +90,7 @@ async function installedClientSeam(ctx) {
       window.__seamSockets = [];
       window.WebSocket = function(...args) {
         const socket = new Native(...args);
-        if (String(args[0]).endsWith('/cc')) window.__seamSockets.push(socket);
+        if (String(args[0]).split('?')[0].endsWith('/cc')) window.__seamSockets.push(socket);
         return socket;
       };
       window.WebSocket.prototype = Native.prototype;
@@ -188,6 +192,8 @@ async function installedClientSeam(ctx) {
         (mode === 'legacy' ? negativeObservation.preview.length === 1 : negativeObservation.preview.length === 0)
         && JSON.stringify(negativeObservation.history) === JSON.stringify([fixture.text]), negativeObservation);
     }
+    const { checkThreadJourneys } = require('./thread_promises_scenario');
+    await checkThreadJourneys(ctx, action, wait, identity);
   } finally {
     fs.writeFileSync(capturePath, JSON.stringify(identity, null, 2));
     await Promise.all(sockets.map(socket => new Promise(resolve => {

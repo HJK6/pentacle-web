@@ -9,6 +9,8 @@ const path = require('node:path');
 const { JSDOM } = require('jsdom');
 const { createQuestions } = require('../renderer/next/questions');
 const { createQuestionNotifications } = require('../renderer/next/question_notifications');
+const { claimCapture, releaseCaptureOwner } = require('../renderer/next/composer');
+const { deferred, fakeDictation, handClock, setHidden } = require('./helpers/fake_microphone');
 
 const FIXTURE = path.join(require('./daemon-fixtures.cjs'), 'typed_cards_v1.json');
 const CARDS = JSON.parse(fs.readFileSync(FIXTURE, 'utf8')).cards;
@@ -235,7 +237,7 @@ test('the recommended option shows selected without a draft, and typing over it 
   assert.match(options[0].textContent, /RECOMMENDED/);
   assert.equal(options[1].classList.contains('is-selected'), false);
   const own = s.$('.next-question-own');
-  assert.equal(own.placeholder, 'Add a note');
+  assert.equal(own.placeholder, 'Or write your own answer');
   s.type(own, 'something else');
   assert.equal(s.$$('.next-question-option').some(option => option.classList.contains('is-selected')), false);
   assert.equal(s.$('.next-question-own').placeholder, 'Or write your own answer');
@@ -254,6 +256,121 @@ test('a selection he clicked stays when he types, and goes with the text as a no
   s.send();
   await flush();
   assert.deepEqual(s.calls[0][2], { selections: ['decline'], custom_text: 'not now', submit: true });
+});
+
+test('choice and note: tapping the suggested row makes it explicit', async t => {
+  const s = setup([notice('spend')]);
+  t.after(() => s.dispose());
+  s.open('spend');
+  const row = s.$('.next-question-option');
+  row.click();
+  s.type(s.$('.next-question-own'), 'only after review');
+  assert.equal(row.getAttribute('aria-checked'), 'true');
+  s.send();
+  await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ selections: ['approve'], custom_text: 'only after review', submit: true }]);
+});
+
+for (const [id, value] of [['routine', 'start'], ['action', 'done'], ['action-code', 'no_code']]) {
+  test(`choice and note: ${id} options wait for Send and keep edited words`, async t => {
+    const s = setup([notice(id)]);
+    t.after(() => s.dispose());
+    s.open(id);
+    const row = s.$('.next-question-option');
+    assert.ok(row, 'expected a selectable option');
+    row.click();
+    const own = s.$('.next-question-own');
+    s.type(own, 'wait');
+    row.click();
+    assert.equal(row.getAttribute('aria-checked'), 'false');
+    assert.equal(own.value, 'wait');
+    row.click();
+    s.type(own, 'wait until noon');
+    assert.equal(row.getAttribute('aria-checked'), 'true');
+    assert.equal(s.calls.length, 0);
+    s.send();
+    await flush();
+    assert.deepEqual(s.calls.map(call => call[2]), [{ selections: [value], custom_text: 'wait until noon', submit: true }]);
+  });
+}
+
+test('choice and note: an ordinary question without allow_custom takes a standalone answer', async t => {
+  const item = plain('ordinary');
+  delete item.question.allow_custom;
+  const s = setup([item]);
+  t.after(() => s.dispose());
+  s.open('ordinary');
+  const own = s.$('.next-question-own');
+  assert.ok(own, 'expected an own answer field');
+  assert.equal(s.$('.next-question-skip'), null);
+  s.type(own, 'wait');
+  s.send();
+  await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ custom_text: 'wait', submit: true }]);
+});
+
+test('older typed choices allow replies without granting Skip', async t => {
+  for (const flag of [undefined, false]) {
+    const item = notice('routine');
+    if (flag === undefined) delete item.question.allow_custom;
+    else item.question.allow_custom = flag;
+    const s = setup([item]);
+    t.after(() => s.dispose());
+    s.open('routine');
+    assert.ok(s.$('.nq-form'));
+    assert.equal(s.$('.next-question-skip'), null);
+    s.type(s.$('.next-question-own'), 'after review');
+    s.$('.next-question-option').click();
+    s.send();
+    await flush();
+    assert.deepEqual(s.calls.map(call => call[2]), [{ selections: ['start'], custom_text: 'after review', submit: true }]);
+  }
+});
+
+test('choice and note: stepping an entry keeps the other multiple choices', async t => {
+  const item = notice('decision');
+  item.question.response_mode = 'multi_choice';
+  delete item.question.card.recommended;
+  item.question.options[1].entry = { type: 'number', unit: 'h', min: 1, max: 5, step: 1, initial: 1 };
+  const s = setup([item]);
+  t.after(() => s.dispose());
+  s.open('decision');
+  s.$('.next-question-option').click();
+  s.type(s.$('.next-question-own'), 'after lunch');
+  s.$('[aria-label=Raise]').click();
+  s.send();
+  await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ selections: ['auto', 'manual'], custom_text: '2h\nafter lunch', submit: true }]);
+});
+
+test('an explicit picture choice survives typing and changing the selection', async t => {
+  const s = setup([notice('decision-pictures')]);
+  t.after(() => s.dispose());
+  s.open('decision-pictures');
+  const [first, second] = s.$$('.nq-tile');
+  first.click();
+  const own = s.$('.next-question-own');
+  assert.equal(own.placeholder, 'Add a note');
+  s.type(own, 'only the first screen');
+  assert.equal(first.getAttribute('aria-checked'), 'true');
+  second.click();
+  assert.equal(own.value, 'only the first screen');
+  s.send();
+  await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ selections: [second.dataset.optionValue], custom_text: 'only the first screen', submit: true }]);
+});
+
+test('invalid numeric input cannot be sent or silently replaced by the note', async t => {
+  const s = setup([notice('input')]);
+  t.after(() => s.dispose());
+  s.open('input');
+  s.type(s.$('.nq-input'), 'abc');
+  s.type(s.$('.next-question-own'), 'check again');
+  assert.equal(s.$('.next-question-send').disabled, true);
+  s.type(s.$('.nq-input'), '');
+  s.send();
+  await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ text: 'check again', submit: true }]);
 });
 
 test('a group draws one row with chips; its recommended chip starts selected and a chip click selects', async t => {
@@ -358,10 +475,10 @@ test('each fixture card natural answer leaves the web with its exact arguments',
     send: [s => s.send(), { selections: ['full'], submit: true }],
     limit: [s => s.send(), { selections: ['raise_90'], submit: true }],
     permission: [s => s.send(), { selections: ['read_once'], submit: true }],
-    routine: [s => s.$('.nq-routine-first').click(), { selections: ['start'], submit: true }],
+    routine: [s => { s.$('.next-question-option').click(); s.send(); }, { selections: ['start'], submit: true }],
     decision: [s => s.send(), { selections: ['auto'], submit: true }],
     'decision-pictures': [s => s.send(), { selections: ['steps'], submit: true }],
-    action: [s => s.send(), { selections: ['done'], submit: true }],
+    action: [s => { s.$('.next-question-option').click(); s.send(); }, { selections: ['done'], submit: true }],
     'action-code': [s => { s.type(s.$('.nq-input'), 'ABC-123'); s.send(); }, { custom_text: 'ABC-123', submit: true }],
     input: [s => { s.type(s.$('.nq-input'), '8'); s.send(); }, { text: '8 mm', submit: true }],
     check: [s => { s.$$('.next-question-option')[0].click(); s.send(); }, { selections: ['yes'], submit: true }],
@@ -387,8 +504,9 @@ test('an input value sends as text with a note on a second line, in the chosen u
   s.open('input');
   assert.equal(s.$('.next-question-send').textContent, 'Send');
   assert.equal(s.$('.next-question-send').disabled, true);
-  assert.equal(s.$('.next-question-own').placeholder, 'Add a note');
+  assert.equal(s.$('.next-question-own').placeholder, 'Or write your own answer');
   s.type(s.$('.nq-input'), '8');
+  assert.equal(s.$('.next-question-own').placeholder, 'Add a note');
   s.$$('.nq-seg button')[1].click();
   assert.equal(s.$('.next-question-send').textContent, 'Send 8 in');
   s.type(s.$('.next-question-own'), 'measured twice');
@@ -415,32 +533,99 @@ test('an input note with no value is sent alone, and Enter in the field sends', 
   assert.deepEqual(e.calls[0][2], { text: '12 mm', submit: true });
 });
 
-test('routine has no Skip and no text field, and the first option is the primary on the right', async t => {
+const footerWords = s => [...s.$('.nq-footer-main').children].map(node => node.textContent);
+const key = (s, element, name, extra = {}) => {
+  const event = new s.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...extra });
+  element.dispatchEvent(event);
+  return event;
+};
+
+test('routine lets an explicit refusal wait for Send', async t => {
   const s = setup([notice('routine')]);
   t.after(() => s.dispose());
   s.open('routine');
-  assert.equal(s.$('.next-question-skip'), null);
-  assert.equal(s.$('.next-question-own'), null);
-  const buttons = [...s.$('.nq-footer-main').children].map(node => node.textContent);
-  assert.deepEqual(buttons, ['Don’t start', 'Start print']);
-  s.$('.nq-routine-second').click();
+  assert.ok(s.$('.next-question-skip'));
+  assert.equal(s.$('.nq-form > .next-question-own').placeholder, 'Or write your own answer');
+  assert.deepEqual(footerWords(s), ['Skip', 'Send answer']);
+  assert.equal(s.$('.next-question-send').disabled, true);
+  s.$$('.next-question-option')[1].click();
+  assert.equal(s.calls.length, 0);
+  s.send();
   await flush();
   assert.deepEqual(s.calls[0][2], { selections: ['refuse'], submit: true });
 });
 
-test('an action card: done is the primary while the field is empty; with text the primary sends the text alone and the done option becomes a chip', async t => {
+test('routine with words typed has one Send that sends exactly those words once, and no option', async t => {
+  const s = setup([notice('routine')]);
+  t.after(() => s.dispose());
+  s.open('routine');
+  s.type(s.$('.next-question-own'), 'change the plate first');
+  assert.deepEqual(footerWords(s), ['Skip', 'Send answer']);
+  assert.equal(s.$$('.next-question-option').length, 2);
+  assert.equal(s.$('.next-question-option.is-selected'), null);
+  const primary = s.$('.next-question-send');
+  assert.equal(primary.disabled, false);
+  primary.click();
+  primary.click();
+  await flush();
+  assert.equal(s.calls.length, 1);
+  assert.deepEqual(s.calls[0][2], { custom_text: 'change the plate first', submit: true });
+});
+
+test('routine: Enter sends the typed words once, and Shift+Enter or an empty field sends nothing', async t => {
+  const s = setup([notice('routine')]);
+  t.after(() => s.dispose());
+  s.open('routine');
+  const own = s.$('.next-question-own');
+  key(s, own, 'Enter');
+  s.type(own, '   ');
+  key(s, own, 'Enter');
+  assert.deepEqual(footerWords(s), ['Skip', 'Send answer']);
+  assert.equal(s.$('.next-question-send').disabled, true);
+  s.type(own, 'wait an hour');
+  key(s, own, 'Enter', { shiftKey: true });
+  key(s, own, 'Enter', { repeat: true });
+  key(s, own, 'Enter', { isComposing: true });
+  await flush();
+  assert.equal(s.calls.length, 0);
+  key(s, own, 'Enter');
+  key(s, own, 'Enter');
+  await flush();
+  assert.equal(s.calls.length, 1);
+  assert.deepEqual(s.calls[0][2], { custom_text: 'wait an hour', submit: true });
+});
+
+test('routine: clearing the field leaves no implicit choice', async t => {
+  const s = setup([notice('routine')]);
+  t.after(() => s.dispose());
+  s.open('routine');
+  s.type(s.$('.next-question-own'), 'no');
+  s.type(s.$('.next-question-own'), '');
+  assert.deepEqual(footerWords(s), ['Skip', 'Send answer']);
+  assert.equal(s.$('.next-question-send').disabled, true);
+  s.$('.next-question-option').click();
+  s.send();
+  await flush();
+  assert.deepEqual(s.calls[0][2], { selections: ['start'], submit: true });
+});
+
+test('a review card still has no own-answer field beside its buttons', async t => {
+  const s = setup([notice('review')]);
+  t.after(() => s.dispose());
+  s.open('review');
+  assert.equal(s.$('.nq-form > .next-question-own'), null);
+});
+
+test('an action card sends text alone unless the user explicitly selects done', async t => {
   const s = setup([notice('action')]);
   t.after(() => s.dispose());
   s.open('action');
   const primary = () => s.$('.next-question-send');
-  assert.equal(primary().textContent, 'Unlocked');
-  assert.equal(primary().disabled, false);
+  assert.equal(primary().disabled, true);
   assert.ok(s.$('.next-question-skip'));
-  assert.equal(s.$('.nq-answer-chips').hidden, true);
   s.type(s.$('.next-question-own'), 'partly');
   assert.equal(primary().textContent, 'Send answer');
-  const chip = s.$('.nq-answer-chips .nq-chip');
-  assert.equal(chip.textContent, 'Unlocked');
+  assert.equal(s.$('.next-question-option-label').textContent, 'Unlocked');
   primary().click();
   await flush();
   assert.deepEqual(s.calls[0][2], { custom_text: 'partly', submit: true });
@@ -448,12 +633,13 @@ test('an action card: done is the primary while the field is empty; with text th
   t.after(() => t2.dispose());
   t2.open('action');
   t2.type(t2.$('.next-question-own'), 'mostly');
-  t2.$('.nq-answer-chips .nq-chip').click();
+  t2.$('.next-question-option').click();
+  t2.send();
   await flush();
   assert.deepEqual(t2.calls[0][2], { selections: ['done'], custom_text: 'mostly', submit: true });
 });
 
-test('an action card with a code field: Paste, chips send alone, Send code needs a code', async t => {
+test('a code is exclusive with a note or selection, including pasted input', async t => {
   let clip = 'PASTED-1';
   const s = setup([notice('action-code')]);
   t.after(() => s.dispose());
@@ -465,20 +651,49 @@ test('an action card with a code field: Paste, chips send alone, Send code needs
   q.control.update({ notifications: [notice('action-code')] });
   q.open('action-code');
   assert.equal(q.$('.nq-paste').textContent, 'Paste');
-  assert.equal(q.$('.next-question-own'), null);
+  assert.ok(q.$('.next-question-own'));
   assert.equal(q.$('.next-question-send').textContent, 'Send code');
   assert.equal(q.$('.next-question-send').disabled, true);
   q.$('.nq-paste').click();
   await flush();
   assert.equal(q.$('.nq-input').value, 'PASTED-1');
   q.type(q.$('.nq-input'), 'typed-code');
-  q.$('.nq-chip').click();
+  assert.equal(q.$('.next-question-option').disabled, true);
+  assert.equal(q.$('.next-question-own').disabled, true);
+  assert.equal(q.$('.next-question-own').value, '');
+  q.type(q.$('.nq-input'), '');
+  q.$('.next-question-option').click();
+  assert.equal(q.$('.nq-input').disabled, true);
+  assert.equal(q.$('.nq-paste').disabled, true);
+  q.send();
   await flush();
   assert.deepEqual(q.calls[0][2], { selections: ['no_code'], submit: true });
   const r = setup([notice('action-code')]);
   t.after(() => r.dispose());
   r.open('action-code');
   assert.equal(r.$('.nq-paste'), null, 'no clipboard read in this browser, so no Paste');
+  r.type(r.$('.next-question-own'), 'I need another link');
+  assert.equal(r.$('.nq-input').disabled, true);
+  r.send();
+  await flush();
+  assert.deepEqual(r.calls.map(call => call[2]), [{ custom_text: 'I need another link', submit: true }]);
+});
+
+test('a pending code paste cannot replace a subsequent reply', async t => {
+  const s = setup([notice('action-code')]);
+  t.after(() => s.dispose());
+  let finish;
+  Object.defineProperty(s.window.navigator, 'clipboard', { value: { readText: () => new Promise(resolve => { finish = resolve; }) } });
+  s.control.update({ notifications: [notice('action-code')] });
+  s.open('action-code');
+  s.$('.nq-paste').click();
+  s.type(s.$('.next-question-own'), 'still waiting');
+  finish('example');
+  await flush();
+  assert.equal(s.$('.nq-input').value, '');
+  s.send();
+  await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ custom_text: 'still waiting', submit: true }]);
 });
 
 test('Skip sends the skip text, an own answer over the options sends no selection', async t => {
@@ -608,9 +823,233 @@ test('pictures are read once per blob and a failed read leaves the card answerab
   s.open('routine');
   await flush();
   assert.equal(reads.length, before, 'a failed read is kept for the page, not repeated on every redraw');
-  s.$('.nq-routine-first').click();
+  s.$('.next-question-option').click();
+  s.send();
   await flush();
   assert.equal(s.calls.length, 1);
+});
+
+// A card whose pictures load, in a page whose dialog opens as a modal one (JSDOM has no showModal).
+async function pictureSetup(t, id, { cc = {}, item = notice(id) } = {}) {
+  const s = setup([item], { cc: { chatFetchBlob: async () => ({ ok: true, content_b64: 'AAAA' }), ...cc } });
+  s.window.HTMLDialogElement.prototype.showModal = function showModal() {
+    this.returnTo = this.ownerDocument.activeElement;
+    this.open = true; this.modal = true; this.querySelector('button').focus();
+  };
+  s.window.HTMLDialogElement.prototype.close = function close() {
+    assert.ok(this.isConnected);
+    this.open = false; this.modal = false; this.returnTo.focus();
+  };
+  t.after(() => s.dispose());
+  s.open(id);
+  await flush();
+  return s;
+}
+const viewer = s => s.$('dialog.slot-chat-image-viewer');
+
+test('a click on a card picture opens it large; its close button closes it, focus returns and the draft is kept', async t => {
+  const s = await pictureSetup(t, 'routine');
+  s.type(s.$('.next-question-own'), 'not this plate');
+  const picture = s.$('.nq-pic');
+  assert.equal(picture.getAttribute('role'), 'button');
+  assert.equal(picture.tabIndex, 0);
+  picture.click();
+  assert.equal(viewer(s).modal, true, 'the page behind is out of reach');
+  assert.equal(viewer(s).getAttribute('aria-label'), picture.getAttribute('aria-label'));
+  const large = viewer(s).querySelector('.slot-chat-image-viewer-img');
+  assert.equal(large.src, picture.querySelector('img').src);
+  assert.equal(large.alt, picture.getAttribute('aria-label'));
+  large.click();
+  assert.ok(viewer(s), 'a click on the picture itself keeps it open');
+  viewer(s).querySelector('.slot-chat-image-viewer-close').click();
+  assert.equal(viewer(s), null);
+  assert.equal(s.document.activeElement, picture);
+  assert.equal(s.$('.next-question-own').value, 'not this plate');
+  assert.equal(s.calls.length, 0);
+});
+
+for (const name of ['Enter', ' ']) {
+  test(`${JSON.stringify(name)} on a card picture opens it large, and Escape closes it and nothing else`, async t => {
+    const s = await pictureSetup(t, 'routine');
+    const outside = [];
+    s.document.addEventListener('keydown', event => outside.push(event.key));
+    const picture = s.$('.nq-pic');
+    picture.focus();
+    assert.equal(key(s, picture, name).defaultPrevented, true);
+    assert.equal(viewer(s).open, true);
+    outside.length = 0;
+    assert.equal(key(s, viewer(s).querySelector('button'), 'Escape').defaultPrevented, true);
+    assert.equal(viewer(s), null);
+    assert.deepEqual(outside, [], 'the page does not also act on the Escape');
+    assert.equal(s.document.activeElement, picture);
+  });
+}
+
+test('a press on the large picture does not take the focus out of the viewer', async t => {
+  const s = await pictureSetup(t, 'routine');
+  s.$('.nq-pic').click();
+  const press = element => {
+    const event = new s.window.MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(press(viewer(s).querySelector('img')), true);
+  assert.equal(press(viewer(s).querySelector('button')), false, 'the close button takes a press as ever');
+});
+
+for (const name of ['Enter', ' ']) {
+  test(`a held ${JSON.stringify(name)} neither opens the picture again nor presses the close button`, async t => {
+    const s = await pictureSetup(t, 'routine');
+    const picture = s.$('.nq-pic');
+    const held = key(s, picture, name, { repeat: true });
+    assert.equal(viewer(s), null, 'a repeat opens nothing');
+    assert.equal(held.defaultPrevented, true, 'and scrolls nothing');
+    key(s, picture, name);
+    const close = viewer(s).querySelector('button');
+    assert.equal(key(s, close, name, { repeat: true }).defaultPrevented, true, 'a repeat does not press the button');
+    assert.equal(key(s, close, name).defaultPrevented, false, 'a fresh press still does');
+    key(s, close, 'Escape');
+    assert.equal(viewer(s), null, 'Escape closes as before');
+  });
+}
+
+test('the backdrop and a cancel close the picture, and neither reaches the page', async t => {
+  const s = await pictureSetup(t, 'routine');
+  const outside = [];
+  for (const type of ['click', 'pointerdown']) s.document.addEventListener(type, () => outside.push(type));
+  s.$('.nq-pic').click();
+  outside.length = 0;
+  viewer(s).dispatchEvent(new s.window.Event('pointerdown', { bubbles: true }));
+  viewer(s).click();
+  assert.equal(viewer(s), null);
+  assert.deepEqual(outside, []);
+  s.$('.nq-pic').click();
+  viewer(s).dispatchEvent(new s.window.Event('cancel', { cancelable: true }));
+  assert.equal(viewer(s), null);
+});
+
+test('focus returns to the same picture when the card was redrawn under the viewer', async t => {
+  const s = await pictureSetup(t, 'routine');
+  const picture = s.$('.nq-pic');
+  picture.click();
+  s.control.update({ notifications: [notice('routine', { notification: { body: 'Refreshed body' } })] });
+  await flush();
+  assert.equal(picture.isConnected, false);
+  key(s, viewer(s).querySelector('button'), 'Escape');
+  assert.equal(s.document.activeElement, s.$('.nq-pic'));
+});
+
+test('Escape closes the modal before removal and picture focus survives the next redraw', async t => {
+  const s = await pictureSetup(t, 'routine');
+  const words = s.$('.next-question-own');
+  words.focus();
+  s.type(words, 'after review');
+  s.$('.nq-page').scrollTop = 51;
+  const picture = s.$('.nq-pic');
+  picture.click();
+  const dialog = viewer(s);
+  assert.equal(dialog.returnTo, picture);
+  key(s, dialog.querySelector('button'), 'Escape');
+  assert.equal(dialog.open, false);
+  assert.equal(s.document.activeElement, picture);
+  s.control.update({ notifications: [notice('routine')] });
+  await flush();
+  assert.equal(picture.isConnected, false);
+  assert.equal(s.document.activeElement, s.$('.nq-pic'));
+  assert.equal(s.$('.nq-page').scrollTop, 51);
+  assert.equal(s.$('.next-question-own').value, 'after review');
+  const refreshed = s.$('.nq-pic');
+  const update = { notifications: [notice('routine')] };
+  s.control.update(update);
+  s.control.update(update);
+  await flush();
+  assert.equal(refreshed.isConnected, false);
+  assert.equal(s.document.activeElement, s.$('.nq-pic'));
+  assert.equal(s.$('.nq-page').scrollTop, 51);
+  assert.equal(s.$('.next-question-own').value, 'after review');
+  s.control.update(update);
+  s.$('.next-question-own').focus();
+  await flush();
+  assert.equal(s.document.activeElement, s.$('.next-question-own'));
+});
+
+test('a different question using the same image never takes focus from a closed viewer', async t => {
+  const s = await pictureSetup(t, 'routine');
+  const original = s.$('.nq-pic');
+  original.click();
+  const replacement = notice('routine', {
+    question: { question_id: 'q-other' }, notification: { notification_id: 'notice-other' },
+  });
+  s.control.update({ notifications: [replacement] });
+  s.control.showQuestion('q-other');
+  await flush();
+  const other = s.$('.nq-pic');
+  assert.equal(original.isConnected, false);
+  assert.equal(other.dataset.openPicture, original.dataset.openPicture);
+  key(s, viewer(s).querySelector('button'), 'Escape');
+  assert.notEqual(s.document.activeElement, other);
+});
+
+test('the same picture on a second surface never substitutes for the closed card', async t => {
+  const s = await pictureSetup(t, 'routine');
+  s.control.mountList(s.$('#lane'));
+  await flush();
+  const opener = s.$('#card .nq-pic');
+  opener.click();
+  s.$('#card .nq-back').click();
+  await flush();
+  assert.equal(opener.isConnected, false);
+  const duplicate = s.$('#lane .nq-pic');
+  assert.equal(duplicate.dataset.openPicture, opener.dataset.openPicture);
+  key(s, viewer(s).querySelector('button'), 'Escape');
+  assert.notEqual(s.document.activeElement, duplicate);
+});
+
+test('an image block opens on any kind of card', async t => {
+  const item = notice('spend');
+  item.question.card.blocks = [{ type: 'image', blob: { sha: SHA(4), mime: 'image/png', bytes: 1 }, alt: 'The receipt' }];
+  const s = await pictureSetup(t, 'spend', { item });
+  s.$('.nq-pic').click();
+  assert.equal(viewer(s).getAttribute('aria-label'), 'The receipt');
+});
+
+test('a picture option still chooses, and the larger picture under the options opens', async t => {
+  const s = await pictureSetup(t, 'decision-pictures');
+  s.$$('.nq-tile')[2].querySelector('.next-question-picture').click();
+  await flush();
+  assert.equal(viewer(s), null);
+  assert.equal(s.$$('.nq-tile')[2].classList.contains('is-selected'), true);
+  assert.equal(s.$('.nq-tile [data-open-picture]'), null);
+  const big = s.$('.nq-big-pic');
+  big.click();
+  assert.equal(viewer(s).getAttribute('aria-label'), big.getAttribute('aria-label'));
+});
+
+test('a review picture opens no viewer', async t => {
+  const s = await pictureSetup(t, 'review');
+  assert.equal(s.$('.nq-shot [data-open-picture], .nq-strip [data-open-picture]'), null);
+  s.$('.nq-shot .next-question-picture').click();
+  assert.equal(viewer(s), null);
+});
+
+for (const [state, chatFetchBlob] of [['loading', () => new Promise(() => {})], ['failed', async () => ({ ok: false })]]) {
+  test(`a picture that is ${state} does not open`, async t => {
+    const s = await pictureSetup(t, 'routine', { cc: { chatFetchBlob } });
+    const picture = s.$('.nq-pic');
+    assert.equal(picture.getAttribute('role'), 'img');
+    assert.equal(picture.hasAttribute('tabindex'), false);
+    picture.click();
+    key(s, picture, 'Enter');
+    assert.equal(viewer(s), null);
+  });
+}
+
+test('the picture viewer, a picture that opens and the shared Send have style rules', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'next', 'style.css'), 'utf8');
+  for (const selector of ['.next-question-picture[role=button]{cursor:zoom-in}', '.next-question-picture[role=button]:focus-visible{',
+    '.slot-chat-image-viewer{', '.slot-chat-image-viewer[open]{', '.slot-chat-image-viewer-img{', '.slot-chat-image-viewer-close{', '.nq-footer .next-question-send{']) {
+    assert.ok(css.includes(selector), `${selector} has no rule in style.css`);
+  }
 });
 
 // ---------------------------------------------------------------- the review card
@@ -684,7 +1123,7 @@ test('clicking the picture opens that screen in Design beside the card; stepping
   s.$('.nq-shot').click();
   await flush();
   const set = design.screens.map(screen => screen.view_id);
-  assert.deepEqual(bridge.calls.open.at(-1), { project_id: design.project_id, design_id: design.design_id, view_ids: set, view_id: design.screens[1].view_id });
+  assert.deepEqual(bridge.calls.open.at(-1), { project_id: design.project_id, design_id: design.design_id, revision_id: design.revision_id, view_ids: set, view_id: design.screens[1].view_id });
   assert.deepEqual(bridge.calls.context.at(-1), { review: item.question.question_id });
   s.$$('.nq-nav-button')[1].click();
   assert.equal(bridge.calls.open.at(-1).view_id, design.screens[2].view_id);
@@ -721,27 +1160,31 @@ test('Design closes when the question is answered, left, or sent to Later, only 
   assert.equal(again.bridge.calls.close, 1);
 });
 
-test('a newer revision shows the line, opens the board without a view, and does not move Design', async t => {
+test('a newer revision shows the line and the review opens and steps through the saved revision', async t => {
   const { s, bridge, item } = reviewSetup(t, { fresh: false, current: false });
   const design = item.question.card.design;
   assert.equal(s.$('.nq-stale').textContent, `A newer version has been published. These pictures are ${design.label}.`);
-  assert.equal(s.$('.nq-shot-chip').textContent, 'Open the newer version');
+  assert.equal(s.$('.nq-shot-chip').textContent, 'Open reviewed version');
   s.$('.nq-shot').click();
   await flush();
-  assert.deepEqual(bridge.calls.open.at(-1), { project_id: design.project_id, design_id: design.design_id });
+  assert.deepEqual(bridge.calls.open.at(-1), { project_id: design.project_id, design_id: design.design_id, revision_id: design.revision_id,
+    view_ids: design.screens.map(screen => screen.view_id), view_id: design.screens[0].view_id });
   const before = bridge.calls.open.length;
   s.$$('.nq-nav-button')[1].click();
-  assert.equal(bridge.calls.open.length, before);
+  assert.equal(bridge.calls.open.length, before + 1);
+  assert.equal(bridge.calls.open.at(-1).revision_id, design.revision_id);
+  assert.equal(bridge.calls.open.at(-1).view_id, design.screens[1].view_id);
 });
 
-test('the card opens its review as a set when the re-read gives true, null or absent, and without one when it gives false', async t => {
-  for (const [fresh, set] of [[true, true], [null, true], ['absent', true], [false, false]]) {
+test('the card opens its saved review set regardless of the re-read current flag', async t => {
+  for (const fresh of [true, null, 'absent', false]) {
     const { s, bridge, item } = reviewSetup(t, { fresh, current: true });
     s.$('.nq-shot').click();
     await flush();
     const ids = item.question.card.design.screens.map(screen => screen.view_id);
-    assert.deepEqual(bridge.calls.open.at(-1).view_ids, set ? ids : undefined, String(fresh));
-    assert.equal(bridge.calls.open.at(-1).view_id, set ? ids[0] : undefined, String(fresh));
+    assert.deepEqual(bridge.calls.open.at(-1).view_ids, ids, String(fresh));
+    assert.equal(bridge.calls.open.at(-1).view_id, ids[0], String(fresh));
+    assert.equal(bridge.calls.open.at(-1).revision_id, item.question.card.design.revision_id);
   }
 });
 
@@ -753,7 +1196,7 @@ test('a missing flag becomes false after the re-read at the click; a failed re-r
   stale.s.$('.nq-shot').click();
   await flush();
   assert.equal(stale.s.$('.nq-stale').hidden, false);
-  assert.equal(stale.bridge.calls.open.at(-1).view_id, undefined);
+  assert.equal(stale.bridge.calls.open.at(-1).view_id, stale.item.question.card.design.screens[0].view_id);
 
   const failed = reviewSetup(t, { fresh: 'fail', current: true });
   failed.s.$('.nq-shot').click();
@@ -774,6 +1217,7 @@ function dictation(t, { text = 'move the filter', fail = false, reading = { leve
     start: async () => { log.push('start'); },
     stop: () => { log.push('stop'); return new Promise((resolve, reject) => { resolveStop = () => (fail ? reject(new Error('no speech')) : resolve(text)); }); },
     cancel: async () => { log.push('cancel'); },
+    take: lost => { controller.onHandoff = lost; return controller; },
     poll: () => reading,
     finish: () => resolveStop(),
     log,
@@ -788,6 +1232,21 @@ async function recordFeedback(s, typed = '') {
   s.$('.nq-mic').click();
   await flush();
 }
+
+test('choice and note: design feedback can explicitly include the option without claiming approval', async t => {
+  const { s } = reviewSetup(t, { fresh: true });
+  s.$('.nq-footer-main .nq-secondary').click();
+  s.type(s.$('.nq-feedback-text'), 'after revision');
+  const choice = s.$('.nq-feedback .next-question-option');
+  assert.ok(choice, 'expected optional choice in feedback');
+  choice.click();
+  s.type(s.$('.nq-feedback-text'), 'after one revision');
+  assert.equal(s.calls.length, 0);
+  s.$('.nq-feedback-send').click();
+  await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ selections: ['approve'], custom_text: 'after one revision', submit: true }]);
+  assert.doesNotMatch(s.$('.next-question-sent-label')?.textContent || '', /Approved/);
+});
 
 test('feedback: Send feedback waits for text, sends the text alone, and no mic is shown where the browser cannot record', async t => {
   const { s } = reviewSetup(t, { fresh: true, extra: { options: { dictation: { supported: () => false } } } });
@@ -1076,3 +1535,420 @@ test('a malformed card is drawn with today\'s form and stays answerable', async 
   await flush();
   assert.deepEqual(s.calls[0][2], { selections: ['approve'], submit: true });
 });
+
+test('shared thread Chat mounts only exact current-thread question cards and checks authority before answering', async t => {
+  const { mountChat } = require('../renderer/next/chat');
+  const review = notice('review'), unrelated = plain('elsewhere', 'Another thread');
+  const s = setup([review, unrelated]);
+  t.after(() => s.dispose());
+  const host = s.document.createElement('div');
+  s.document.getElementById('lane').append(host);
+  const chat = mountChat(host);
+  t.after(() => chat.destroy());
+  const target = { id: review.question.question_id, notificationId: review.notification_id, revisionId: review.question.card.design.revision_id };
+  let authorized = false, checks = 0;
+  const verify = async (candidate, threadId) => { assert.deepEqual(candidate, target); assert.equal(threadId, 'fixture-thread'); checks++; return authorized; };
+  const context = questions => ({ threadId: 'fixture-thread', questions, verify });
+  chat.setQuestions(s.control, context([{ ...target, notificationId: 'mismatch' }]));
+  assert.equal(s.$('#lane .next-question-card'), null);
+  chat.setQuestions(s.control, context([]));
+  assert.equal(s.$('#lane .next-question-card'), null);
+  chat.setQuestions(s.control, context([target]));
+  assert.equal(s.$('#lane .next-question-card').dataset.questionId, target.id);
+  assert.equal(s.$$('#lane .next-question-card').length, 1);
+  assert.doesNotMatch(s.$('#lane').textContent, /Another thread/);
+  s.$('#lane .nq-approve').click(); await flush();
+  assert.equal(checks, 1);
+  assert.equal(s.calls.length, 0, 'lost binding refuses the same existing card action');
+  authorized = true;
+  s.$('#lane .nq-approve').click(); await flush();
+  assert.equal(checks, 2);
+  assert.equal(s.calls.length, 1);
+  assert.equal(s.calls[0][0], review.notification_id);
+  assert.deepEqual(s.calls[0][2], { selections: ['approve'], submit: true });
+  chat.clearQuestions();
+  assert.equal(s.$('#lane .next-question-card'), null);
+  assert.ok(s.$('#card'), 'the existing Questions surface keeps its own context');
+});
+
+test('QA history: thread-owned Design answer cannot send a different notification than its exact guard', async t => {
+  const { mountChat }=require('../renderer/next/chat');
+  const review=notice('review'), bridge=design();
+  const s=setup([review],{design:bridge});
+  t.after(()=>s.dispose());
+  const host=s.document.createElement('div');
+  s.document.getElementById('lane').append(host);
+  const chat=mountChat(host);
+  t.after(()=>chat.destroy());
+  const target={id:review.question.question_id,notificationId:review.notification_id,revisionId:review.question.card.design.revision_id};
+  const checks=[];
+  chat.setQuestions(s.control,{threadId:'fixture-thread',questions:[target],verify:async(candidate,threadId)=>{
+    checks.push([candidate.notificationId,candidate.revisionId,threadId]);
+    // The independently scoped status still proves exactly the original notification.
+    return JSON.stringify(candidate)===JSON.stringify(target)&&threadId==='fixture-thread';
+  }});
+  s.$('#lane .nq-shot').click();
+  await flush();
+  assert.equal(bridge.showing()?.owner?.id,target.id);
+  assert.equal(bridge.showing()?.revision_id,target.revisionId);
+  const dashboard=s.document.createElement('div');s.document.body.append(dashboard);
+  const bar=s.control.mountDesignAnswer(dashboard,target.id,{origin:'card'});
+  assert.ok(bar);t.after(()=>bar.destroy());
+  // The notification store advances independently; the selected thread's exact status still confirms the old one.
+  const replacement=structuredClone(review);replacement.notification_id='notice-replacement';
+  s.control.update({notifications:[replacement]});
+  assert.equal(s.$('#lane .next-question-card'),null,'replacement no longer matches scoped target');
+  dashboard.querySelector('.design-answer-approve').click();
+  await flush();
+  console.log('Design guarded identity versus actual resolve:',{checks,calls:s.calls.map(x=>x[0]),shown:bridge.showing()?.revision_id});
+  assert.equal(s.calls.length,0,'stale Design answer must not resolve a notification outside the exact scoped guard');
+});
+
+test('QA history: thread-owned review dashboard closes when question context is revoked', async t => {
+  const {mountChat}=require('../renderer/next/chat');
+  const review=notice('review'),bridge=design();
+  const s=setup([review],{design:bridge});t.after(()=>s.dispose());
+  const host=s.document.createElement('div');s.document.getElementById('lane').append(host);
+  const chat=mountChat(host);t.after(()=>chat.destroy());
+  let authorized=true;
+  const target={id:review.question.question_id,notificationId:review.notification_id,revisionId:review.question.card.design.revision_id};
+  chat.setQuestions(s.control,{threadId:'fixture-thread',questions:[target],verify:async()=>authorized});
+  s.$('#lane .nq-shot').click();await flush();
+  assert.equal(bridge.showing()?.owner?.id,target.id);
+  authorized=false;chat.clearQuestions();await flush();
+  assert.equal(s.$('#lane .next-question-card'),null);
+  console.log('Thread review after context revoke',{showing:bridge.showing()?.owner,closes:bridge.calls.close});
+  assert.equal(bridge.showing(),null,'leave thread-owned review when scoped context is revoked');
+});
+
+test('QA control: exact thread-owned dashboard and inline card share one answer in flight', async t => {
+  const {mountChat}=require('../renderer/next/chat');
+  const review=notice('review'),bridge=design();
+  const s=setup([review],{design:bridge});t.after(()=>s.dispose());
+  const host=s.document.createElement('div');s.document.getElementById('lane').append(host);
+  const chat=mountChat(host);t.after(()=>chat.destroy());
+  let answerGate=false,release;
+  const target={id:review.question.question_id,notificationId:review.notification_id,revisionId:review.question.card.design.revision_id};
+  chat.setQuestions(s.control,{threadId:'fixture-thread',questions:[target],verify:candidate=>{
+    assert.deepEqual(candidate,target);
+    return answerGate?new Promise(resolve=>{release=resolve;}):Promise.resolve(true);
+  }});
+  s.$('#lane .nq-shot').click();await flush();
+  assert.equal(bridge.showing()?.owner?.id,target.id);
+  const dashboard=s.document.createElement('div');s.document.body.append(dashboard);
+  const bar=s.control.mountDesignAnswer(dashboard,target.id,{origin:'card'});assert.ok(bar);t.after(()=>bar.destroy());
+  answerGate=true;
+  dashboard.querySelector('.design-answer-approve').click();
+  assert.equal(typeof release,'function');
+  dashboard.querySelector('.design-answer-approve').click();
+  s.$('#lane .nq-approve')?.click();
+  assert.equal(s.calls.length,0);
+  release(true);await flush();
+  assert.deepEqual(s.calls.map(args=>args[0]),[target.notificationId]);
+});
+
+// ---------------------------------------------------------------- a hidden page records and answers nothing
+function hiddenSetup(t) {
+  const voice = fakeDictation();
+  const { s } = reviewSetup(t, { fresh: true, extra: { options: { dictation: voice } } });
+  voice.watch(s.document);
+  return { s, voice, tracks: () => voice.microphone.opened.map(track => track.stopped),
+    box: () => [s.$('.nq-fb').hidden, s.$('.nq-feedback-text').value, s.$('.nq-feedback-error').textContent] };
+}
+
+for (const step of ['open', 'resume']) {
+  test(`feedback: a recording does not start in a hidden page (${step})`, async t => {
+    const { s, voice, tracks, box } = hiddenSetup(t);
+    const held = voice.microphone.media[step] = deferred();
+    await recordFeedback(s, 'typed');
+    assert.equal(voice.listeners(), 1);
+    setHidden(s.document, true); await flush();
+    assert.deepEqual(tracks(), [step === 'resume']);
+    held.resolve(); await flush();
+    setHidden(s.document, false); await flush();
+    assert.deepEqual(tracks(), [true]);
+    assert.deepEqual(voice.microphone.recorders, []);
+    assert.deepEqual(box(), [false, 'typed', 'Recording did not start because the page was hidden.']);
+    assert.equal(s.calls.length, 0); assert.equal(voice.listeners(), 0);
+    voice.microphone.media[step] = null;
+    s.$('.nq-mic').click(); await flush();
+    assert.equal(voice.recording, true, 'the next recording starts');
+  });
+}
+
+test('feedback: a page that is visible again before the microphone opens records as before', async t => {
+  const { s, voice } = hiddenSetup(t);
+  const held = voice.microphone.media.open = deferred();
+  await recordFeedback(s);
+  setHidden(s.document, true); setHidden(s.document, false);
+  held.resolve(); await flush();
+  assert.equal(voice.recording, true);
+  setHidden(s.document, false); await flush();
+  assert.equal(voice.recording, true, 'a visible page ends nothing');
+  assert.equal(s.$('.nq-feedback-error').hidden, true);
+});
+
+test('feedback: a stream that ended while audio started stays ended when the page is back at once', async t => {
+  const { s, voice, tracks, box } = hiddenSetup(t);
+  const held = voice.microphone.media.resume = deferred();
+  await recordFeedback(s, 'typed');
+  setHidden(s.document, true); setHidden(s.document, false);
+  held.resolve(); await flush();
+  assert.deepEqual(tracks(), [true]);
+  assert.deepEqual(box(), [false, 'typed', 'Recording did not start because the page was hidden.']);
+});
+
+test('feedback: a recording cancelled while the microphone opens never starts and says nothing', async t => {
+  const { s, voice, tracks, box } = hiddenSetup(t);
+  const held = voice.microphone.media.open = deferred();
+  await recordFeedback(s, 'typed');
+  s.$('.nq-feedback .next-voice-cancel').click(); await flush();
+  held.resolve(); await flush();
+  assert.deepEqual(tracks(), [true]);
+  assert.deepEqual(voice.microphone.recorders, []);
+  assert.deepEqual(box(), [false, 'typed', '']);
+});
+
+test('feedback: hiding the page ends a recording, and its words wait behind the typed text', async t => {
+  const { s, voice, tracks, box } = hiddenSetup(t);
+  await recordFeedback(s, 'Also:');
+  setHidden(s.document, true); await flush();
+  assert.deepEqual(tracks(), [true]); assert.equal(voice.listeners(), 0);
+  voice.say('move the filter'); await flush();
+  assert.equal(s.calls.length, 0, 'a hidden page answers nothing');
+  setHidden(s.document, false); await flush();
+  assert.deepEqual(box(), [false, 'Also:\nmove the filter', '']);
+  assert.equal(s.calls.length, 0);
+  s.$('.nq-feedback-send').click(); await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ custom_text: 'Also:\nmove the filter', submit: true }]);
+});
+
+test('feedback: words that cannot be read after hiding leave the typed text and the usual error', async t => {
+  const { s, voice, box } = hiddenSetup(t);
+  await recordFeedback(s, 'typed');
+  setHidden(s.document, true); await flush();
+  voice.lose(); await flush();
+  assert.deepEqual(box(), [false, 'typed', 'The recording could not be transcribed.']);
+  assert.equal(s.calls.length, 0);
+});
+
+test('feedback: words that come after the question was left or cancelled go nowhere', async t => {
+  for (const leave of ['.nq-back', '.nq-feedback-cancel', '.nq-feedback .next-voice-cancel']) {
+    const { s, voice } = hiddenSetup(t);
+    await recordFeedback(s, 'typed');
+    setHidden(s.document, true); await flush();
+    s.$(leave).click(); await flush();
+    voice.say('too late'); await flush();
+    setHidden(s.document, false);
+    if (leave === '.nq-back') s.open('review');
+    if (leave === '.nq-feedback-cancel') s.$('.nq-footer-main .nq-secondary').click();
+    assert.equal(s.$('.nq-feedback-text').value, leave === '.nq-feedback-cancel' ? '' : 'typed', leave);
+    assert.equal(s.calls.length, 0);
+  }
+});
+
+test('feedback: words that come after the question was answered elsewhere go nowhere', async t => {
+  const { s, voice } = hiddenSetup(t);
+  await recordFeedback(s, 'typed');
+  setHidden(s.document, true); await flush();
+  s.control.update({ notifications: [notice('spend')] }); await flush();
+  voice.say('too late'); await flush();
+  assert.equal(s.calls.length, 0);
+  assert.doesNotMatch(s.document.body.textContent + [...s.$$('textarea')].map(box => box.value).join(), /too late/);
+});
+
+test('feedback: Send pressed before the page is hidden still sends once', async t => {
+  const { s, voice } = hiddenSetup(t);
+  await recordFeedback(s, 'Also:');
+  s.$('.nq-feedback-send').click();
+  setHidden(s.document, true); await flush();
+  assert.equal(voice.transcribing(), 1);
+  voice.say('move the filter'); await flush();
+  assert.deepEqual(s.calls.map(call => call[2]), [{ custom_text: 'Also:\nmove the filter', submit: true }]);
+});
+
+test('feedback: a message box that takes the microphone ends the recording and its watch on the page', async t => {
+  const { s, voice, tracks, box } = hiddenSetup(t);
+  await recordFeedback(s, 'typed');
+  const owner = { stopForHandoff: async () => {} };
+  await claimCapture(owner); await flush();
+  assert.deepEqual(tracks(), [true]); assert.equal(voice.listeners(), 0);
+  setHidden(s.document, true); await flush();
+  assert.equal(voice.transcribing(), 0);
+  assert.deepEqual(box(), [false, 'typed', '']);
+  releaseCaptureOwner(owner);
+});
+
+// ---------------------------------------------------------------- a recording cancelled while it starts, and the next one
+for (const step of ['open', 'resume']) for (const order of [[0, 1], [1, 0]]) {
+  test(`feedback: a start that was cancelled leaves the next recording alone (${step}, ${order})`, async t => {
+    const { s, voice, tracks, box } = hiddenSetup(t);
+    const { media, recorders } = voice.microphone, held = [deferred(), deferred()];
+    media[step] = held[0];
+    await recordFeedback(s, 'typed');
+    s.$('.nq-feedback .next-voice-cancel').click(); await flush();
+    media[step] = held[1];
+    s.$('.nq-mic').click(); await flush();
+    for (const at of order) { held[at].resolve(); await flush(); }
+    assert.deepEqual(tracks(), [true, false]);
+    assert.deepEqual(recorders.map(recorder => recorder.state), ['recording']);
+    assert.equal(voice.recording, true);
+    setHidden(s.document, true); await flush();
+    assert.deepEqual(tracks(), [true, true]);
+    assert.deepEqual(recorders.map(recorder => recorder.state), ['inactive']);
+    voice.say('move the filter'); await flush();
+    assert.deepEqual(box(), [false, 'typed\nmove the filter', '']);
+    assert.equal(s.calls.length, 0); assert.equal(voice.listeners(), 0);
+  });
+
+  test(`feedback: two starts cancelled one after the other record nothing (${step}, ${order})`, async t => {
+    const { s, voice, tracks, box } = hiddenSetup(t);
+    const { media, recorders } = voice.microphone, held = [deferred(), deferred()];
+    media[step] = held[0];
+    await recordFeedback(s, 'typed');
+    s.$('.nq-feedback .next-voice-cancel').click(); await flush();
+    media[step] = held[1];
+    s.$('.nq-mic').click(); await flush();
+    s.$('.nq-feedback .next-voice-cancel').click(); await flush();
+    for (const at of order) { held[at].resolve(); await flush(); }
+    assert.deepEqual(tracks(), [true, true]); assert.deepEqual(recorders, []);
+    assert.deepEqual(box(), [false, 'typed', '']); assert.equal(voice.listeners(), 0);
+    media[step] = null;
+    s.$('.nq-mic').click(); await flush();
+    assert.equal(voice.recording, true, 'the next recording starts');
+  });
+}
+
+for (const step of ['open', 'resume']) {
+  test(`feedback: a start refused by a hidden page leaves the next recording alone (${step})`, async t => {
+    const { s, voice, tracks, box } = hiddenSetup(t);
+    const { media, recorders } = voice.microphone, held = media[step] = deferred();
+    await recordFeedback(s, 'typed');
+    setHidden(s.document, true); await flush();
+    setHidden(s.document, false); await flush();
+    // An open stream is refused at once; one that is not there yet is still waited for.
+    assert.equal(s.$('.nq-fb').hidden, step === 'open');
+    if (step === 'open') { s.$('.nq-feedback .next-voice-cancel').click(); await flush(); }
+    media[step] = null;
+    s.$('.nq-mic').click(); await flush();
+    held.resolve(); await flush();
+    assert.deepEqual(tracks(), [true, false]); assert.equal(recorders.length, 1);
+    assert.equal(voice.recording, true); assert.equal(box()[2], '');
+    s.$('.nq-feedback-send').click(); await flush();
+    voice.say('move the filter'); await flush();
+    assert.deepEqual(s.calls.map(call => call[2]), [{ custom_text: 'typed\nmove the filter', submit: true }]);
+  });
+}
+
+// Two recordings of the page's dictation without a box: the newer one takes the microphone from the older one.
+function twoTakes() {
+  const voice = fakeDictation(), older = voice.take(() => older.cancel()), newer = voice.take(() => newer.cancel());
+  const begin = take => { void take.start().catch(() => {}); };
+  return { voice, older, newer, begin, tracks: () => voice.microphone.opened.map(track => track.open) };
+}
+async function newerRuns({ voice, tracks }) {
+  assert.deepEqual([voice.recording, tracks().at(-1), tracks().filter(Boolean).length], [true, true, 1]);
+  const owner = { stopForHandoff: async () => {} };
+  assert.equal(await claimCapture(owner), true); await flush();
+  assert.deepEqual([voice.recording, tracks().some(Boolean)], [false, false], 'a message box still ends it');
+  releaseCaptureOwner(owner);
+}
+
+test('dictation: a recording that still waits for its turn leaves the microphone to the newer one', async () => {
+  const run = twoTakes(), turns = [];
+  await claimCapture({ stopForHandoff: () => { const turn = deferred(); turns.push(turn); return turn.promise; } });
+  run.begin(run.older); await flush(); run.begin(run.newer); await flush();
+  assert.equal(run.voice.microphone.opened.length, 0, 'both wait for the message box');
+  turns[1].resolve(); await flush();
+  turns[0].resolve(); await flush();
+  assert.equal(run.voice.microphone.opened.length, 1);
+  await newerRuns(run);
+});
+
+test('dictation: a microphone that opens after its recording has ended is closed, and the newer one runs on', async () => {
+  const run = twoTakes(), held = run.voice.microphone.media.open = deferred();
+  run.begin(run.older); await flush();
+  run.voice.microphone.media.open = null;
+  run.begin(run.newer); await flush();
+  held.resolve(); await flush();
+  assert.equal(run.voice.microphone.recorders.length, 1);
+  assert.deepEqual(run.tracks(), [false, true]);
+  await newerRuns(run);
+});
+
+for (const how of ['stop', 'cancel']) {
+  test(`dictation: a newer recording opens the microphone only once the older one has closed it (${how})`, async () => {
+    const run = twoTakes();
+    await run.older.start();
+    const recorder = run.voice.microphone.recorders[0], late = recorder.onstop;
+    recorder.onstop = () => {};
+    void run.older[how]();
+    run.begin(run.newer); await flush();
+    assert.equal(run.voice.microphone.opened.length, 1);
+    late(); await flush();
+    assert.deepEqual(run.tracks(), [false, true]);
+    await newerRuns(run);
+  });
+}
+
+for (const step of ['closing', 'upload']) {
+  test(`dictation: a recording cancelled after its stop goes no further (${step})`, async () => {
+    const { voice, older } = twoTakes(), held = deferred();
+    await older.start();
+    const recorder = voice.microphone.recorders[0], late = recorder.onstop;
+    if (step === 'upload') voice.microphone.media.upload = held;
+    else recorder.onstop = () => { void held.promise.then(late); };
+    let words = null;
+    void older.stop().then(said => { words = said; }); await flush();
+    void older.cancel(); held.resolve(); await flush();
+    assert.deepEqual([voice.uploads(), voice.transcribing(), words], [step === 'upload' ? 1 : 0, 0, '']);
+  });
+}
+
+for (const from of ['card', 'bar']) {
+  test(`feedback: when a thread's card goes, only the answer bar in Design keeps its own recording (${from})`, async t => {
+    const { mountChat } = require('../renderer/next/chat');
+    const voice = fakeDictation(), review = notice('review');
+    const s = setup([review], { design: design(), dictation: voice });
+    t.after(() => s.dispose());
+    voice.watch(s.document);
+    const clock = handClock(t, s.document.defaultView);
+    const host = s.document.getElementById('lane').appendChild(s.document.createElement('div')), chat = mountChat(host);
+    t.after(() => chat.destroy());
+    const target = { id: review.question.question_id, notificationId: review.notification_id, revisionId: review.question.card.design.revision_id };
+    chat.setQuestions(s.control, { threadId: 'thread-a', questions: [target], verify: async () => true });
+    const place = s.document.body.appendChild(s.document.createElement('div'));
+    const bar = s.control.mountDesignAnswer(place, target.id, { origin: 'address' });
+    t.after(() => bar.destroy());
+    if (from === 'card') { s.$('#lane .nq-footer-main .nq-secondary').click(); s.$('#lane .nq-mic').click(); }
+    else { place.querySelector('.design-answer-rest .design-answer-button').click(); place.querySelector('.design-answer-mic').click(); }
+    await flush();
+    assert.equal(voice.recording, true);
+    chat.clearQuestions();
+    clock.pass(70); clock.pass(1850); await flush();
+    assert.equal(voice.recording, from === 'bar');
+    assert.equal(voice.microphone.opened[0].stopped, from === 'card');
+  });
+}
+
+// ---------------------------------------------------------------- a late start beside a new one, as review found it
+for (const stage of ['open', 'resume']) {
+  test(`feedback: cancelled during ${stage}, started again; the first start settles late and the page is hidden`, async t => {
+    const { s, voice, tracks } = hiddenSetup(t);
+    const { media, opened, recorders } = voice.microphone;
+    const held = media[stage] = deferred();
+    await recordFeedback(s, 'typed');
+    assert.equal(opened.length, 1); assert.equal(recorders.length, 0);
+    s.$('.nq-feedback .next-voice-cancel').click(); await flush();
+    media[stage] = null;
+    assert.equal(s.$('.nq-fb').hidden, false);
+    s.$('.nq-mic').click(); await flush();
+    assert.equal(opened.length, 2); assert.equal(recorders.length, 1);
+    assert.equal(recorders[0].state, 'recording');
+    held.resolve(); await flush();
+    setHidden(s.document, true); await flush();
+    assert.deepEqual(tracks(), [true, true]);
+    assert.deepEqual(recorders.map(recorder => recorder.state), ['inactive']);
+    assert.equal(voice.transcribing(), 1);
+  });
+}

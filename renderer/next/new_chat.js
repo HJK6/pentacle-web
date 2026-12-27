@@ -1,5 +1,7 @@
 'use strict';
 
+const { hostProfile, buildSpawnRequest, createSpawnIntentKeeper, classifySpawnFailure } = require('../../pentacle-chat-core/src/services/spawnIntent.cjs');
+
 
 const ACCOUNT_PROVIDERS = new Set(['claude', 'codex']);
 const SPAWN_PROFILE = 'desktop_manual';
@@ -28,6 +30,10 @@ function providerDisplayName(provider) {
   if (normalized === 'gemini') return 'Gemini';
   if (normalized === 'cursor') return 'Cursor';
   return provider ? String(provider).trim() : 'Agent';
+}
+
+function modelDisplayName(provider, model) {
+  return provider === 'cursor' && model === 'auto' ? 'Cursor Auto' : String(model ?? '');
 }
 
 function profileFor(catalog, provider) {
@@ -116,7 +122,9 @@ function createNewChatForm(options = {}) {
     session: null,
   };
 
+  const intent = createSpawnIntentKeeper();
   let latestSessions = [];
+  let effortPinned = false;
   let admitted = false;
   let listedAfterAdmission = false;
   let lastSessionReason = '';
@@ -129,6 +137,8 @@ function createNewChatForm(options = {}) {
       const providerModels = models[provider] || {};
       const modelCount = Object.keys(providerModels).length;
       if (!Array.isArray(profile) || !modelCount) return [];
+      // Threads need a provable final answer, which Cursor transcripts lack.
+      if (options.thread && provider === 'cursor') return [];
       return [{ id: provider, label: providerDisplayName(provider), modelCount }];
     });
   }
@@ -178,7 +188,7 @@ function createNewChatForm(options = {}) {
   }
 
   function usualEffort(provider, model) {
-    const profile = profileFor(catalog, provider);
+    const profile = hostProfile(catalog, state.machine, SPAWN_PROFILE, provider);
     const efforts = effortsFor(provider, model);
     if (!efforts.length) return null;
     const providerEffort = profile?.[1];
@@ -247,6 +257,7 @@ function createNewChatForm(options = {}) {
     } else if (field === 'model' && modelIds().includes(selected)) {
       if (state.model === selected) return false;
       state.model = selected;
+      effortPinned = false;
       state.effort = usualEffort(state.provider, selected);
       changed = true;
     } else if (field === 'account' && accountsFor().some(account => account.id === selected)) {
@@ -254,6 +265,7 @@ function createNewChatForm(options = {}) {
       state.account = selected;
       changed = true;
     } else if (field === 'effort' && effortsFor().includes(selected)) {
+      effortPinned = true;
       if (state.effort === selected) return false;
       state.effort = selected;
       changed = true;
@@ -262,6 +274,7 @@ function createNewChatForm(options = {}) {
       const previousDefault = defaultAccountAlias(state.provider, state.machine);
       const previousAccount = state.account;
       state.machine = selected;
+      if (state.model && !effortPinned) state.effort = usualEffort(state.provider, state.model);
       const nextAccounts = accountsFor(state.provider, selected);
       state.account = previousAccount && previousAccount !== previousDefault
         && nextAccounts.some(account => account.id === previousAccount)
@@ -278,18 +291,8 @@ function createNewChatForm(options = {}) {
   }
 
   function spawnRequest() {
-    const profile = profileFor(catalog, state.provider);
-    const request = {
-      hostId: state.machine,
-      provider: state.provider,
-      model: state.model,
-      effort: state.effort,
-      spawnProfile: SPAWN_PROFILE,
-      catalogVersion: catalog.catalog_version,
-      resolutionSource: state.model === profile?.[0] && state.effort === profile?.[1]
-        ? 'profile_default'
-        : 'explicit_override',
-    };
+    const request = buildSpawnRequest({ catalog, host: state.machine, provider: state.provider,
+      model: state.model, effort: state.effort, explicit: true });
     if (state.account && (state.account !== savedDefaultAlias() || poolIneligible(state.account))) {
       request.account = state.account;
     }
@@ -311,6 +314,7 @@ function createNewChatForm(options = {}) {
 
   function started(session) {
     if (state.phase !== 'waiting') return;
+    intent.settle('succeeded');
     state.phase = 'started';
     state.error = '';
     state.session = session ? { ...session } : null;
@@ -329,6 +333,7 @@ function createNewChatForm(options = {}) {
     }
     const status = sessionStatus(session);
     if (status === 'failed') {
+      intent.settle('rejected');
       restoreForm(lastSessionReason || DEFAULT_FAILURE, session);
       return;
     }
@@ -361,6 +366,8 @@ function createNewChatForm(options = {}) {
   async function start() {
     if (state.phase === 'waiting' || state.phase === 'started' || !canStart()) return getState();
     const request = spawnRequest();
+    try { request.idempotencyKey = intent.claim(request); }
+    catch (error) { restoreForm(error.message); return getState(); }
     const { spawn } = options;
     state.phase = 'waiting';
     state.error = '';
@@ -375,11 +382,13 @@ function createNewChatForm(options = {}) {
       if (typeof spawn !== 'function') throw new Error('Chat spawning is unavailable');
       reply = await spawn(request);
     } catch (error) {
+      intent.settle(classifySpawnFailure(error));
       restoreForm(error?.message || String(error));
       return getState();
     }
 
     if (!reply?.ok) {
+      intent.settle(classifySpawnFailure(reply));
       restoreForm(reply?.error || DEFAULT_FAILURE);
       return getState();
     }
@@ -481,7 +490,7 @@ function mountNewChatForm(root, options = {}) {
     const header = document.createElement('div');
     header.className = 'shead';
     const title = document.createElement('h1');
-    title.textContent = 'New chat';
+    title.textContent = options.thread ? 'New thread' : 'New chat';
     header.appendChild(title);
     column.appendChild(header);
 
@@ -492,7 +501,7 @@ function mountNewChatForm(root, options = {}) {
     });
     if (view.provider) {
       appendChoiceRow(document, column, {
-        field: 'model', label: 'Model', options: view.choices.models.map(id => ({ id, label: id })),
+        field: 'model', label: 'Model', options: view.choices.models.map(id => ({ id, label: modelDisplayName(view.provider, id) })),
         selected: view.model, disabled,
       });
       if (view.choices.accounts.length) {
@@ -519,7 +528,7 @@ function mountNewChatForm(root, options = {}) {
     startButton.dataset.act = 'start';
     startButton.dataset.testid = 'start-chat';
     startButton.disabled = disabled || !view.canStart;
-    startButton.textContent = disabled ? 'Starting' : 'Start chat';
+    startButton.textContent = disabled ? 'Starting' : options.thread ? 'Start thread' : 'Start chat';
     column.appendChild(startButton);
 
     if (view.error) {
@@ -586,5 +595,6 @@ function mountNewChatForm(root, options = {}) {
 module.exports = {
   DEFAULT_FAILURE,
   createNewChatForm,
+  modelDisplayName,
   mountNewChatForm,
 };

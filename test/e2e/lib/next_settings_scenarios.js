@@ -1,4 +1,5 @@
 'use strict';
+const { openLinkedChat, openChatList } = require('./next_linked_chat');
 
 const path = require('node:path');
 const fs = require('node:fs');
@@ -18,11 +19,10 @@ const mouse = (s,type,x,y,held=false) => s.send('Input.dispatchMouseEvent',{type
 async function enter(ctx,width=1440) {
   await ctx.session.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:false});
   await ctx.session.send('Page.navigate',{url:new URL('/', ctx.url).href});
-  await wait(ctx,`!!${q('.chats-button')} && window.PentacleChatStore.getState().sessions.some(s=>s.stream_id==='local:web-gate-1')`,'web fixture inventory');
+  await wait(ctx,`!!${q('.rail [aria-label=Threads]')} && window.PentacleChatStore.getState().sessions.some(s=>s.stream_id==='local:web-gate-1')`,'web fixture inventory');
 }
 async function openChat(ctx) {
-  await ctx.session.click('.chats-button');
-  await ctx.session.click('.popover [data-stream-id="local:web-gate-1"]');
+  await openLinkedChat(ctx.session, 'local:web-gate-1');
   await wait(ctx,`${q(B + ' .thread-inner')}?.dataset.streamId==='local:web-gate-1'`,'live fixture chat card');
 }
 async function setInput(s,selector,value) { if (!await s.type(selector,value)) throw new Error('missing '+selector); }
@@ -47,19 +47,23 @@ async function withNext(ctx, width, work, initScript) {
 
 async function measureWidth(s, wanted) {
   return s.eval(`[...document.querySelectorAll('.stage > :is(.pane,.chat-card):not([hidden])')].map(pane => {
-    const thread=pane.querySelector('.thread'), col=pane.querySelector('.thread-inner'), composer=pane.querySelector('.next-composer');
-    const style=getComputedStyle(thread), pad=parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
-    const expected=Math.min(${wanted},thread.clientWidth-pad);
-    const voice=pane.querySelector('.voice-host'), work=pane.querySelector('.next-working:not([hidden])');
-    const c=col.getBoundingClientRect(), f=composer.getBoundingClientRect();
-    return {pane:pane.dataset.pane,expected,column:c.width,columnLeft:c.left,
-      composerExpected:Math.min(${wanted},pane.clientWidth-(pane.classList.contains('chat-card')||innerWidth<600?32:48)),
-      composer:f.width,composerLeft:f.left,voice:voice.getBoundingClientRect().width,
-      working:work?.getBoundingClientRect().width ?? null,
+    const col=pane.querySelector('.thread-inner');
+    const inset=pane.classList.contains('chat-card')||innerWidth<600 ? 16 : 24;
+    const width=Math.min(${wanted},pane.clientWidth-2*inset);
+    const left=pane.getBoundingClientRect().left+pane.clientLeft+(pane.clientWidth-width)/2;
+    const bounds=el=>{
+      if (!el) return null;
+      const {left,right,width}=el.getBoundingClientRect();
+      return {left,right,width};
+    };
+    return {pane:pane.dataset.pane,expected:{left,right:left+width,width},
+      column:bounds(col),composer:bounds(pane.querySelector('.next-composer')),
+      voice:bounds(pane.querySelector('.voice-host')),working:bounds(pane.querySelector('.next-working:not([hidden])')),
       guides:['::before','::after'].every(p=>getComputedStyle(col,p).borderLeftStyle==='dashed')};
   })`);
 }
-const widthsMatch = rows => rows.every(row => Math.abs(row.column-row.expected)<1 && Math.abs(row.composer-row.composerExpected)<1);
+const aligned = (box,expected) => box && ['left','right','width'].every(key=>Math.abs(box[key]-expected[key])<1);
+const widthsMatch = rows => rows.every(r=>aligned(r.column,r.expected) && aligned(r.composer,r.expected));
 
 const gripPoint = `(() => {
   const handle=document.querySelector('.grip:not([hidden])');
@@ -91,7 +95,7 @@ async function split(ctx,wide,narrow) {
 async function width(ctx) {
   const {session:s}=ctx;
   await withNext(ctx,1440,async () => {
-    if (await s.eval("!document.querySelector('[data-pane=lanes]').hidden")) await s.click('button[aria-label=Lanes]');
+    if (await s.eval("!document.querySelector('[data-pane=lanes]').hidden")) await s.click('button[aria-label=Atlas]');
     await openChat(ctx);
     await s.eval(`(() => {
       const store=window.PentacleChatStore;
@@ -107,9 +111,8 @@ async function width(ctx) {
       const rows=await measureWidth(s,905);
       const large=rows.find(r=>r.pane===wide), small=rows.find(r=>r.pane===narrow);
       requireProof(ctx,'transcript, field, voice and working row honor the same cap for '+wide+' wide',rows.length===2 && widthsMatch(rows)
-        && Math.abs(large.column-905)<1 && small.column<905
-        && rows.every(r=>r.guides && Math.abs(r.voice-r.expected)<1 && r.working!==null &&
-          Math.abs(r.working-r.composerExpected)<1),rows);
+        && Math.abs(large.column.width-905)<1 && small.column.width<905
+        && rows.every(r=>r.guides && aligned(r.voice,r.expected) && aligned(r.working,r.expected)),rows);
       await s.eval(`${q(field)}.blur(); true`);
       requireProof(ctx,'blur removes both reading guides', (await measureWidth(s,905)).every(r=>!r.guides));
       await s.click('[aria-label=Settings]');
@@ -119,7 +122,7 @@ async function width(ctx) {
     await split(ctx,A,B);
     const {small:chat} = await measure('assistant','chat');
     requireProof(ctx,'narrow chat text and field have the same width and left edge',
-      Math.abs(chat.column-chat.composer)<1 && Math.abs(chat.columnLeft-chat.composerLeft)<1,chat);
+      aligned(chat.column,chat.composer),chat);
     await s.click(B+' [aria-label=Status]');
     await wait(ctx,`!${q(B+' .status')}.hidden && ${q(B+' .status')}.textContent.includes('Width status fixture')`,'narrow status is open');
     const narrowStatus=await s.eval(`({view:${q(B+' .status')}.getBoundingClientRect().width,pane:${q(B)}.getBoundingClientRect().width})`);
@@ -218,7 +221,7 @@ async function phone(ctx) {
     await setInput(s,field,'2400');
     const rows=await measureWidth(s,2400);
     requireProof(ctx,'phone reading area fits inside its actual margins',rows.length===1 && widthsMatch(rows)
-      && rows[0].column<440 && rows[0].guides,rows);
+      && rows[0].column.width<440 && rows[0].guides,rows);
     await s.eval('window.__nextMic.change([window.__nextMic.one]); true');
     await wait(ctx,`${q('.next-mic-setting')}.hidden`,'one phone input hides the picker');
   },devicesScript);
@@ -339,7 +342,7 @@ async function scrollbars(ctx) {
       const calm=await sample(ctx,'next-scroll-'+theme+'-calm',long,14,23);
       requireProof(ctx,theme+' thumb returns to rest after inactivity',delta(calm.color,rest.color)<=2,{calm,rest});
 
-      await s.click('.chats-button');
+      await openChatList(s);
       const box=await setupScroll(s,list,true);
       requireProof(ctx,theme+' overflowing chat list has visible 10px native scrollbar',box.width==='auto' && box.overflow && box.diff===10,box);
       await sleep(1220);
@@ -347,7 +350,7 @@ async function scrollbars(ctx) {
       await mouse(s,'mouseMoved',listRest.x,listRest.y); await frame(s);
       const listHot=await sample(ctx,'next-scroll-'+theme+'-list-hot',box,10,23,6);
       requireProof(ctx,theme+' list thumb paints 4 px at rest and 6 px hot',listRest.width===4 && listHot.width===6,{listRest,listHot});
-      await s.click('.chats-button');
+      await openChatList(s);
     }
   });
 }

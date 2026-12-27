@@ -1,7 +1,10 @@
+import { acceptedOrigin, type OriginEvent, type ThreadOrigin } from './threadOrigins';
 import type {
   AssistantInputActivity,
   ChatAttachment,
   PentacleEvent,
+  PentacleMessageDutyState,
+  PentacleMessageSummary,
   PentacleHostStatus,
   PentacleMachineStats,
   PentacleSendState,
@@ -12,6 +15,9 @@ import type {
   OptimisticSendStatus,
 } from '../types/pentacle';
 import { getHostOrder, getHostTheme } from './hostConfig';
+import { compareTranscriptTimes } from './transcriptTime';
+import { resolveMessageSummary } from './messageSummary';
+import { resolveMessageDuty } from './messageDuty';
 import { logTelemetry } from '../utils/telemetry';
 import { TELEMETRY_EVENTS } from '../utils/telemetryEvents';
 import { normalizePentacleHost } from './pentacleHosts';
@@ -153,12 +159,20 @@ export type PentacleTranscriptItem = {
   eventKey?: string;
   /** Immutable sequence assigned by the daemon to this transcript event. */
   daemonSeq?: number;
+  /** Proven request identity carried by a saved USER occurrence. */
+  threadSourceRequestId?: string;
+  /** Exact ledger receipt identity and source-read presentation, supplied by the ledger adapter. */
+  threadRequestId?: string;
+  threadSourceMissing?: boolean;
+  threadPreview?: boolean;
   optimisticId?: string;
   correlatedDaemonSeq?: number | null;
   messageId?: string;
   assistantActivity?: AssistantInputActivity;
   replyToMessageId?: string;
   replyToQuestionId?: string;
+  assistantPublication?: AssistantHistoryPublication;
+  threadOrigin?: ThreadOrigin;
   laneId?: string;
   publishKind?: PentacleAssistantPublishKind;
   // Typed lane-update card payload when publish_kind === 'lane_update'; `text` stays the summary.
@@ -178,6 +192,10 @@ export type PentacleTranscriptItem = {
   voiceAnswersStatus?: { state: 'bound' | 'dropped'; reason?: string; staleKeys: string[] };
   voiceAnswersItemCount?: number;
   voiceAnswersInvalid?: boolean;
+  /** Present on an operator row only while the agent's summary of it is saved. */
+  summary?: PentacleMessageSummary;
+  /** Present on an operator row only while a thread lead holds or has answered it. */
+  duty?: { threadId: string; state: PentacleMessageDutyState };
 };
 
 /** A summary-only row that is safe to paint before transcript derivation. */
@@ -294,6 +312,36 @@ export function isPentacleAssistantCompositeSession(
   session: Pick<PentacleSessionSummary, 'session_kind'> | null | undefined,
 ) {
   return session?.session_kind === 'assistant_composite';
+}
+
+type AssistantHistoryPublication = {
+  id: string;
+  sourceStreamId: string;
+  actorStreamId?: string;
+  replyToMessageIds: readonly string[];
+  responseState?: 'acknowledged' | 'final';
+  noteType?: string;
+  ref?: string;
+};
+
+function assistantHistoryPublication(event: PentacleEvent): AssistantHistoryPublication | undefined {
+  const raw = event.raw;
+  const id = event.message_id;
+  if (event.provider !== 'composite' || raw?.assistant_composite !== true || raw.assistant_home !== true
+      || !id?.startsWith('publication:')) return undefined;
+  const list = event.reply_to_message_ids ?? raw.reply_to_message_ids;
+  if (list !== undefined && (!Array.isArray(list) || list.some(id => typeof id !== 'string' || !id))) return undefined;
+  const members = list ?? (event.reply_to_message_id ? [event.reply_to_message_id] : []);
+  const response = raw.response_state;
+  return {
+    id,
+    sourceStreamId: event.stream_id,
+    replyToMessageIds: members,
+    ...(typeof raw.actor_stream_id === 'string' ? { actorStreamId: raw.actor_stream_id } : {}),
+    ...(members.length && (response === 'final' || response === 'acknowledged') ? { responseState: response } : {}),
+    ...(typeof raw.note_type === 'string' ? { noteType: raw.note_type } : {}),
+    ...(typeof raw.ref === 'string' ? { ref: raw.ref } : {}),
+  };
 }
 
 function sameSessionCapabilities(
@@ -448,8 +496,8 @@ function buildTranscriptEventSortKeys(events: readonly PentacleEvent[]): Map<Pen
 }
 
 function compareTranscriptEventSortKeys(left: TranscriptEventSortKey, right: TranscriptEventSortKey): number {
-  if (left.hasTime && right.hasTime && left.time !== right.time) return left.time - right.time;
-  if (left.hasTime !== right.hasTime) return left.hasTime ? -1 : 1;
+  const chronological = compareTranscriptTimes(left.time, right.time);
+  if (chronological) return chronological;
   if (left.hasSeq && right.hasSeq && left.seq !== right.seq) return left.seq - right.seq;
   if (left.hasSeq !== right.hasSeq) return left.hasSeq ? -1 : 1;
   return left.deterministicTie.localeCompare(right.deterministicTie);
@@ -752,12 +800,16 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.kind === b.kind &&
     a.isUser === b.isUser &&
     a.eventKey === b.eventKey &&
+    a.daemonSeq === b.daemonSeq &&
+    a.threadSourceRequestId === b.threadSourceRequestId &&
     a.optimisticId === b.optimisticId &&
     a.correlatedDaemonSeq === b.correlatedDaemonSeq &&
     a.messageId === b.messageId &&
     JSON.stringify(a.assistantActivity) === JSON.stringify(b.assistantActivity) &&
     a.replyToMessageId === b.replyToMessageId &&
     a.replyToQuestionId === b.replyToQuestionId &&
+    a.threadOrigin === b.threadOrigin &&
+    JSON.stringify(a.assistantPublication) === JSON.stringify(b.assistantPublication) &&
     a.laneId === b.laneId &&
     a.publishKind === b.publishKind &&
     a.laneUpdate?.update_id === b.laneUpdate?.update_id &&
@@ -780,7 +832,11 @@ function sameTranscriptItem(a: PentacleTranscriptItem, b: PentacleTranscriptItem
     a.voiceAnswersInvalid === b.voiceAnswersInvalid &&
     a.voiceAnswersStatus?.state === b.voiceAnswersStatus?.state &&
     a.voiceAnswersStatus?.reason === b.voiceAnswersStatus?.reason &&
-    JSON.stringify(a.voiceAnswersStatus?.staleKeys) === JSON.stringify(b.voiceAnswersStatus?.staleKeys)
+    JSON.stringify(a.voiceAnswersStatus?.staleKeys) === JSON.stringify(b.voiceAnswersStatus?.staleKeys) &&
+    a.summary?.revision === b.summary?.revision &&
+    a.summary?.text === b.summary?.text &&
+    a.duty?.state === b.duty?.state &&
+    a.duty?.threadId === b.duty?.threadId
   );
 }
 
@@ -1632,6 +1688,8 @@ function sessionDetailInputSignature(
     .join('|');
   return JSON.stringify({
     contentVersion: currentContentVersion,
+    summaries: Object.entries(state.messageSummaries?.[streamId] ?? {}).map(([id, summary]) => [id, summary.revision]),
+    duties: Object.entries(state.messageDuties?.[streamId] ?? {}).map(([id, duty]) => [id, duty.revision]),
     session: {
       stream_id: session.stream_id,
       host: session.host,
@@ -1689,7 +1747,7 @@ function buildSessionTranscriptRows(
   const shouldKeepBaseEvent = (event: PentacleEvent) => {
     if (systemRows !== 'timing-only') return true;
     if (String(event.kind || '').toUpperCase() !== 'SYSTEM') return true;
-    return isSystemEndOfTurnEvent(event);
+    return event.raw?.subtype === 'handoff-initial-prompt' || isSystemEndOfTurnEvent(event);
   };
   const shouldForceIncludeBaseEvent = (event: PentacleEvent) => {
     if (visibleCount === 'all') return false;
@@ -1721,6 +1779,7 @@ function buildSessionTranscriptRows(
   const filteredEvents = interpretedEvents.filter((item) => {
     if (item.hidden) return false;
     if (!includeTools && isToolActionRow(item)) return false;
+    if (item.displayRule === 'system:handoff') return true;
     if (!includeSystem && item.tone === 'system' && !isAlwaysVisibleSystemRow(item)) return false;
     if (includeSystem && systemRows === 'timing-only' && item.tone === 'system' && !isTimingSystemRow(item)) return false;
     return true;
@@ -1801,6 +1860,13 @@ function buildSessionTranscriptRows(
 
     const authoritativeSeq = authoritativeEventSeq(event);
     const dashboardLink = parseDashboardLinkEvent(event);
+    const threadOrigin = isPentacleAssistantCompositeSession(session) ? (event as OriginEvent)[acceptedOrigin] : undefined;
+    const assistantPublication = isPentacleAssistantCompositeSession(session)
+      && session.capabilities?.shared_home_history_v1 === true ? assistantHistoryPublication(event) : undefined;
+    const rawRequest = event.raw?.request_id;
+    const request = typeof rawRequest === 'string' && rawRequest ? rawRequest : event.request_id;
+    const sourceRequest = event.kind === 'USER' && Number.isSafeInteger(authoritativeSeq) && authoritativeSeq > 0
+      && typeof request === 'string' && request && (!event.request_id || event.request_id === request) ? request : undefined;
     const nextItem: PentacleTranscriptItem = {
       id: event.optimistic_id || (Number.isFinite(authoritativeSeq) ? String(authoritativeSeq) : String(event.daemon_seq)),
       timestampLabel,
@@ -1817,6 +1883,7 @@ function buildSessionTranscriptRows(
       ...(item.disclosure ? { disclosure: item.disclosure } : {}),
       eventKey: renderEventKey(event.stream_id, authoritativeSeq, event.optimistic_id),
       ...(Number.isSafeInteger(event.daemon_seq) && event.daemon_seq > 0 ? { daemonSeq: event.daemon_seq } : {}),
+      ...(sourceRequest ? { threadSourceRequestId: sourceRequest } : {}),
       optimisticId: event.optimistic_id,
       correlatedDaemonSeq: event.correlatedDaemonSeq,
       ...(event.event_id || event.message_id
@@ -1836,6 +1903,8 @@ function buildSessionTranscriptRows(
         : {}),
       ...(event.lane_id ? { laneId: event.lane_id } : {}),
       ...(event.publish_kind ? { publishKind: event.publish_kind } : {}),
+      ...(assistantPublication ? { assistantPublication } : {}),
+      ...(threadOrigin ? { threadOrigin } : {}),
       ...laneUpdateField(event),
       ...(dashboardLink ? { dashboardLink } : {}),
       ...(item.notificationId ? { notificationId: item.notificationId } : {}),
@@ -1856,6 +1925,12 @@ function buildSessionTranscriptRows(
       }
       const answerItems = event.meta?.voice_answers?.items;
       if (Array.isArray(answerItems) && answerItems.length > 0) nextItem.voiceAnswersItemCount = answerItems.length;
+      // The assistant composite names a message by its message ID, an ordinary chat by its request ID.
+      const id = isPentacleAssistantCompositeSession(session) ? event.message_id : request;
+      const summary = resolveMessageSummary(state.messageSummaries, streamId, [id], event.summary);
+      if (summary) nextItem.summary = summary;
+      const duty = resolveMessageDuty(state.messageDuties, streamId, event.message_id, threadOrigin);
+      if (duty) nextItem.duty = duty;
     }
     if (send?.queued_at !== undefined || event.queued_at !== undefined) {
       nextItem.queuedWhileWorking = true;

@@ -32,6 +32,8 @@ export interface PentacleSessionCapabilities {
   terminal?: boolean;
   assistant_composite_v1?: boolean;
   reply_metadata_v1?: boolean;
+  protected_home_v1?: boolean;
+  shared_home_history_v1?: boolean;
   [key: string]: boolean | undefined;
 }
 
@@ -63,6 +65,21 @@ export interface ChatAttachment {
   height?: number; // px, for bubble layout.
   bytes?: number; // size after client-side compression.
   sha256?: string; // content hash (dedupe; local BlobStore parity).
+  size?: number; // managed files and videos: stored bytes.
+  filename?: string; // managed files and videos: the sender's file name.
+  upload_id?: string; // videos: "vid-" + 32 hex, the id on the Web host video route.
+  duration_ms?: number; // videos: length.
+  still?: ChatVideoStill; // videos: the JPEG still, loaded like any chat picture by its key.
+}
+
+// Videos: width/height above are as seen on screen, after rotation. Read a
+// video attachment only through `chatVideoAttachment`, never field by field.
+export interface ChatVideoStill {
+  key: string;
+  mime: 'image/jpeg';
+  bytes: number;
+  width: number;
+  height: number;
 }
 
 // Max attachments per send (spec ## Decisions D2). Shared so both the mobile
@@ -78,7 +95,12 @@ export interface PentacleMessageEnvelope {
   [key: string]: unknown;
 }
 
+export type PentacleMessageSummary = { text: string; revision: number };
+export type PentacleMessageDutyState = 'waiting' | 'working' | 'acknowledged' | 'answered';
+
 export interface PentacleEvent {
+  /** The agent's summary of this operator message, when one is saved. */
+  summary?: PentacleMessageSummary;
   daemon_seq: number;
   host: string;
   provider: string;
@@ -103,6 +125,7 @@ export interface PentacleEvent {
   event_id?: string | null;
   message_id?: string | null;
   reply_to_message_id?: string | null;
+  reply_to_message_ids?: string[];
   reply_to_question_id?: string | null;
   lane_id?: string | null;
   publish_kind?: PentacleAssistantPublishKind | null;
@@ -505,6 +528,7 @@ export interface PentacleAgentQuestionPayload {
   state: 'open' | 'answered' | 'expired' | string;
   answer: Record<string, unknown> | null;
   snoozed_until?: string | null;
+  assistant_home?: true;
   // Unvalidated as delivered; read it with `parseQuestionCard`.
   card?: unknown;
 }
@@ -768,4 +792,9 @@ export interface PentacleStreamState {
   // the events array identity matches. Entry is removed when the stream is
   // closed or no longer present in the latest session inventory.
   eventContentVersionByStream?: Record<string, number>;
+  /** Pushed summaries by stream ID, then by message or request ID. */
+  messageSummaries?: Readonly<Record<string, Readonly<Record<string, PentacleMessageSummary>>>>;
+  /** Pushed duty states by stream and message. Cleared on reconnect so history decides again. */
+  messageDuties?: Readonly<Record<string, Readonly<Record<string,
+    { threadId: string; state: PentacleMessageDutyState | null; revision: number }>>>>;
 }

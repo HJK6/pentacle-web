@@ -4,7 +4,7 @@ The browser app and its Node host serve chat, terminals, dashboards and reports 
 
 ## Build
 
-Use Node 22, npm, Python 3.13, native build tools and tmux. A clean web checkout builds on its own.
+Use Node 22.18 or later in the Node 22 series, npm, Python 3.13, native build tools and tmux. A clean web checkout builds on its own.
 
 ```sh
 npm ci
@@ -16,18 +16,18 @@ The verifier prints the release commit, build ID and asset hashes. For an export
 
 ## Start a local host
 
-Use a dedicated account and a trusted daemon. A signed-in user can access files and terminal sessions as the host account. Create a private directory outside the checkout with mode `0700`. Use absolute, resolved paths and separate regular files owned by your account with mode `0600`. Put a random web login secret in `login.token` and the matching daemon credential in a **different** file, `daemon.token`. Keep both away from asset directories. Create separate catalog and Design directories, which can initially be empty.
+Use a dedicated account and a trusted daemon. A signed-in user can access files and terminal sessions as the host account. Create a private directory outside the checkout with mode `0700`. Use absolute, resolved paths and separate regular files owned by your account with mode `0600`. Put a random web login secret in `login.token` and the matching daemon credential in a **different** file, `desktop.token`. Keep both away from asset directories. Create separate catalog and Design directories, which can initially be empty.
 
 Adapt this example for `host.json`.
 
 ```json
 {
   "bind": "127.0.0.1",
-  "port": 8080,
+  "port": 7795,
   "identity": "token",
-  "origin": "http://127.0.0.1:8080",
+  "origin": "http://127.0.0.1:7795",
   "token_file": "/private/example/login.token",
-  "credential": "/private/example/daemon.token",
+  "credential": "/private/example/desktop.token",
   "profile": "/private/example/profile.js"
 }
 ```
@@ -38,7 +38,7 @@ The profile is a single literal assignment containing strict JSON. The host pars
 module.exports = {
   "chatStream": {
     "url": "ws://127.0.0.1:7791",
-    "tokenPath": "/private/example/daemon.token",
+    "tokenPath": "/private/example/desktop.token",
     "hosts": ["local"],
     "localHost": "local"
   },
@@ -57,6 +57,47 @@ node server --config /private/example/host.json
 Open the configured origin and enter the web login secret. Alternatively set `PENTACLE_DESKTOP_CONFIG` to the descriptor path and run `npm start`, which rebuilds before starting. Select exactly one configuration source. The commented [settings reference](pentacle.config.example.js) documents optional fields.
 
 For an existing trusted Tailscale proxy, keep the host on loopback. The proxy must authenticate the viewer, replace identity headers and prevent untrusted access to the backend. Set `identity` to `tailscale`, supply the bare HTTPS `origin` and one exact `allowed_login`, and omit `token_file`. Only set `operator_login` to that same identity when granting operator access. Design ships here. Keep private modules, catalogs and board data external. Check [release and rollback](docs/release.md) before changing a running service.
+
+See [Web host settings](docs/configuration.md) for optional fields and [the workspace guide](docs/workspace.md) for browser controls.
+
+## Local Threads
+
+Use the [local setup](#start-a-local-host) on a private account with a trusted
+browser profile. Start Web in a foreground terminal on the machine itself.
+Open **Threads** at the printed `http://127.0.0.1:<port>` address. Enter
+`pair` followed by the entire 32-character ID from that browser in the Web
+terminal. Only confirm an ID you can see in your own browser. It expires in
+two minutes. Once the terminal says `[web] Threads paired`, reopen **Threads**.
+If **New thread** is unavailable, check the operator connection and the existing
+[thread settings](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md).
+
+The browser stores a non-exportable signing key in IndexedDB. Web saves a
+single public binding and random draft namespace beside the private profile.
+Each new connection proves possession again. A background Web host may reuse
+the binding. Run it in the foreground for initial pairing or removal. Agent
+sessions, terminal multiplexers, remote shells and browser terminals cannot
+confirm a pairing. Avoid terminal sharing and remote desktop access.
+
+To change browsers, finish any pending drafts, then type `unpair` in the
+local Web terminal. This closes the paired connections. Reload Web before
+pairing again. The next pairing uses fresh draft storage.
+Revocation cannot erase offline data or
+recall what was already shown. Changing installation, endpoint or operator
+credential also prevents access to the old drafts. Keep the profile and its
+private directory intact across upgrades.
+
+Local pairing requires a direct loopback connection on `127.0.0.1`, a
+canonical profile outside the checkout in an owner-only directory (0700),
+and an explicit private v2 credential (0600) for the local daemon at
+`ws://127.0.0.1:<port>`. A Web login token still controls access when
+configured. It cannot grant Threads access on its own. Tailscale uses its
+existing operator binding and separate draft namespace.
+
+Pairing protects the Threads interface and its draft storage. Ordinary
+chat, search, history, notices and files retain their existing permissions
+and may show the same messages. Only give Web access to trusted users.
+Anyone who controls the host account or code served from the same origin
+can act with its privileges.
 
 ## Development
 

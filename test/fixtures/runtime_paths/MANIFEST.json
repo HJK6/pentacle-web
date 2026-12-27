@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "test/runtime_paths.test.js",
+      "synthetic": true,
+      "contains_real_traffic": false,
+      "sha256": "06418fc3e2a4cbec4432aa6b3c5a30e5fa35312e700a7d781cbd8469bca31a80",
+      "purpose": "Authored inline synthetic runtime marker and isolated fake gate inputs"
+    },
+    {
+      "path": "test/web_runtime_directory.test.js",
+      "synthetic": true,
+      "contains_real_traffic": false,
+      "sha256": "dfb2820ff30bade4aa8c4540ff633d777331a8b49860c95585d941e0b58631e4",
+      "purpose": "Authored inline synthetic runtime marker and isolated fake gate inputs"
+    }
+  ]
+}

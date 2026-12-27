@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const WebSocket = require('ws');
 const perf = require('./perf_telemetry');
+const { markCommandTimeout } = require('./command_timeout');
 const { validateVoiceAnswers } = require('./voice_answers_meta');
 const { runtimeDirectory, desktopRuntimePath } = require('./runtime_paths');
 const { OrdinaryRequestQueue, BYPASS, BACKGROUND } = require('./chat_stream_request_queue');
@@ -34,8 +35,27 @@ const RESTART_RECOVERY_MS = 5000;
 // client, so a 500-event read is 63 pages. Every tab's read passes through
 // here, including tabs still running older script that ask with no limit.
 const HISTORY_REQUEST_MAX_EVENTS = 64;
+const HISTORY_READ_TIMEOUT_MS = 120000;
+const HISTORY_ANSWERS = new Set(['request_stream_events.chunk', 'request_stream_events.ok', 'request_stream_events.error']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const { nullLimits, validatedLimits, limitsHealthFromFrame } = require('./limits_contract');
+
+// Ordinary frames and the shared host cache keep the underlying chat event
+// only. Authorized delivery adds the proof back at the reader boundary.
+// The daemon keeps these copies of an event's source for its own proofs. No renderer reads
+// them, and they are most of a tool result's size.
+const UNREAD_RAW_COPIES = ['source_record', 'legacy_input_events', 'tool_content'];
+
+function rendererEvent(event) {
+  const raw = event?.raw;
+  if (!raw || (!Object.hasOwn(raw, 'thread_origin') && !(raw.assistant_composite === true && Object.hasOwn(raw, 'thread'))
+    && !UNREAD_RAW_COPIES.some(key => Object.hasOwn(raw, key)))) return event;
+  const safe = { ...raw };
+  for (const key of UNREAD_RAW_COPIES) delete safe[key];
+  delete safe.thread_origin;
+  if (safe.assistant_composite === true) delete safe.thread;
+  return { ...event, raw: safe };
+}
 
 function operatorAuthError(code) {
   const error = new Error(code);
@@ -83,6 +103,18 @@ function parseDesktopAuthV2Envelope(value) {
   })).toString('base64url');
   if (canonical !== value) throw operatorAuthError('operator_auth_v2_invalid');
   return { credentialId: record.credential_id, proofKey };
+}
+
+function localThreadIdentity(stream, credential) {
+  const match = typeof stream.url === 'string' && /^ws:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/?$/.exec(stream.url);
+  if (!match || Number(match[1]) > 65535 || typeof stream.tokenPath !== 'string') return null;
+  const file = stream.tokenPath.replace(/^~\//, () => os.homedir() + '/');
+  if (file !== file.trim() || path.resolve(file) !== file) return null;
+  return crypto.createHash('sha256')
+    .update('pentacle-local-thread-operator-v1\0')
+    .update(JSON.stringify([stream.url.replace(/\/$/, ''), file, credential.credentialId]))
+    .update(credential.proofKey)
+    .digest('hex');
 }
 
 function createDesktopAuthV2Hello(credential, welcome) {
@@ -139,6 +171,8 @@ function resolveBuildSha() {
 }
 
 class ChatStreamClient {
+  #localThreadSession = null;
+
   constructor() {
     this._ws = null;
     this._cfg = null;
@@ -170,7 +204,9 @@ class ChatStreamClient {
     // request stays retryable. Overridable in tests.
     this._spawnCatalogRpcTimeoutMs = 15000;
     this._pending = new Map();
+    this._sendPages = new Map(); // request id -> the page that sent, for results that follow the first.
     this._streamEventChunks = new Map();
+    this._unnamedRows = new Set(); // Chats whose history held a row that names none, logged once each.
     this._livenessProbeInFlight = false;
     this._fetchBlobChunks = new Map();
     this._reconnectTimer = null;
@@ -382,7 +418,7 @@ try {
     }
   }
 
-  _readPrivateToken(tokenPath) {
+  _readPrivateToken(tokenPath, privacy) {
     const resolved = path.resolve(String(tokenPath).replace(/^~/, os.homedir()));
     let before;
     try {
@@ -404,13 +440,20 @@ try {
       const mode = opened.mode & 0o777;
       const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
       const parent = fs.realpathSync(path.dirname(resolved));
-      const parentMode = fs.statSync(parent).mode & 0o777;
-      if (mode !== 0o600 || (uid !== undefined && opened.uid !== uid) || parentMode & 0o077) {
+      const directory = fs.statSync(parent);
+      if (mode !== 0o600 || (uid !== undefined && opened.uid !== uid) || directory.mode & 0o077) {
         throw operatorAuthError('operator_auth_v2_private_path_required');
       }
       const after = fs.lstatSync(resolved);
       if (!after.isFile() || after.isSymbolicLink() || after.dev !== opened.dev || after.ino !== opened.ino) {
         throw operatorAuthError('operator_auth_v2_private_path_required');
+      }
+      // Local Threads requires a single private file in an owner-only directory.
+      // Ordinary Chat keeps its existing credential policy on every platform.
+      if (privacy) {
+        privacy.localThreads = uid !== undefined && parent === path.dirname(resolved)
+          && directory.uid === uid && (directory.mode & 0o7777) === 0o700
+          && (opened.mode & 0o7777) === 0o600 && opened.nlink === 1 && after.nlink === 1;
       }
       return fs.readFileSync(descriptor, 'utf8').trim();
     } catch (error) {
@@ -428,18 +471,34 @@ try {
     const inline = String(streamCfg.token || '').trim();
     const explicitTokenPath = String(streamCfg.tokenPath || '').trim();
     let value = inline;
-    let privatePath = false;
+    let privacy = null;
     if (!value && explicitTokenPath) {
-      value = this._readPrivateToken(explicitTokenPath);
-      privatePath = true;
+      privacy = {};
+      value = this._readPrivateToken(explicitTokenPath, privacy);
     } else if (!value) {
       value = this._readToken();
     }
     if (value.startsWith(OPERATOR_AUTH_V2_PREFIX)) {
-      if (!privatePath) throw operatorAuthError('operator_auth_v2_private_path_required');
-      return { kind: 'v2', credential: parseDesktopAuthV2Envelope(value) };
+      if (!privacy) throw operatorAuthError('operator_auth_v2_private_path_required');
+      const credential = parseDesktopAuthV2Envelope(value);
+      const identity = privacy.localThreads ? localThreadIdentity(streamCfg, credential) : null;
+      return { kind: 'v2', credential, identity };
     }
     return { kind: 'v1', token: value };
+  }
+
+  localThreadOperator() {
+    const session = this.#localThreadSession;
+    if (!session || this._destroyed || !this.connected || this._handshakeState !== 'ready'
+      || session.ws !== this._ws || session.ws.readyState !== WebSocket.OPEN) return null;
+    try {
+      const stream = this._cfg?.chatStream;
+      if (typeof stream?.tokenPath === 'string' && stream.tokenPath.trim()
+        && this._authMaterial().identity === session.operator.identity) return session.operator;
+    } catch (_) { /* A missing or unsafe credential revokes only local Threads. */ }
+    // Restoring the file cannot revive an old socket's authority.
+    this.#localThreadSession = null;
+    return null;
   }
 
   _helloPayload(welcome, material = this._authMaterial()) {
@@ -452,7 +511,7 @@ try {
     const payload = {
       type: 'hello',
       client: 'pentacle',
-      capabilities: { assistant_composite_v1: this._cfg?.features?.chatUi === true, work_lanes_v1: true },
+      capabilities: { assistant_composite_v1: this._cfg?.features?.chatUi === true, work_lanes_v1: true, work_lane_updates_v1: true },
       build_sha: this._buildSha,
       subscribe: this._helloSubscribePayload(),
     };
@@ -523,9 +582,41 @@ try {
     return true;
   }
 
+  // One frame of a history page: it names the chat, and no row of it names another one.
+  // No sequence stands for two rows or lies outside the part that was asked for, and
+  // all frames of a read are of one session generation. The same row may be repeated.
+  _historyAnswerFits(read, msg) {
+    if (msg.stream_id !== read.stream_id) return false;
+    const { before, generation, answer } = read.history;
+    const answered = msg.session_generation || null;
+    if ((answer.frames++ && answered !== answer.generation) || (generation && answered && answered !== generation)) return false;
+    answer.generation = answered;
+    return (Array.isArray(msg.events) ? msg.events : []).every(event => {
+      const seq = event?.daemon_seq, row = JSON.stringify([event?.kind, event?.message_id ?? null]);
+      if ((event?.stream_id || read.stream_id) !== read.stream_id || !Number.isSafeInteger(seq) || seq >= before
+        || (answer.seen.get(seq) ?? row) !== row) return false;
+      answer.seen.set(seq, row);
+      return true;
+    });
+  }
+
   _handleCommandResponse(msg) {
-    if (msg?.type === 'request_stream_events.chunk' && typeof msg.request_id === 'string') {
-      if (!this._pending.has(msg.request_id) || this._pending.get(msg.request_id).expired) return true;
+    const asked = this._pending.get(msg?.request_id);
+    const read = asked?.prefix === 'request_stream_events' ? asked : null;
+    if (read || String(msg?.type || '').startsWith('request_stream_events.')) {
+      // A history answer belongs to the one read that asked for it, and that read
+      // takes nothing else. One with a spent, unknown or missing id, of another
+      // kind or for another chat, goes nowhere.
+      if (!read || !HISTORY_ANSWERS.has(msg.type) || (msg.stream_id != null && msg.stream_id !== read.stream_id)) return true;
+      if (!read.expired && msg.type !== 'request_stream_events.error' && !this._historyAnswerFits(read, msg)) {
+        console.warn('[ChatStream] history answer does not fit its read');
+        read.fail({ type: 'request_stream_events.error', request_id: msg.request_id, error: 'history_answer_mismatch' },
+          msg.type === 'request_stream_events.ok');
+        return true;
+      }
+    }
+    if (msg?.type === 'request_stream_events.chunk') {
+      if (read.expired) return true;
       const chunks = this._streamEventChunks.get(msg.request_id) || [];
       if (Array.isArray(msg.events)) chunks.push(...msg.events);
       this._streamEventChunks.set(msg.request_id, chunks);
@@ -545,7 +636,7 @@ try {
     if (isError && upload) upload.error = msg;
     if (!pending) return false;
     if (pending.prefix === 'send.receipt.get' && !['send.receipt.get.ok', 'send.receipt.get.error'].includes(type)) {
-      if (isSendReceipt) { this._forwardFrame(msg); return true; }
+      if (isSendReceipt) { this._forwardFrame(msg, pending.deliver); return true; }
       return false;
     }
     if (isError && pending.retry?.(msg)) return true;
@@ -567,7 +658,7 @@ try {
         if (!msg.size_bytes && Number.isFinite(chunks.size_bytes)) msg.size_bytes = chunks.size_bytes;
       }
     }
-    if (isSendReceipt) this._forwardFrame(msg);
+    if (isSendReceipt) this._forwardFrame(msg, pending.deliver);
     if (isError) {
       this._streamEventChunks.delete(msg.request_id);
       this._fetchBlobChunks.delete(msg.request_id);
@@ -631,20 +722,29 @@ try {
       const settleResolve = value => { clear(); release(); retryDiagnostic('resolved'); resolve(value); };
       const settleReject = error => { clear(); release(); retryDiagnostic('rejected'); reject(error); };
       const pending = {
-        prefix, resolve: settleResolve, reject: settleReject, expired: false,
+        prefix, resolve: settleResolve, reject: settleReject, expired: false, stream_id: payload.stream_id,
         rawResponse: options?.rawResponse === true,
+        deliver: options?.deliver,
       };
-      const timeout = () => {
+      if (prefix === 'send' && options?.deliver) {
+        this._sendPages.set(request_id, options.deliver);
+        if (this._sendPages.size > this._recentLimit) this._sendPages.delete(this._sendPages.keys().next().value);
+      }
+      const beginAnswer = () => {
+        if (prefix === 'request_stream_events') pending.history = { before: payload.before_daemon_seq ?? Infinity,
+          generation: payload.generation, answer: { frames: 0, generation: null, seen: new Map() } };
+      };
+      beginAnswer();
+      pending.fail = (error, ended) => {
         if (this._pending.get(request_id) !== pending) return;
         pending.expired = true;
         if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
         this._streamEventChunks.delete(request_id);
         this._fetchBlobChunks.delete(request_id);
-        const error = { type: `${prefix}.error`, request_id, error: 'timed_out',
-          message: `${prefix} timed out after ${timeoutMs || 30000}ms` };
-        if (queue && job.state === 'active') {
-          // A caller timeout says nothing about the daemon's credit. Keep a
+        if (queue && job.state === 'active' && !ended) {
+          // A failed caller says nothing about the daemon's credit. Keep a
           // bounded tombstone, without dropping the shared web-host socket.
+          if (timer) { clearTimeout(timer); timer = null; }
           reject(error);
           graceTimer = setTimeout(() => {
             if (this._pending.get(request_id) !== pending) return;
@@ -656,6 +756,13 @@ try {
           this._pending.delete(request_id);
           settleReject(error);
         }
+      };
+      const timeout = () => {
+        if (this._pending.get(request_id) !== pending) return;
+        const error = { type: `${prefix}.error`, request_id, error: 'timed_out',
+          message: `${prefix} timed out after ${timeoutMs || 30000}ms` };
+        markCommandTimeout(error, this, ws, generation);
+        pending.fail(error);
       };
       const armQueueTimeout = () => { if (!timeoutMs) { timer = setTimeout(timeout, 30000); timer.unref?.(); } };
       const job = { bytes: Buffer.byteLength(sendWire || JSON.stringify({ ...payload, request_id })),
@@ -690,6 +797,7 @@ try {
         if (!refusedSend && !refusedRead) return false;
         retries++;
         release();
+        beginAnswer();
         this._streamEventChunks.delete(request_id);
         this._fetchBlobChunks.delete(request_id);
         if (queue) armQueueTimeout();
@@ -742,7 +850,7 @@ try {
     return this.sendCommand({ type: 'account', action: 'status' }, 'account');
   }
 
-  sendMessage({ host, sessionName, streamId, text, requestId, optimisticId, attachments, meta, replyToMessageId, replyToQuestionId, urgent } = {}) {
+  sendMessage({ host, sessionName, streamId, text, requestId, optimisticId, attachments, meta, replyToMessageId, replyToQuestionId, expectedChat, urgent } = {}, deliver = undefined) {
     // requestId (optional) flows through to sendCommand so a renderer-owned
     // optimistic send_id is used on the wire. Absent → legacy main-generated id.
     const targetId = streamId || `${host}:${sessionName}`;
@@ -754,10 +862,14 @@ try {
     const payload = composite
       ? { type: 'send', stream_id: targetId, message: text, msg_id: optimisticId }
       : { type: 'send', host, session_name: sessionName, text };
+    if (composite && session.capabilities?.thread_home_v2 === true) payload.thread_home_v2 = true;
+    if (composite && session.capabilities?.protected_home_v1 === true) payload.protected_home_v1 = true;
     if (!composite && typeof optimisticId === 'string' && optimisticId) payload.optimistic_id = optimisticId;
     // Intentional lower-level agent callers may request one guarded Escape.
     // Operator IPC drops urgency; the composite branch never carries it.
     if (!composite && urgent === true) payload.urgent = true;
+    // The daemon refuses the message unless this session still is the thread's Chat.
+    if (!composite && expectedChat) payload.expected_chat = { thread_id: expectedChat.thread_id, generation: expectedChat.generation };
     if (Array.isArray(attachments) && attachments.length > 0) payload.attachments = attachments;
     if (typeof replyToMessageId === 'string' && replyToMessageId) payload.reply_to_message_id = replyToMessageId;
     if (typeof replyToQuestionId === 'string' && replyToQuestionId) payload.reply_to_question_id = replyToQuestionId;
@@ -773,18 +885,21 @@ try {
     return this.sendCommand(
       payload,
       'send',
-      { requestId },
+      { requestId, deliver },
     );
   }
 
-  getSendReceipt({ streamId, requestId, originalRequest } = {}) {
+  getSendReceipt({ streamId, requestId, originalRequest } = {}, deliver = undefined) {
     return this.sendCommand({ type: 'send.receipt.get', to_stream_id: streamId,
       ...(originalRequest ? { original_request: originalRequest } : {}) },
-    'send.receipt.get', { requestId, rawResponse: true });
+    'send.receipt.get', { requestId, rawResponse: true, deliver });
   }
 
-  transcribeBlob({ request_id, blob_sha, mime } = {}) {
-    return this.sendCommand({ type: 'transcribe_blob', blob_sha, mime }, 'transcribe_blob', { requestId: request_id, timeoutMs: 120000 });
+  // The wire id is the host's own: a page's id could let a late answer settle another page's request.
+  // A retry stays cheap because the service caches transcripts by audio.
+  async transcribeBlob({ request_id, blob_sha, mime } = {}) {
+    const reply = await this.sendCommand({ type: 'transcribe_blob', blob_sha, mime }, 'transcribe_blob', { timeoutMs: 120000 });
+    return request_id ? { ...reply, request_id } : reply;
   }
 
   // Committed outbound send (docs/committed-outbound-send.md). A daemon that
@@ -1026,53 +1141,154 @@ try {
     });
   }
 
-  async requestStreamEventsRaw({ streamId, generation, limit, beforeDaemonSeq, chunkLimit } = {}) {
+  async requestStreamEventsRaw({ streamId, generation, limit, beforeDaemonSeq, chunkLimit, includeThreadOrigins } = {}) {
     const stream_id = String(streamId || '');
     if (!stream_id) {
       return { ok: false, error: 'streamId is required' };
     }
     const payload = { type: 'request_stream_events', stream_id };
+    if (includeThreadOrigins === true && !generation && this._primaryHistoryStream() === stream_id) payload.include_thread_origins = true;
     // A closed lane chat is served only for the exact visible-chat generation.
     if (generation) payload.generation = String(generation);
     const effectiveLimit = Number.isFinite(limit) ? Math.min(Number(limit), HISTORY_REQUEST_MAX_EVENTS) : HISTORY_REQUEST_MAX_EVENTS;
     payload.limit = effectiveLimit;
-    if (Number.isFinite(beforeDaemonSeq)) payload.before_daemon_seq = Number(beforeDaemonSeq);
+    // The daemon reads a whole number and takes one below zero for no bound. What is sent is
+    // also what the answer is checked against, so it is made that number here.
+    const before = Number.isFinite(beforeDaemonSeq) ? Math.trunc(beforeDaemonSeq) : -1;
+    if (before >= 0) payload.before_daemon_seq = before;
     if (Number.isFinite(chunkLimit)) payload.chunk_limit = Number(chunkLimit);
-    return this.sendCommand(payload, 'request_stream_events', { rawResponse: true });
+    // A read whose answer never ends must fail, so the renderer's bounded retry can ask again.
+    return this.sendCommand(payload, 'request_stream_events', { rawResponse: true, timeoutMs: HISTORY_READ_TIMEOUT_MS });
   }
 
-  async requestStreamEvents({ streamId, generation, limit, beforeDaemonSeq, chunkLimit } = {}) {
+  _primaryHistoryStream() {
+    const composites = this._sessions.filter(session => session?.session_kind === 'assistant_composite'
+      && session.visibility !== 'hidden' && session.closed_at == null && session.status !== 'closed');
+    return composites.length === 1 ? composites[0].stream_id : null;
+  }
+
+  // `deliver` receives the page for the renderer that asked; without it every renderer gets the page.
+  async requestStreamEvents({ streamId, generation, limit, beforeDaemonSeq, chunkLimit, includeThreadOrigins, originsOnly, atomicThreadOrigins } = {}, deliver = undefined) {
     const stream_id = String(streamId || '');
     const effectiveLimit = Number.isFinite(limit) ? Math.min(Number(limit), HISTORY_REQUEST_MAX_EVENTS) : HISTORY_REQUEST_MAX_EVENTS;
+    const origins = includeThreadOrigins === true && !generation && this._primaryHistoryStream() === stream_id;
+    const socketGeneration = this._socketGeneration;
+    const originSessionGeneration = this._sessions.find(session => session.stream_id === stream_id)?.session_generation;
     try {
-      const reply = await this.requestStreamEventsRaw({ streamId, generation, limit, beforeDaemonSeq, chunkLimit });
-      if (reply?.ok === false) return reply;
-      const events = Array.isArray(reply?.events) ? reply.events : [];
-      // The lifecycle the daemon read this history from; older daemons omit it.
-      const generationField = typeof reply?.session_generation === 'string' && reply.session_generation
-        ? { session_generation: reply.session_generation } : {};
+      const reply = await this.requestStreamEventsRaw({ streamId, generation, limit, beforeDaemonSeq, chunkLimit, includeThreadOrigins: origins });
+      if (reply?.ok === false) return { ok: false, error: reply.error };
+      const answered = Array.isArray(reply?.events) ? reply.events : [];
+      // A row that names no chat is left out, but it still counts for where the page ends.
+      const received = answered.filter(event => event?.stream_id);
+      if (received.length < answered.length && !this._unnamedRows.has(stream_id)) {
+        this._unnamedRows.add(stream_id);
+        console.warn('[ChatStream] history rows without a chat are left out');
+      }
+      // Origins are an opt-in read-time association. Only the requesting
+      // renderer receives them; never keep or broadcast them with ordinary history.
+      const events = received.map(rendererEvent);
+      const complete = reply?.complete === true && Array.isArray(reply.events);
+      let originEvents;
+      const incomplete = reply?.thread_origins_incomplete === true;
+      if (origins && complete && !incomplete && !reply.history_limited && socketGeneration === this._socketGeneration && this._primaryHistoryStream() === stream_id
+        && reply.stream_id === stream_id
+        && this._sessions.find(session => session.stream_id === stream_id)?.session_generation === originSessionGeneration
+        && (!originSessionGeneration || reply.session_generation === originSessionGeneration)
+        && received.every(event => event?.stream_id === stream_id && Number.isSafeInteger(event.daemon_seq))
+        && new Set(received.map(event => event.daemon_seq)).size === received.length) {
+        originEvents = received.map(event => ({
+          stream_id: event.stream_id, daemon_seq: event.daemon_seq, message_id: event.message_id, kind: event.kind,
+          client_origin: event.client_origin, reply_to_message_id: event.reply_to_message_id, reply_to_message_ids: event.reply_to_message_ids,
+          raw: { assistant_composite: event.raw?.assistant_composite, reply_to_message_ids: event.raw?.reply_to_message_ids,
+            ...(Object.hasOwn(event.raw || {}, 'thread_origin') && { thread_origin: event.raw.thread_origin }) },
+        }));
+      }
       const merged = this._mergeStreamEvents(events);
-      if (events.length > 0) {
+      // A new page and its evidence cross the browser's scope check in one
+      // response. Older pages of the Web app still expect a separate push.
+      const paired = (atomicThreadOrigins ?? origins) === true && originsOnly !== true;
+      const generationField = typeof reply?.session_generation === 'string' && reply.session_generation
+        ? { session_generation: reply.session_generation, sessionGeneration: reply.session_generation } : {};
+      if (!paired && events.length > 0 && originsOnly !== true) {
         this._forwardFrame({ type: 'stream_events', stream_id, events,
           ...(Number.isFinite(beforeDaemonSeq) ? { before_daemon_seq: Number(beforeDaemonSeq) } : { limit: effectiveLimit }),
-          ...generationField });
+          ...(generationField.session_generation && { session_generation: generationField.session_generation }) }, deliver);
       }
-      const exhausted = events.length < effectiveLimit;
-      return { ok: true, stream_id, count: merged, received: events.length, complete: reply?.complete === true && Array.isArray(reply.events), exhausted, nextBeforeDaemonSeq: events.length ? Math.min(...events.map((event) => Number(event?.daemon_seq)).filter(Number.isFinite)) : null, ...generationField };
+      // A limited answer is short because the daemon held back, not because history ends.
+      const limited = reply?.history_limited === true;
+      const exhausted = !limited && answered.length < effectiveLimit;
+      return { ok: true, stream_id, count: merged, received: answered.length, complete, exhausted,
+        nextBeforeDaemonSeq: answered.length ? Math.min(...answered.map(event => Number(event?.daemon_seq)).filter(Number.isFinite)) : null,
+        ...(paired && { events }), ...(origins && incomplete && { threadOriginsIncomplete: true }),
+        ...(originEvents && { originEvents }), ...(limited && { historyLimited: true }),
+        ...generationField };
     } catch (err) {
       return { ok: false, error: err?.error || err?.message || String(err) };
     }
   }
 
   /** Read first-class lane detail without reshaping the daemon's reply. */
-  workLanesShow(laneId, { goalId, membersAfter, membersLimit, changedAfter, eventsAfter } = {}) {
+  workLanesShow(laneId, { goalId, membersAfter, membersLimit, changedAfter, eventsAfter, withSlices } = {}) {
+    // The daemon refuses slices with any cursor or goal key, the empty change cursor included; refuse here before sending.
+    if (withSlices === true && [goalId, membersAfter, changedAfter, eventsAfter].some(value => value !== undefined && value !== null)) {
+      throw new TypeError('withSlices needs a full lane read: no goalId, membersAfter, changedAfter or eventsAfter');
+    }
     const payload = { type: 'work_lanes.show', lane_id: laneId };
     if (goalId !== undefined && goalId !== null) payload.goal_id = goalId;
     if (membersAfter !== undefined && membersAfter !== null) payload.members_after = membersAfter;
     if (membersLimit !== undefined && membersLimit !== null) payload.members_limit = membersLimit;
     if (changedAfter !== undefined && changedAfter !== null) payload.changed_after = changedAfter;
     if (eventsAfter !== undefined && eventsAfter !== null) payload.events_after = eventsAfter;
+    if (withSlices === true) payload.with_slices = true;
     return this.sendCommand(payload, 'work_lanes.show', { rawResponse: true, timeoutMs: 120000 });
+  }
+
+  /**
+   * One page of the lane updates feed. Only the feed's selectors are sent, and nothing at all until this connection's
+   * snapshot confirmed `work_lane_updates_v1`. The daemon's reply comes back as it is, refusals included.
+   */
+  workLanesUpdates({ lane_id, goal_id, kinds, limit, before } = {}) {
+    if (this._capabilities.work_lane_updates_v1 !== true) return Promise.reject({ error_code: 'unsupported' });
+    const payload = { type: 'work_lanes.updates' };
+    if (lane_id !== undefined && lane_id !== null) payload.lane_id = lane_id;
+    if (goal_id !== undefined && goal_id !== null) payload.goal_id = goal_id;
+    if (kinds !== undefined && kinds !== null) payload.kinds = kinds;
+    if (limit !== undefined && limit !== null) payload.limit = limit;
+    if (before !== undefined && before !== null) payload.before = before;
+    return this.sendCommand(payload, 'work_lanes.updates', { rawResponse: true });
+  }
+
+  /** Mark updates seen: the shown lines by id, or a list's scope through the head of its first page. */
+  workLanesUpdatesSeen({ update_ids, scope, through } = {}) {
+    if (this._capabilities.work_lane_updates_v1 !== true) return Promise.reject({ error_code: 'unsupported' });
+    const payload = update_ids !== undefined ? { type: 'work_lanes.updates.seen', update_ids }
+      : { type: 'work_lanes.updates.seen', scope, through };
+    return this.sendCommand(payload, 'work_lanes.updates.seen', { rawResponse: true });
+  }
+
+  // Read methods only. The web bridge must independently establish a verified
+  // principal boundary before exposing these replies to a viewer.
+  threadList() {
+    return this.sendCommand({ type: 'thread_ledger.thread.list', include_context: true, overview: true },
+      'thread_ledger.thread.list', { rawResponse: true });
+  }
+
+  threadShow(threadId) {
+    if (typeof threadId !== 'string' || !threadId) throw new TypeError('threadId is required');
+    return this.sendCommand({ type: 'thread_ledger.thread.show', thread_id: threadId, include_context: true },
+      'thread_ledger.thread.show', { rawResponse: true });
+  }
+
+  threadTimeline(threadId, afterKey) {
+    if (typeof threadId !== 'string' || !threadId) throw new TypeError('threadId is required');
+    const payload = { type: 'thread_ledger.timeline', thread: threadId, full: true };
+    if (afterKey != null) {
+      if (!Array.isArray(afterKey) || afterKey.length !== 4 || afterKey.some(part => typeof part !== 'string')) {
+        throw new TypeError('invalid thread timeline cursor');
+      }
+      payload.after_key = afterKey.slice();
+    }
+    return this.sendCommand(payload, 'thread_ledger.timeline', { rawResponse: true });
   }
 
   _mergeStreamEvents(events) {
@@ -1478,6 +1694,7 @@ try {
     this._clearRestartRecovery();
     this._isAlive = true;
     this._clearWelcomeTimer();
+    this._checkHistoryCredential = false;
     if (this._heartbeatTimer) clearInterval(this._heartbeatTimer);
     this._heartbeatTimer = setInterval(() => this._heartbeatTick(), this._heartbeatMs);
     const runtimeDir = runtimeDirectory();
@@ -1520,7 +1737,7 @@ try {
     this._limitsHealth = _validatedLimitsHealth;
   }
 
-  _failHandshake(ws, error) {
+  _failHandshake(ws, error, timedOut = false) {
     if (ws !== this._ws || this._handshakeState === 'failed') return;
     const message = String(error?.code || error?.message || error || 'operator_auth_v2_required');
     this._handshakeState = 'failed';
@@ -1531,20 +1748,38 @@ try {
     this._isAlive = false;
     this._clearWelcomeTimer();
     this._rejectPending(message);
-    this._forwardFrame({ connected: false, error: message });
+    this._forwardFrame({ connected: false, error: message, ...(!timedOut && { threadOriginsDenied: true }) });
     try { ws.terminate(); } catch (_) {}
     this._scheduleReconnect();
   }
 
   _push(event) {
-    this._events.push(event);
+    this._events.push(rendererEvent(event));
     if (this._events.length > this._recentLimit) {
       this._events.splice(0, this._events.length - this._recentLimit);
     }
   }
 
-  _forwardFrame(msg) {
-    if (this._emitFrame) this._emitFrame({ ...msg, state_version: this._stateVersion });
+  _forwardFrame(msg, emit = this._emitFrame) {
+    if (!emit) return;
+    const frame = { ...msg, state_version: this._stateVersion };
+    delete frame.thread_origins_v1;
+    delete frame.threadOriginNamespace;
+    if (frame.type === 'chat.event') {
+      const event = msg.event;
+      frame.event = rendererEvent(event);
+      if (msg.thread_origins_v1 === true && event?.kind === 'ASSIST_TEXT' && !event.client_origin
+        && Number.isSafeInteger(event.daemon_seq) && event.daemon_seq > 0 && typeof event.message_id === 'string' && event.message_id
+        && event.raw?.assistant_composite === true && event.raw.thread_origin?.direction === 'from'
+        && event.stream_id && this._primaryHistoryStream() === event.stream_id
+        && (!event.session_generation || event.session_generation === this._sessions.find(row => row.stream_id === event.stream_id)?.session_generation)) {
+        frame.thread_origins_v1 = true;
+        frame.event = { ...frame.event, raw: { ...frame.event.raw, thread_origin: event.raw.thread_origin } };
+      }
+    }
+    if (Array.isArray(frame.events)) frame.events = frame.events.map(rendererEvent);
+    delete frame.originEvents;
+    emit(frame);
   }
 
   // User sends are a focused interaction. If a socket has silently missed its
@@ -1573,6 +1808,7 @@ try {
 
   _connect() {
     if (this._destroyed) return;
+    this.#localThreadSession = null;
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
@@ -1610,7 +1846,7 @@ try {
       this._handshakeState = 'await_welcome';
       this._clearWelcomeTimer();
       this._welcomeTimer = setTimeout(() => {
-        this._failHandshake(ws, operatorAuthError('operator_auth_v2_required'));
+        this._failHandshake(ws, operatorAuthError('operator_auth_v2_required'), true);
       }, OPERATOR_AUTH_V2_WELCOME_TIMEOUT_MS);
       this._pendingHandshakeLimitsUpdate = null;
       if (this._socketGeneration > 0) {
@@ -1649,6 +1885,9 @@ try {
           const hello = this._helloPayload(msg, authMaterial);
           snapshotDisabled = hello.subscribe?.snapshot === false;
           ws.send(JSON.stringify(hello));
+          if (hello.auth_v2 && authMaterial.identity) {
+            this.#localThreadSession = { ws, operator: Object.freeze({ identity: authMaterial.identity }) };
+          }
           this._handshakeState = 'hello_sent';
           perf.record('chat-stream:hello-sent');
         } catch (error) {
@@ -1678,10 +1917,24 @@ try {
         }
       }
       if (this._handshakeState !== 'ready') return;
+      if (msg.type === 'thread_ledger.assistant.home.history.ok') this._checkHistoryCredential = true;
       if (this._handleFetchBlobChunk(msg)) {
         return;
       }
       if (this._handleCommandResponse(msg)) {
+        return;
+      }
+      // A later result for a send still belongs to the page that sent it.
+      if ((msg.type === 'send.result' || msg.type === 'send.indeterminate') && this._sendPages.has(msg.request_id)) {
+        this._forwardFrame(msg, this._sendPages.get(msg.request_id));
+        return;
+      }
+      // An answer nobody waits for any more goes nowhere: forwarded, every open page would get it.
+      if (typeof msg.request_id === 'string' && /\.(ok|error|failed|already_closed|chunk)$|^send\.(result|indeterminate)$|^work_lanes\.show\.delta$/.test(msg.type)) {
+        return;
+      }
+      if (msg.type === 'pong' && !msg.request_id) {
+        if (this._checkHistoryCredential) this._forwardFrame(msg);
         return;
       }
       if (msg.type === 'ping') {
@@ -1693,8 +1946,9 @@ try {
           events: Array.isArray(msg.events) ? msg.events.length : 0,
           sessions: Array.isArray(msg.sessions) ? msg.sessions.length : 0,
         });
-        this._events = Array.isArray(msg.events) ? msg.events.slice(-this._recentLimit) : [];
-        this._drafts = msg.drafts || {};
+        this._events = Array.isArray(msg.events) ? msg.events.slice(-this._recentLimit).map(rendererEvent) : [];
+        this._drafts = Object.fromEntries(Object.entries(msg.drafts || {}).map(([streamId, event]) =>
+          [streamId, rendererEvent(event)]));
         this._sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
         this._sessionsFromInventory = false;
         this._capabilities = msg.capabilities && typeof msg.capabilities === 'object' ? { ...msg.capabilities } : {};
@@ -1717,6 +1971,7 @@ try {
           connected: true,
           hostedDashboardPolicy: this._hostedDashboardPolicy,
           events: this._events,
+          drafts: this._drafts,
           schedules: this._schedules,
           recurring: this._recurring,
         });
@@ -1751,7 +2006,7 @@ try {
       } else if (msg.type === 'chat.event' && msg.event) {
         this._forwardFrame(msg);
         if (msg.event.kind === 'DRAFT' && msg.event.stream_id) {
-          this._drafts[msg.event.stream_id] = msg.event;
+          this._drafts[msg.event.stream_id] = rendererEvent(msg.event);
         }
         this._push(msg.event);
       } else {
@@ -1796,6 +2051,7 @@ try {
     }
     this._isAlive = false;
     ws.ping();
+    if (this._checkHistoryCredential) ws.send(JSON.stringify({ type: 'ping' }));
   }
 
   _scheduleReconnect() {

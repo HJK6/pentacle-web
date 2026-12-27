@@ -1,11 +1,16 @@
 'use strict';
 
-const { mountComposer } = require('./composer');
+const { mountChatFrame, setChatFullScreen } = require('./chat_frame');
+const { chatFor, threadMarkSvg } = require('./chat');
+const { registeredSendGuard } = require('./thread_chat');
 const { mountNewChatForm } = require('./new_chat');
 const { statusRollup, nextMode } = require('./status_card');
 const { createTerminalView, disposeTerminalView } = require('../terminal_view');
 const { createTerminalPaste } = require('../terminal_paste');
+const { holdTyping } = require('./terminal_library');
 const { mountWorkingRow, modelAndEffort } = require('./chat_status');
+const { mountThreadStatus } = require('./thread_summary_view');
+const { setLaneHue } = require('./thread_filing');
 let machineSigil;
 try { ({ machineSigil } = require('./machine_sigil.ts')); } catch (_) { /* jsdom can provide the already bundled component */ }
 const NEW_CHAT = '__new__';
@@ -16,22 +21,21 @@ const TICK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke
 // store remains the source for transcript/status, and drafts stay per stream.
 function mountChatCard(stage, { key, slot, icons, node, button, sessions, store, cc, config,
   drafts, history, paintTranscript, attachTranscript, transcriptPlace, catalogLoader,
-  hostPresentation, terminalDeps, onClose, onFullScreen, onStarted, onUse, onSwitch, nameFor, recorderOptions, onMode,
+  hostPresentation, loadTerminal, onClose, onFullScreen, onStarted, onUse, onSwitch, nameFor, recorderOptions, onMode,
   onRename, onDelete, canEdit, isPending, knownHosts = () => [] }) {
   const env = stage.ownerDocument.defaultView;
   const card = node('section', 'card chat-card', stage);
   card.dataset.pane = key;
   card.hidden = true;
-  const head = node('header', 'card-head', card);
-  head.dataset.grab = key;
-  const machine = node('span', 'next-chat-machine', head); machine.hidden = true;
-  const heading = node('div', 'card-title', head);
-  const titleRow = node('div', 'next-chat-title-row', heading);
-  const title = button('Switch chat', '', 'next-chat-title');
-  const titleName = node('span', '', title);
-  const chevron = node('i', 'next-title-chevron', title);
-  chevron.setAttribute('aria-hidden', 'true');
-  titleRow.append(title);
+  const machine = node('span', 'next-chat-machine'); machine.hidden = true;
+  const statusButton = button('Status', icons.status, 'icon-button');
+  const terminalButton = button('Terminal', icons.terminal, 'icon-button');
+  const renameButton = button('Rename', icons.rename, 'icon-button');
+  const deleteButton = button('Delete', icons.trash, 'icon-button');
+  const { head, heading, titleRow, title, titleName, subtitle: model, fullButton, closeButton, body, inner, composerMount } =
+    mountChatFrame(card, { icons, leading: machine, tools: [statusButton, terminalButton, renameButton, deleteButton],
+      onSwitch: event => { if (thread) event.stopPropagation(); onSwitch(key); },
+      onFullScreen: () => onFullScreen(key), onClose: () => onClose(key) });
   const copyButton = button('Copy agent ID', COPY, 'next-chat-copy');
   titleRow.append(copyButton);
   let copyPending = false, copyTimer = null;
@@ -49,42 +53,38 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     copyButton.setAttribute('aria-label', ok ? 'Copied' : 'Copy failed'); copyButton.title = copyButton.getAttribute('aria-label');
     copyTimer = setTimeout(resetCopy, 1200);
   };
-  title.setAttribute('aria-expanded', 'false');
-  title.setAttribute('aria-controls', 'next-workspace-popover');
-  const model = node('div', 'next-chat-model', heading);
-  model.hidden = true;
-  title.onclick = () => onSwitch(key);
-  const statusButton = button('Status', icons.status, 'icon-button');
-  const terminalButton = button('Terminal', icons.terminal, 'icon-button');
-  const renameButton = button('Rename', icons.rename, 'icon-button');
-  const deleteButton = button('Delete', icons.trash, 'icon-button');
-  const fullButton = button('Full screen', icons.full, 'icon-button fullscreen');
-  const closeButton = button('Close', icons.close, 'icon-button');
-  head.append(statusButton, terminalButton, renameButton, deleteButton, fullButton, closeButton);
   // Rename and Delete follow the chat list: Enter or blur saves, Escape cancels,
   // and Delete asks in place before closing the session.
   const controls = [statusButton, terminalButton, renameButton, deleteButton, fullButton, closeButton];
   let editing = null, asking = null, wasSolo = false, wasCovered = false;
 
-  const body = node('div', 'thread', card);
-  const inner = node('div', 'thread-inner', body);
   const voice = node('div', 'voice-host', body);
   const terminalMount = node('div', 'terminal', card);
   const statusMount = node('div', 'status', card);
-  const composerMount = node('div', 'composer-host', card);
+  card.append(composerMount);
   const newChatMount = node('div', 'new-chat-host', card);
   const showWorking = mountWorkingRow(composerMount);
   for (const el of [terminalMount, statusMount, newChatMount]) el.hidden = true;
 
   let selected = null, admitted = null, mode = 'thread', composer = null;
-  let newChatControl = null, selection = 0, restoredScroll = null;
+  let summaryModel = {}, summaryActions = {};
+  const summaryView = mountThreadStatus(card, { head, body,
+    onOpen: (...args) => summaryActions.onOpen?.(...args), onFilter: (...args) => summaryActions.onFilter?.(...args),
+    onRetry: (...args) => summaryActions.onRetry?.(...args), onMore: (...args) => summaryActions.onMore?.(...args),
+    onBack: () => summaryActions.onBack?.(), onOlder: () => summaryActions.onOlder?.(), onSource: (...args) => summaryActions.onSource?.(...args),
+    onQuestion: (...args) => summaryActions.onQuestion?.(...args), onDesign: (...args) => summaryActions.onDesign?.(...args) });
+  summaryView.setEnabled(false);
+  let thread = null, newChatControl = null, selection = 0, restoredScroll = null;
   let terminal = null, terminalGeneration = 0, terminalQueue = Promise.resolve();
+  let held = null; // what is typed until the terminal is attached
   const session = () => sessions().find(s => s.stream_id === selected) ??
     (admitted?.stream_id === selected ? admitted : null);
   const getSessionName = s => nameFor(s);
 
   function disposeTerminal() {
     terminalGeneration++;
+    held?.remove();
+    held = null;
     if (!terminal) return;
     const previous = terminal;
     terminal = null;
@@ -94,14 +94,16 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
   }
 
   async function openTerminal(s) {
-    if (terminal || card.hidden || !s) return;
+    // A layout pass, such as a window resize, leaves an opening terminal alone.
+    if (terminal || held || card.hidden || !s) return;
     const generation = ++terminalGeneration;
-    await terminalQueue;
-    if (generation !== terminalGeneration || card.hidden || mode !== 'terminal') return;
     terminalMount.replaceChildren();
+    held = holdTyping(terminalMount);
+    const [library] = await Promise.all([loadTerminal(), terminalQueue]);
+    if (generation !== terminalGeneration || card.hidden || mode !== 'terminal') return;
     const style = env.getComputedStyle(stage.ownerDocument.documentElement);
     const css = name => style.getPropertyValue(name).trim();
-    const view = createTerminalView(terminalMount, { background: css('--term-bg'), foreground: css('--term-text'), cursor: css('--accent') }, terminalDeps);
+    const view = createTerminalView(terminalMount, { background: css('--term-bg'), foreground: css('--term-text'), cursor: css('--accent') }, library);
     terminal = view;
     await new Promise(resolve => env.requestAnimationFrame(resolve));
     if (generation !== terminalGeneration) return;
@@ -116,6 +118,8 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     const paneId = await terminalQueue;
     if (generation !== terminalGeneration) return;
     view.paneId = paneId;
+    held.release(text => { cc.exitCopyMode(slot); cc.writePty(slot, text); }, () => view.term.focus());
+    held = null;
     view.observer = new env.ResizeObserver(() => {
       if (!isCurrent()) return;
       const {cols, rows} = view.term;
@@ -165,19 +169,26 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     const host = s && (s.host || (String(s.stream_id || '').includes(':') ? s.stream_id.split(':')[0] : ''));
     const roster = config.hostIds || ['local'];
     machine.hidden = !host || !hostPresentation.showMachineIcons(config, roster, knownHosts());
-    if (!machine.hidden) {
+    if (thread) {
+      machine.hidden = false;
+      machine.title = 'Thread';
+      machine.setAttribute('role', 'img');
+      machine.setAttribute('aria-label', 'Thread');
+      const mark = threadMarkSvg(machine.ownerDocument, summaryModel.mark);
+      if (mark) machine.replaceChildren(mark); else machine.innerHTML = icons.threads;
+    } else if (!machine.hidden) {
       const label = hostPresentation.hostLabel(config, host); machine.title = label; machine.setAttribute('role', 'img'); machine.setAttribute('aria-label', label);
       const sigil = (machineSigil || env.PentacleCosmic?.machineSigil)?.(hostPresentation.hostSigil(config, host, roster), {size: 22, color: 'currentColor'});
       machine.replaceChildren(...(sigil ? [sigil] : []));
     }
     if (mode !== 'new' && s) {
-      titleName.textContent = getSessionName(s);
+      titleName.textContent = thread?.id && summaryModel.title ? summaryModel.title : getSessionName(s);
       title.setAttribute('aria-label', getSessionName(s));
       title.title = getSessionName(s);
-      model.textContent = modelAndEffort(s);
+      model.textContent = thread?.id && summaryModel.lane ? summaryModel.lane : modelAndEffort(s);
       model.hidden = !model.textContent;
       if (!asking) {
-        statusButton.hidden = !s.status_card;
+        statusButton.hidden = !!thread?.id || !s.status_card;
         renameButton.hidden = deleteButton.hidden = !editable();
         renameButton.disabled = deleteButton.disabled = isPending(s.stream_id);
       }
@@ -262,7 +273,8 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     terminalButton.hidden = form;
     fullButton.hidden = closeButton.hidden = false;
     renameButton.hidden = deleteButton.hidden = !edit;
-    statusButton.hidden = form || !session()?.status_card;
+    statusButton.hidden = form || !!thread?.id || !session()?.status_card;
+    summaryView.setEnabled(!!thread?.id && mode === 'thread');
     body.hidden = mode !== 'thread';
     composerMount.hidden = mode === 'terminal' || form;
     terminalMount.hidden = mode !== 'terminal';
@@ -281,6 +293,16 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
       disposeTerminal();
       if (mode === 'terminal' && !card.hidden) terminalMount.textContent = error.message || 'Unable to open terminal';
     });
+  }
+
+  // The host ends a tab's terminals with its connection. Say so while it is down,
+  // and open the terminal again in a card that still shows one.
+  function setConnected(connected) {
+    if (mode !== 'terminal' || card.hidden) return;
+    if (!connected) {
+      disposeTerminal();
+      terminalMount.textContent = 'Connection lost. The terminal opens again when the connection is back.';
+    } else if (!terminal) startTerminal();
   }
 
   function setMode(requested) {
@@ -307,8 +329,8 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
       newChatControl = mountNewChatForm(newChatMount, {
         catalog: response.catalog, machineOptions: hosts.map(id => ({ id, label: hostPresentation.hostLabel(config, id) })),
         localHostId: config.chatStream?.localHost || config.localHostId || 'local', accountLabels: config.chatStream?.accountLabels || {},
-        spawn: request => cc.chatSpawnV2(request),
-        store,
+        thread: !!thread, spawn: thread?.picker || (request => cc.chatSpawnV2(request)),
+        store: thread ? null : store,
         onStarted: ({ streamId, session }) => { if (generation === selection) onStarted(key, streamId, session); },
       });
     } catch (error) {
@@ -322,8 +344,12 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     });
   }
 
-  function setStream(id, seed) {
-    if (id === selected) return;
+  function setStream(id, seed, context = null) {
+    if (id === selected && thread === context) return;
+    summaryView.setEnabled(false); summaryModel = context?.summaryModel || {}; summaryActions = context?.summaryActions || {}; summaryView.update(summaryModel);
+    thread = context;
+    machine.removeAttribute('data-hue');
+    machine.style.removeProperty('--thread-lane-color');
     ++selection;
     resetCopy();
     if (editing) { const edit = editing; editing = null; edit.input.remove(); title.hidden = false; }
@@ -340,7 +366,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     title.hidden = !id || id === NEW_CHAT;
     model.hidden = true;
     showWorking(false, '');
-    inner.replaceChildren();
+    chatFor(inner).clear();
     delete inner.dataset.rendered;
     delete inner.dataset.linkVersion;
     inner.dataset.streamId = '';
@@ -351,7 +377,9 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     renderMode();
     if (id === NEW_CHAT) void paintNewChat(selection);
     else if (id) {
-      composer = mountComposer({ host: composerMount, transcript: voice, streamId: id, drafts, cc, chatStore: store, env, recorderOptions });
+      const registered = thread?.id ? { verify: registeredSendGuard({ cc, namespace: thread.namespace,
+        threadId: thread.id, streamId: id, generation: thread.chat?.generation }) } : undefined;
+      composer = chatFor(inner).compose({ host: composerMount, transcript: voice, streamId: id, drafts, cc, chatStore: store, env, recorderOptions, registered });
     }
     render();
   }
@@ -369,17 +397,13 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     wasSolo = solo;
     wasCovered = covered;
     card.hidden = !visible;
-    fullButton.setAttribute('aria-label', solo ? 'Leave full screen' : 'Full screen');
-    fullButton.title = fullButton.getAttribute('aria-label');
-    fullButton.innerHTML = solo ? icons.unfull : icons.full;
+    setChatFullScreen(fullButton, icons, solo);
     if (visible && mode === 'terminal' && (!wasVisible || !terminal)) startTerminal();
     if (!wasVisible && visible) render();
   }
 
   attachTranscript(inner, key);
   for (const event of ['focusin', 'pointerdown']) card.addEventListener(event, () => onUse(key));
-  closeButton.onclick = () => onClose(key);
-  fullButton.onclick = () => onFullScreen(key);
   statusButton.onclick = () => setMode('status');
   terminalButton.onclick = () => setMode('terminal');
   renameButton.onclick = startRename;
@@ -393,11 +417,14 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
   });
 
   return { element: card, transcript: inner, title, render, setStream, setVisible, showWorking, session, saveHistory,
+    setThreadMarkHue(hue) { if (thread && selected !== NEW_CHAT) setLaneHue(machine, hue); },
+    updateThreadSummary(model, actions) { if (!thread?.id) return; summaryModel = model; summaryActions = actions; summaryView.update(model); render(); },
+    get summaryView() { return summaryView; },
     // The working row is on screen only in a visible card whose composer shows.
     workingShown: () => !card.hidden && !composerMount.hidden,
     // After a layout pass: take a saved place that was waiting for final widths.
     settle() { if (restoredScroll !== null) render(); },
-    writeTerminal(data) { terminal?.term.write(data); },
+    writeTerminal(data) { terminal?.term.write(data); }, setConnected,
     focus() { composer?.focus(); }, get id() { return selected; } };
 }
 

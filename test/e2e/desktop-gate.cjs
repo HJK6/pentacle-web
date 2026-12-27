@@ -8,7 +8,7 @@ const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 let WebSocket, chromium;
 
-const { headlessChromeArgs } = require('./lib/chrome_launch.cjs');
+const { headlessChromeArgs, localChromeEnv } = require('./lib/local_chrome.cjs');
 const desktop = path.resolve(__dirname, '../..');
 const host = '127.0.0.1';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -165,9 +165,10 @@ async function main() {
     hostProc = spawn(process.execPath, [path.join(desktop, 'server/index.js')],
       { cwd: desktop, env: { ...process.env, PENTACLE_DESKTOP_CONFIG: privateConfig }, stdio: ['ignore', log, log], detached: true });
     hostProc.on('error', () => {});
-    browser = await chromium.launch({ headless: true, args: headlessChromeArgs([], { playwright: true }) });
+    browser = await chromium.launch({ headless: true, env: localChromeEnv(scratch), args: headlessChromeArgs([], { playwright: true }) });
     const page = await browser.newPage();
     // Hold a reference so the test can interrupt a real authenticated socket.
+    await page.addInitScript(require('./lib/next_linked_chat').installLinkedChatFixture);
     await page.addInitScript(() => {
       window.WebSocket = class extends WebSocket {
         constructor(...args) {
@@ -204,8 +205,8 @@ async function main() {
       health.max_protocol_version === clientRange.max_protocol_version, 'served web identity mismatch');
     assert(rangesOverlap(clientRange, frame), 'desktop compatibility assertion failed');
     assert(snapshot.runtime_sha === pin.commit, 'desktop runtime identity assertion failed');
-    await page.locator('.chats-button').first().click();
-    await page.locator('.popover [data-stream-id="local:desktop-fixture"]').first().click();
+    await page.waitForFunction(() => window.PentacleChatStore.getState().sessions.some(row => row.stream_id === 'local:desktop-fixture'));
+    await page.evaluate(() => window.__fixtureOpenLinkedChat('local:desktop-fixture', true));
     const transcript = page.locator('.thread').filter({ hasText: 'fixture assistant reply for the web gate' });
     await transcript.first().waitFor();
     await page.evaluate(() => {

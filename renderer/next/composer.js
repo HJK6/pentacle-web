@@ -6,14 +6,15 @@ const {
   uploadVoiceBlob,
   MAX_DURATION_S,
 } = require('../web_voice');
+const { createDraftClaim, ALREADY_SENDING, DRAFT_CHANGED } = require('./draft_claim');
+const { draftRecord } = require('./draft_records');
 
 const MAX_TEXTAREA_HEIGHT = 160;
 const VOICE_SAMPLE_MS = 70;
+const HIDDEN_START = 'Recording did not start because the page was hidden.';
 const VOICE_VISIBLE_BARS = 110;
 const VOICE_BUBBLE_BARS = 22;
-const ATTACHMENT_LIMIT = 5;
-const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
-const ATTACHMENT_MIMES = new Set(['image/jpeg', 'image/png']);
+const IMAGES_LOADING = 'Wait for the images to finish loading before sending.';
 
 let captureOwner = null;
 let voiceRequest = 0;
@@ -46,58 +47,19 @@ function makeButton(document, className, label, marker) {
   return button;
 }
 
-function makeDraftRecord(drafts, key) {
-  const previous = drafts.get(key);
-  const record = previous && typeof previous === 'object'
-    ? previous
-    : { text: typeof previous === 'string' ? previous : '', attachments: [], version: 0 };
-  if (typeof record.text !== 'string') record.text = '';
-  if (!Array.isArray(record.attachments)) record.attachments = [];
-  if (!Number.isSafeInteger(record.version)) record.version = 0;
-  drafts.set(key, record);
-  return record;
-}
-
-function randomId(env, prefix) {
-  const uuid = env.crypto?.randomUUID?.();
-  return uuid ? `${prefix}-${uuid}` : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-function readFileAsDataBase64(file, env) {
-  const Reader = env.FileReader || globalThis.FileReader;
-  if (!Reader) return Promise.reject(new Error('Image reading is unavailable in this browser.'));
-  return new Promise((resolve, reject) => {
-    const reader = new Reader();
-    reader.onload = () => {
-      const value = String(reader.result || '');
-      resolve(value.includes(',') ? value.slice(value.indexOf(',') + 1) : value);
-    };
-    reader.onerror = () => reject(reader.error || new Error('Failed to read image.'));
-    reader.readAsDataURL(file);
-  });
-}
-
-function readImageDimensions(previewUrl, env) {
-  const ImageClass = env.Image || globalThis.Image;
-  if (!ImageClass) return Promise.resolve({});
-  return new Promise(resolve => {
-    const image = new ImageClass();
-    image.onload = () => resolve({ width: image.naturalWidth || undefined, height: image.naturalHeight || undefined });
-    image.onerror = () => resolve({});
-    image.src = previewUrl;
-  });
-}
-
-function decodedBase64Length(value) {
-  const padding = (String(value).match(/=+$/) || [''])[0].length;
-  return Math.floor(String(value).length * 3 / 4) - padding;
+// A remount shares the draft record while its first send still uploads or
+// checks registration.
+const draftClaims = new WeakMap();
+function draftClaim(draft) {
+  if (!draftClaims.has(draft)) draftClaims.set(draft, createDraftClaim());
+  return draftClaims.get(draft);
 }
 
 /**
  * Mount the new-web composer into a shell-owned host.
  *
  * The shell owns the shared ChatStore, `cc` bridge, transcript renderer and the
- * `drafts` Map. `streamId` may be a string or a getter. Draft values are keyed
+ * `drafts`, a Map or the drafts by account. `streamId` may be a string or a getter. Draft values are keyed
  * by the stream id and retain text plus pending image attachments across an
  * unmount. Call `cancelRecording()` before switching panes or showing terminal
  * view; `dispose()` also cancels before removing the component.
@@ -120,19 +82,31 @@ function mountComposer({
   env = globalThis,
   recorder,
   recorderOptions,
+  draftOnly = false,
+  submitText,
+  submitMedia,
+  onImagesChanged,
+  onSavedImageRemoved,
+  claimSubmission,
+  onClaimUnavailable,
+  registered,
+  replyTarget,
+  onSent,
+  placeholder,
 } = {}) {
   if (!host?.ownerDocument) throw new TypeError('Composer host element is required.');
-  if (!chatStore || typeof chatStore.sendTurn !== 'function') throw new TypeError('Shared chat store is required.');
+  // Scoped conversations own submission and receipts. Keep session media and
+  // the generic send bridge out of that path.
+  const scoped = typeof submitText === 'function';
+  const textOnly = draftOnly || (scoped && typeof submitMedia !== 'function');
+  if (!scoped && !textOnly && (!chatStore || typeof chatStore.sendTurn !== 'function')) throw new TypeError('Shared chat store is required.');
   const document = host.ownerDocument;
-  const draftMap = drafts instanceof Map ? drafts : new Map();
   const resolveStreamId = typeof streamId === 'function' ? streamId : () => streamId;
   const initialStreamId = resolveStreamId();
   const key = String(initialStreamId || draftKey || '');
   if (!key) throw new TypeError('A stream id or draft key is required.');
-  const draft = makeDraftRecord(draftMap, key);
+  let draft = draftRecord(drafts, key, env), pictures = draft.pictures;
   const capture = recorder || createBrowserRecorder(env, recorderOptions);
-  const maxAttachments = Math.min(ATTACHMENT_LIMIT, Math.max(1, Math.floor(Number(env.PentacleChatCore?.MAX_CHAT_ATTACHMENTS) || ATTACHMENT_LIMIT)));
-  const urlApi = env.URL || globalThis.URL;
 
   const element = document.createElement('div');
   element.className = 'next-composer';
@@ -160,12 +134,14 @@ function mountComposer({
   input.rows = 1;
   input.setAttribute('aria-label', 'Message');
   input.dataset.nextMessage = '';
+  if (placeholder) input.placeholder = String(placeholder);
   input.value = draft.text;
   const micButton = makeButton(document, 'next-composer-mic', 'Record voice message', 'nextMic');
   micButton.innerHTML = '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3m-4 0h8"/></svg>';
   const sendButton = makeButton(document, 'next-composer-send', 'Send message', 'nextSend');
-  sendButton.innerHTML = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+  sendButton.innerHTML = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><title>Send</title><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
   sendButton.hidden = true;
+  sendButton.disabled = scoped;
   controls.append(fileInput, attachmentTray, attachButton, input, micButton, sendButton);
 
   const voicePanel = document.createElement('div');
@@ -177,7 +153,12 @@ function mountComposer({
   error.className = 'next-composer-error';
   error.setAttribute('role', 'alert');
   error.hidden = true;
-  element.append(form, error);
+  const upload = document.createElement('div');
+  upload.className = 'next-upload';
+  upload.dataset.nextUpload = '';
+  upload.setAttribute('role', 'status');
+  upload.hidden = true;
+  element.append(upload, form, error);
   host.appendChild(element);
 
   const listeners = [];
@@ -197,8 +178,9 @@ function mountComposer({
   let startInterrupted = false;
   let pendingTake = null;
   let pendingBubble = null;
+  let pendingReply = null;
   let pendingVoiceGeneration = 0;
-  let attachmentGeneration = 0;
+  let awaitingVoiceRow = false;
   let fileGeneration = 0;
 
   function currentStreamId() {
@@ -211,6 +193,13 @@ function mountComposer({
     error.hidden = !error.textContent;
   }
 
+  // Nothing newer waits in this box: no words, pictures or recording. A voice
+  // message still on its way counts, unless it is the one just handed over.
+  function isClear(takeId) {
+    return !input.value && !pictures.items.length && (voicePhase === 'idle'
+      || (voicePhase === 'sending' && !!takeId && pendingTake?.snapshot().id === takeId));
+  }
+
   function fitInput() {
     input.style.height = 'auto';
     const measured = Math.max(0, Number(input.scrollHeight) || 0);
@@ -221,32 +210,36 @@ function mountComposer({
 
   function updateControls() {
     const hasText = !!input.value.trim();
-    const hasAttachments = draft.attachments.length > 0;
-    sendButton.hidden = !(hasText || hasAttachments);
-    micButton.hidden = hasText || hasAttachments;
-    micButton.disabled = voicePhase === 'starting' || voicePhase === 'stopping'
+    const hasAttachments = pictures.items.some(item => !item.reading);
+    attachButton.hidden = textOnly;
+    attachButton.disabled = textOnly;
+    fileInput.disabled = textOnly;
+    sendButton.hidden = draftOnly || !(hasText || hasAttachments);
+    micButton.hidden = textOnly || hasText || hasAttachments;
+    micButton.disabled = textOnly || voicePhase === 'starting' || voicePhase === 'stopping'
       || voicePhase === 'sending' || voicePhase === 'cancelling'
       || !env.isSecureContext || typeof env.navigator?.mediaDevices?.getUserMedia !== 'function';
-    sendButton.disabled = sendPending;
+    if (!scoped) sendButton.disabled = draftOnly || sendPending;
   }
 
   function setDraftText(value) {
     draft.text = String(value ?? '');
     draft.version++;
-    draftMap.set(key, draft);
     updateControls();
     fitInput();
   }
 
   function renderAttachments() {
     attachmentTray.replaceChildren();
-    for (const item of draft.attachments) {
+    for (const item of pictures.items) {
+      if (item.reading) continue;
       const chip = document.createElement('div');
       chip.className = 'next-composer-attachment';
       chip.dataset.attachmentId = item.id;
       const image = document.createElement('img');
       image.className = 'next-composer-attachment-preview';
-      image.src = item.previewUrl;
+      if (item.previewUrl) image.src = item.previewUrl;
+      else image.hidden = true;
       image.alt = item.name || 'Attached image';
       const metadata = document.createElement('span');
       metadata.className = 'next-composer-attachment-name';
@@ -259,81 +252,37 @@ function mountComposer({
     }
   }
 
-  function releaseAttachment(item) {
-    if (!item?.sent && item?.previewUrl) urlApi?.revokeObjectURL?.(item.previewUrl);
-  }
-
   function removeAttachment(id) {
-    const index = draft.attachments.findIndex(item => item.id === id);
-    if (index < 0) return;
-    const [removed] = draft.attachments.splice(index, 1);
-    releaseAttachment(removed);
-    draft.version++;
-    draftMap.set(key, draft);
+    const removed = pictures.items.find(item => item.id === id);
+    if (!removed) return;
     setError('');
-    renderAttachments();
-    updateControls();
+    pictures.drop([removed]);
+    if (removed.saved) onSavedImageRemoved?.();
   }
 
   async function addFiles(files) {
-    const selected = Array.from(files || []);
-    if (!selected.length) return;
-    const generation = ++attachmentGeneration;
+    if (textOnly || !files?.length) return;
     setError('');
-    const accepted = selected.filter(file => file && ATTACHMENT_MIMES.has(String(file.type || '').toLowerCase()));
-    if (accepted.length !== selected.length) setError('Only JPEG and PNG image attachments are supported.');
-    for (const file of accepted) {
-      if (draft.attachments.length >= maxAttachments) {
-        setError(`At most ${maxAttachments} images can be attached.`);
-        break;
-      }
-      const bytes = Number(file.size);
-      if (!bytes || !Number.isSafeInteger(bytes) || bytes > ATTACHMENT_MAX_BYTES) {
-        setError(bytes ? 'Each image must be 25 MiB or smaller.' : 'Empty images cannot be attached.');
-        continue;
-      }
-      const previewUrl = urlApi?.createObjectURL?.(file);
-      if (!previewUrl) {
-        setError('Image preview is unavailable in this browser.');
-        continue;
-      }
-      try {
-        const [dataBase64, dimensions] = await Promise.all([
-          readFileAsDataBase64(file, env),
-          readImageDimensions(previewUrl, env),
-        ]);
-        if (disposed || generation !== attachmentGeneration) {
-          urlApi.revokeObjectURL(previewUrl);
-          continue;
-        }
-        if (!dimensions.width || !dimensions.height || decodedBase64Length(dataBase64) !== bytes) {
-          throw new Error('This JPEG or PNG image could not be decoded.');
-        }
-        if (draft.attachments.length >= maxAttachments) {
-          urlApi.revokeObjectURL(previewUrl);
-          setError(`At most ${maxAttachments} images can be attached.`);
-          break;
-        }
-        draft.attachments.push({
-          id: randomId(env, 'att'), name: file.name || 'image', mime: file.type,
-          bytes, dataBase64, previewUrl, width: dimensions.width, height: dimensions.height,
-        });
-        draft.version++;
-        draftMap.set(key, draft);
-      } catch (reason) {
-        urlApi.revokeObjectURL(previewUrl);
-        setError(reason instanceof Error ? reason.message : 'This image could not be read.');
-      }
-    }
-    if (!disposed && generation === attachmentGeneration) {
-      renderAttachments();
-      updateControls();
-    }
+    await pictures.pick(files);
   }
 
-  async function uploadAttachments(items) {
+  async function uploadAttachments(items, own = draft) {
+    if (!items.some(item => !item.saved)) return items.map(item => item.saved);
+    upload.hidden = own !== draft;
+    upload.textContent = 'Uploading';
+    try { return await uploadImages(items, own); }
+    finally { if (own === draft) { upload.hidden = true; upload.textContent = ''; } }
+  }
+
+  function checkAccount(own) {
+    if (drafts.get(key) !== own) throw new Error('The account changed. Check your message and send again.');
+  }
+
+  async function uploadImages(items, own) {
     const uploaded = [];
     for (const item of items) {
+      if (item.saved) { uploaded.push(item.saved); continue; }
+      checkAccount(own);
       if (typeof cc?.chatUploadBlob !== 'function') throw new Error('Image upload is unavailable.');
       const result = await cc.chatUploadBlob({ dataBase64: item.dataBase64, sizeHintBytes: item.bytes });
       if (!result?.ok || !result.blob_sha) throw new Error(result?.error || 'Image upload failed.');
@@ -347,39 +296,90 @@ function mountComposer({
   }
 
   async function sendText() {
+    if (disposed || draftOnly) return;
+    if (scoped) {
+      if (sendButton.disabled || sendPending) return;
+      if (pictures.reading()) { setError(IMAGES_LOADING); return; }
+      if (!pictures.items.length) {
+        if (input.value.trim()) await submitText(input.value);
+        return;
+      }
+      const images = pictures.items.slice(), version = draft.version;
+      const release = claimSubmission();
+      if (!release) { await onClaimUnavailable(); return; }
+      sendPending = true;
+      setError('');
+      try {
+        const attachments = await uploadAttachments(images);
+        if (disposed || version !== draft.version || images.some(item => !pictures.items.includes(item))) throw new Error(DRAFT_CHANGED);
+        const saved = await submitMedia(input.value, { attachments }, undefined,
+          message => pictures.carry(images, message), release);
+        if (!saved) throw new Error('Could not save the images. Check the thread and try again.');
+      } catch (reason) {
+        setError(reason.message || 'Image upload failed.');
+      } finally { release(); sendPending = false; }
+      return;
+    }
     const stream = currentStreamId();
     const literal = input.value;
-    const attachments = draft.attachments.slice();
+    if (!sendPending && pictures.reading()) { setError(IMAGES_LOADING); return; }
+    const attachments = pictures.items.slice(), own = draft;
+    const refuse = message => own === draft ? setError(message) : own.pictures.say(message);
     if (sendPending || (!literal.trim() && !attachments.length)) return;
     if (!stream) { setError('Select a connected chat before sending.'); return; }
+    // The line this message answers is fixed here: a later label is another message's.
+    const reply = replyTarget?.();
+    if (reply && (reply.refused || !reply.connected())) return;
     const session = chatStore.getState?.()?.sessions?.find(item => item.stream_id === stream);
+    const generation = session?.session_generation;
     const text = session?.session_kind === 'assistant_composite' ? literal : literal.trim();
     const textAtSend = literal;
     const versionAtSend = draft.version;
-    const attachmentIds = new Set(attachments.map(item => item.id));
+    const claim = draftClaim(draft), release = claim.take();
+    if (!release) {
+      setError(ALREADY_SENDING);
+      await claim.settled();
+      if (error.textContent === ALREADY_SENDING) setError('');
+      return;
+    }
+    let handedOff = false, optimisticId;
     sendPending = true;
     setError('');
     updateControls();
-    try {
-      const descriptors = await uploadAttachments(attachments);
-      const optimisticId = chatStore.sendTurn(stream, text, descriptors);
-      if (!optimisticId) throw new Error('Chat send failed.');
-      for (const item of attachments) item.sent = true;
-      draft.attachments = draft.attachments.filter(item => !attachmentIds.has(item.id));
-      if (draft.text === textAtSend && versionAtSend === draft.version) draft.text = '';
-      draft.version++;
-      draftMap.set(key, draft);
-      if (!disposed) {
-        input.value = draft.text;
-        renderAttachments();
-        updateControls();
-        fitInput();
-      }
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason || 'Chat send failed.'));
-    } finally {
+    const finish = () => {
+      release();
+      if (own !== draft) return;
       sendPending = false;
       if (!disposed) updateControls();
+    };
+    const admitted = () => {
+      const unchanged = own.text === textAtSend && versionAtSend === own.version;
+      if (unchanged) { own.text = ''; own.version++; }
+      own.pictures.drop(attachments, true);
+      finish();
+      queueMicrotask(() => onSent?.(optimisticId, isClear(), reply));
+    };
+    try {
+      if (registered) await registered.verify();
+      if (reply && !await reply.check()) { reply.connected(); return; }
+      const descriptors = await uploadAttachments(attachments, own);
+      checkAccount(own);
+      if (generation && !chatStore.getState().sessions?.some(row =>
+        row.stream_id === stream && row.session_generation === generation && !row.closed && !row.closed_at && row.status !== 'closed'))
+        throw new Error(registered ? 'The thread’s agent changed.' : 'The chat session changed. Check the conversation before sending.');
+      optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered: {
+        verify: registered.verify,
+        onAdmitted: admitted,
+        onRefused(error) { refuse(error?.message || 'Couldn’t verify the thread’s agent. Your draft is saved.'); finish(); },
+      } }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true } })
+        : chatStore.sendTurn(stream, text, descriptors);
+      if (!optimisticId) throw new Error('Chat send failed.');
+      if (registered) handedOff = true;
+      else admitted();
+    } catch (reason) {
+      refuse(reason instanceof Error ? reason.message : String(reason || 'Chat send failed.'));
+    } finally {
+      if (!handedOff) finish();
     }
   }
 
@@ -522,7 +522,7 @@ function mountComposer({
       detail.textContent = state.error || 'Voice send failed.';
       const retry = makeButton(document, 'next-voice-retry', 'Retry voice message', 'nextVoiceRetry');
       retry.textContent = 'Retry';
-      retry.addEventListener('click', () => { void pendingTake?.run(); });
+      retry.addEventListener('click', () => { if (!pendingReply || pendingReply.connected()) void pendingTake?.run(); });
       const discard = makeButton(document, 'next-voice-discard', 'Discard voice message', 'nextVoiceDiscard');
       discard.textContent = '×';
       discard.addEventListener('click', () => { void cancelRecording(); });
@@ -532,14 +532,18 @@ function mountComposer({
     pendingBubble = bubble;
   }
 
-  function onVoiceState(state, generation, interrupted) {
+  function onVoiceState(state, generation, interrupted, reply) {
     if (generation !== pendingVoiceGeneration || disposed) return;
+    if (state.status === 'sent' && awaitingVoiceRow) return;
     if (state.status === 'sent' || state.status === 'discarded') {
+      awaitingVoiceRow = false;
       pendingTake = null;
       clearPendingBubble();
       restoreComposer();
+      if (state.status === 'sent' && !scoped) onSent?.(state.optimisticId, isClear(), reply);
       return;
     }
+    if (state.status === 'failed') awaitingVoiceRow = false;
     voicePhase = 'sending';
     micButton.disabled = true;
     renderPendingBubble(state, interrupted);
@@ -547,9 +551,11 @@ function mountComposer({
 
   function onVisibilityChange() {
     if (document.hidden && voicePhase === 'recording') void finishVoice('interrupted');
+    else if (voicePhase === 'starting') capture.recheck?.();
   }
 
   async function startVoice() {
+    if (textOnly) return;
     if (disposed || ['starting', 'recording', 'stopping', 'sending', 'cancelling'].includes(voicePhase)) return;
     if (!env.isSecureContext || typeof env.navigator?.mediaDevices?.getUserMedia !== 'function') {
       setError('Microphone recording is unavailable in this browser.');
@@ -557,6 +563,7 @@ function mountComposer({
     }
     const target = currentStreamId();
     if (!target) { setError('Select a connected chat before recording.'); return; }
+    if (replyTarget?.()?.refused) return;
     const request = ++voiceRequest;
     const previous = captureOwner;
     if (previous && previous !== owner) {
@@ -573,6 +580,13 @@ function mountComposer({
     voicePhase = 'starting';
     const generation = ++voiceGeneration;
     startInterrupted = false;
+    let hidden = false;
+    // Nothing records unseen, or for a box that is gone or was cancelled.
+    const allowed = () => {
+      if (generation !== voiceGeneration) return false;
+      hidden ||= document.hidden;
+      return !hidden;
+    };
     makeStartingPanel();
     micButton.disabled = true;
     const interrupted = () => {
@@ -582,11 +596,12 @@ function mountComposer({
     capture.setInterruptionHandler?.(interrupted);
     document.addEventListener('visibilitychange', onVisibilityChange);
     try {
-      await capture.start();
-      if (generation !== voiceGeneration) {
+      await capture.start(allowed);
+      if (!allowed()) {
         await capture.discard();
         releaseCapture();
         restoreComposer();
+        if (hidden) setError(HIDDEN_START);
         return;
       }
       voicePhase = 'recording';
@@ -603,13 +618,13 @@ function mountComposer({
       }
       releaseCapture();
       restoreComposer();
-      setError(reason instanceof Error ? reason.message : 'Voice recording failed.');
+      setError(hidden ? HIDDEN_START : reason instanceof Error ? reason.message : 'Voice recording failed.');
     }
   }
 
   async function finishVoice(reason = 'tap') {
     if (voicePhase !== 'recording') return;
-    const generation = voiceGeneration;
+    const generation = voiceGeneration, reply = replyTarget?.();
     clearRecordingTimer();
     clearInterruptions();
     voicePhase = 'stopping';
@@ -632,15 +647,40 @@ function mountComposer({
       const interrupted = reason === 'interrupted';
       const pending = { status: 'transcribing', levels: recordedLevels, durationS, interrupted };
       pendingVoiceGeneration = generation;
+      pendingReply = reply;
+      const verified = async () => {
+        const guard = registered || reply;
+        if (guard) await guard.verify();
+        // It can be discarded while a reply waits for the connection.
+        if (reply && generation !== voiceGeneration) throw new Error('Recording discarded.');
+      };
       renderPendingBubble(pending, interrupted);
+      const chat = registered?.verify.registration;
       pendingTake = createVoiceTake({
-        ...audio, levels: recordedLevels, durationS, interrupted, streamId: origin, id: takeId,
+        ...audio, levels: recordedLevels, durationS, interrupted, streamId: origin, id: takeId, replyToMessageId: reply?.messageId,
+        ...(chat && { expectedChat: { thread_id: chat.threadId, generation: chat.generation } }),
       }, {
-        upload: blob => uploadVoiceBlob(cc, blob),
+        upload: async blob => { if (reply) await verified(); return uploadVoiceBlob(cc, blob); },
         transcribe: payload => cc.chatTranscribeBlob(payload),
-        send: ({ streamId: target, text, meta, identity }) => chatStore.sendTurn(target, text, [], { meta, identity }),
+        send: scoped ? ({ text, meta }) => {
+          awaitingVoiceRow = true;
+          return submitMedia(text, meta, takeId, () => {
+            if (disposed || generation !== voiceGeneration) return;
+            awaitingVoiceRow = false;
+            clearPendingBubble();
+            if (pendingTake?.snapshot()?.status === 'sent') { pendingTake = null; restoreComposer(); }
+          });
+        }
+          : async ({ streamId: target, text, meta, identity }) => {
+            await verified();
+            return chatStore.sendTurn(target, text, [], { meta, identity, ...(registered && { registered }),
+              ...(reply && { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true } }) });
+          },
         telemetry: (event, tags) => env.PentacleChatCore?.logTelemetry?.(event, tags),
-        commit: unit => cc.chatOutboundCommit?.(unit),
+        commit: scoped ? undefined : async unit => {
+          await verified();
+          return cc.chatOutboundCommit?.(unit);
+        },
         outcome: operationId => cc.chatOutboundGet?.(operationId),
         cancel: operationId => cc.chatOutboundCancel?.(operationId),
         origin: target => {
@@ -648,10 +688,12 @@ function mountComposer({
           return current ? { generation: current.session_generation, composite: current.session_kind === 'assistant_composite' } : null;
         },
         clientBuild: 'pentacle-web',
-        onState: state => onVoiceState(state, generation, interrupted),
+        onState: state => onVoiceState(state, generation, interrupted, reply),
       });
       voicePhase = 'sending';
       micButton.disabled = true;
+      const held = reply && (reply.refused ? 'Thread reply unavailable.' : reply.connected() ? '' : 'Not connected.');
+      if (held) { renderPendingBubble({ ...pending, status: 'failed', error: held }, interrupted); return; }
       await pendingTake.run();
       const result = pendingTake?.snapshot?.();
       if (result?.status === 'failed') renderPendingBubble(result, interrupted);
@@ -676,6 +718,7 @@ function mountComposer({
     clearInterruptions();
     voicePhase = 'cancelling';
     const take = pendingTake;
+    awaitingVoiceRow = false;
     pendingTake = null;
     take?.discard();
     clearPendingBubble();
@@ -684,6 +727,7 @@ function mountComposer({
       finally { releaseCapture(); restoreComposer(); }
     } else if (phase === 'starting' || phase === 'stopping') {
       // The pending start/stop owns recorder cleanup and checks the generation.
+      capture.recheck?.();
       voicePanel.hidden = true;
       voicePanel.replaceChildren();
       controls.hidden = false;
@@ -715,12 +759,12 @@ function mountComposer({
   on(input, 'keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      void sendText();
+      if (!event.repeat) void sendText();
     }
   });
   on(form, 'submit', event => { event.preventDefault(); void sendText(); });
   on(sendButton, 'click', () => { void sendText(); });
-  on(attachButton, 'click', () => fileInput.click());
+  on(attachButton, 'click', () => { if (!textOnly) fileInput.click(); });
   on(fileInput, 'change', () => {
     const selected = fileInput.files;
     const generation = ++fileGeneration;
@@ -738,22 +782,53 @@ function mountComposer({
   fitInput();
   updateControls();
 
+  const showDraft = message => {
+    if (input.value !== draft.text) input.value = draft.text;
+    renderAttachments(); updateControls(); fitInput();
+    if (message) setError(message);
+    onImagesChanged?.();
+  };
+  let unwatch = pictures.watch(showDraft);
+  setError(pictures.takeNotice());
+  const unwatchAccount = drafts.watch?.(() => {
+    if (drafts.get(key) === draft) return;
+    unwatch();
+    draft = draftRecord(drafts, key, env); pictures = draft.pictures;
+    unwatch = pictures.watch(showDraft);
+    sendPending = false; upload.hidden = true;
+    setError(pictures.takeNotice()); showDraft();
+  });
+
   return {
     element,
     focus() { input.focus(); },
+    // Update only this mounted editor; no synthetic input event or persistence.
+    // A recovered draft persists uploaded references only, never local preview URLs.
+    savedImages() { return pictures.items.flatMap(item => item.saved ? [item.saved] : []); },
+    setSavedImages(images) { if (scoped) pictures.restore(images); },
+    setText(value) { input.value = String(value ?? ''); setDraftText(input.value); },
+    setPlaceholder(value) {
+      if (input.placeholder === value) return;
+      input.placeholder = value;
+      // The words can wrap in an empty box. While a recording or another view covers it, it has no height to measure.
+      if (!input.value && input.scrollHeight) fitInput();
+    },
+    isClear,
+    // 'running' until its Stop, 'stopped' while it is saved, sent or kept for Retry.
+    recording: () => ['idle', 'cancelling'].includes(voicePhase) ? '' : ['starting', 'recording'].includes(voicePhase) ? 'running' : 'stopped',
     cancelRecording,
     async dispose() {
       if (disposed) return;
+      unwatch(); unwatchAccount?.();
       await cancelRecording();
       disposed = true;
-      attachmentGeneration++;
       for (const [target, type, handler] of listeners) target.removeEventListener(type, handler);
       listeners.length = 0;
       element.remove();
       releaseCapture();
     },
     snapshot() {
-      return { streamId: currentStreamId(), voicePhase, draft: draft.text, attachmentCount: draft.attachments.length };
+      return { streamId: currentStreamId(), voicePhase, draft: draft.text, attachmentCount: pictures.items.length };
     },
   };
 }
@@ -761,11 +836,15 @@ function mountComposer({
 // One recording runs at a time on the page. Another part of the page that records (the review
 // feedback box) takes the microphone by the rule the composers follow: the current owner is
 // stopped first, and the new owner releases it when it is done.
+// The newest claim wins: false when another one came while the microphone was still closing.
 async function claimCapture(owner) {
+  const request = ++voiceRequest;
   const previous = captureOwner;
   if (previous && previous !== owner) await previous.stopForHandoff();
+  if (request !== voiceRequest) return false;
   captureOwner = owner;
   owner.released = new Promise(resolve => { owner.release = resolve; });
+  return true;
 }
 
 function releaseCaptureOwner(owner) {
@@ -783,6 +862,7 @@ module.exports = {
   downsampleLevels,
   MAX_TEXTAREA_HEIGHT,
   VOICE_SAMPLE_MS,
+  HIDDEN_START,
   VOICE_VISIBLE_BARS,
   VOICE_BUBBLE_BARS,
 };

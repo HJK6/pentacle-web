@@ -24,9 +24,12 @@ const { createMicStarter, micStartSameOrigin, isLoopbackPeer } = require('./mic_
 const { createMicRequest } = require('../main/mic_request');
 const { createCcHandlers, createCollector } = require(path.join(ROOT, 'main', 'cc_handlers'));
 const { createWsBridge } = require('./ws_bridge');
-const { freezeWebDist, webHealthIdentity } = require('./web_build_id');
+const { freezeWebDist, webHealthIdentity, localBuildEvidence } = require('./web_build_id');
 const { createPrivateDashboardRoute, ROUTE_PREFIX: PRIVATE_FILES_PREFIX } = require('./private_dashboards');
-const { createDesignRoutes } = require('./designs');
+const { createDashboardEmbedRoute } = require('./dashboard_embed');
+const { createDesignRoutes, encoding } = require('./designs');
+const { createChatVideoRoute } = require('./chat_videos');
+const { compressAs } = require('../lib/design_live_library.cjs');
 const { parseDesignRoute } = require('../lib/design_routes.cjs');
 const chatStreamClient = require(path.join(ROOT, 'main', 'chat_stream_client'));
 const { createLocalFileRoute } = require('./local_file_routes');
@@ -60,6 +63,9 @@ const CONTENT_TYPES = {
 };
 
 const { createOperatorViewer } = require('./operator_viewer');
+const { createLocalThreadPairing, registerThreadPairHandlers } = require('./local_thread_pair');
+const { approvedPrivateProfile, readThreadScope, createThreadScopeAuthority } = require('./thread_scope');
+const { createThreadRpc } = require('./thread_rpc');
 const { createPrivateModules } = require('./private_modules');
 const upgradedViewers = new WeakMap();
 
@@ -401,7 +407,18 @@ function classifyDesignPath(pathname) {
   return match[1] || match[2] ? 'embed' : 'workspace';
 }
 
-function serveStatic(res, urlPath, configJson, frozen) {
+// The tag and compressed forms of each frozen file, made on its first request.
+const packedStatic = new WeakMap();
+const PACKED_TYPES = new Set(['.js', '.css', '.json', '.svg']);
+
+function packed(body) {
+  let entry = packedStatic.get(body);
+  if (!entry) packedStatic.set(body, entry = { etag: `W/"${crypto.createHash('sha256').update(body).digest('hex')}"` });
+  return entry;
+}
+
+// `accept` holds the request's headers; without it the file is sent plain.
+async function serveStatic(res, urlPath, configJson, frozen, accept = {}) {
   const rel = urlPath === '/' ? 'next/index.html' : urlPath.replace(/^\/+/, '');
   // Path traversal guard — a request must not escape the frozen bundle.
   if (path.isAbsolute(rel) || rel.split('/').includes('..')) {
@@ -429,17 +446,31 @@ function serveStatic(res, urlPath, configJson, frozen) {
       () => `<script>window.__PENTACLE_CONFIG__=${JSON.stringify(configJson).replace(/</g, '\\u003c')};</script>`,
     ));
   }
-  res.writeHead(200, {
-    'content-type': CONTENT_TYPES[ext] || 'application/octet-stream',
-    'cache-control': 'no-cache',
-  }).end(body);
+  const headers = { 'content-type': CONTENT_TYPES[ext] || 'application/octet-stream', 'cache-control': 'no-cache' };
+  if (ext === '.html') { res.writeHead(200, headers).end(body); return; }
+  // The browser asks every time, so a new build shows at once; an unchanged file costs no download.
+  const entry = packed(body);
+  headers.etag = entry.etag;
+  headers.vary = 'accept-encoding';
+  if (String(accept['if-none-match'] || '').split(',').some(tag => tag.trim() === entry.etag)) {
+    res.writeHead(304, headers).end();
+    return;
+  }
+  const coding = PACKED_TYPES.has(ext) && body.length > 1024 ? encoding(accept['accept-encoding']) : null;
+  if (coding) {
+    try {
+      body = await (entry[coding] ||= compressAs(coding, body));
+      headers['content-encoding'] = coding;
+    } catch { delete entry[coding]; }
+  }
+  res.writeHead(200, headers).end(body);
 }
 
-async function main(argv, snapshot) {
-  return startHost(parseArgs(argv), snapshot);
+async function main(argv, snapshot, terminal = process) {
+  return startHost(parseArgs(argv), snapshot, undefined, terminal);
 }
 
-async function startHost(args, snapshot, desktop) {
+async function startHost(args, snapshot, desktop, terminal = process) {
   // Bind guard, before anything is allocated: a routable bind without a token
   // is a refusal, not a warning. Loopback stays open (single-user); a token on
   // loopback opts that instance into auth anyway.
@@ -462,18 +493,23 @@ async function startHost(args, snapshot, desktop) {
 
   // Only the programmatic fixture entry point loads JS profiles. The CLI
   // supplies the already validated data, including its exact credential path.
+  let configPath = desktop?.config.profile;
   let CONFIG = desktop?.profile;
   if (!CONFIG) {
     const profilePath = resolveProfilePath(args.profile);
     if (!profilePath) throw new Error('missing --profile');
-    try { CONFIG = loadConfig(ROOT, { PENTACLE_CONFIG: profilePath }).config; }
+    try {
+      const loaded = loadConfig(ROOT, { PENTACLE_CONFIG: profilePath });
+      CONFIG = loaded.config;
+      configPath = loaded.path;
+    }
     catch { throw new Error('invalid --profile'); }
     if (args.tokenPath) CONFIG = { ...CONFIG, chatStream: { ...CONFIG.chatStream, tokenPath: args.tokenPath } };
   }
 
   // Freeze the served dist and derive the build id once, before any request.
   const frozen = snapshot ?? freezeWebDist(WEB_DIST);
-  let bridge;
+  let bridge, threadScope, localPair;
   const ccHandlers = createCcHandlers({ CONFIG, chatStreamClient,
     authorizeLaneShow: sender => bridge?.isAuthorizedSender(sender) === true,
     hostedDashboardAuthMode: hostedDashboardAuthMode(auth),
@@ -483,12 +519,21 @@ async function startHost(args, snapshot, desktop) {
     terminalOptions: { maxPtysPerConnection: MAX_PTYS_PER_CONNECTION } });
   const collector = createCollector();
   const stopTerminals = ccHandlers.register(collector);
-  bridge = createWsBridge({ table: collector.table });
+  bridge = createWsBridge({ table: collector.table, authorizeScopedResponse: (sender, method, args, result) =>
+    threadScope?.isCurrent(sender, method === 'thread-scope:get' ? result?.namespace : args[0]) === true,
+    authorizeThreadOrigins(event) {
+      const scope = threadScope?.get(event);
+      return scope?.namespace ? Object.assign(() => threadScope.isCurrent(event.sender, scope.namespace),
+        { namespace: scope.namespace }) : null;
+    } });
 
   // One daemon connection per host process, exactly as the desktop does; every
   // browser tab shares it and receives the frames as `chat-stream:frame` pushes.
   if (CONFIG.chatStream?.url) {
-    chatStreamClient.init(CONFIG, (frame) => bridge.broadcast('chat-stream:frame', frame));
+    chatStreamClient.init(CONFIG, frame => {
+      if (frame?.connected === false) localPair?.revalidate();
+      bridge.broadcast('chat-stream:frame', frame);
+    });
   }
 
   const configJson = ccHandlers.publicConfig();
@@ -500,6 +545,53 @@ async function startHost(args, snapshot, desktop) {
   const designs = createDesignRoutes({ libraryRoot: CONFIG.dashboards?.designLibraryRoot || process.env.PENTACLE_DESIGN_LIBRARY_ROOT || null, pollMs: CONFIG.dashboards?.designLibraryPollMs, sweepMs: CONFIG.dashboards?.designLibrarySweepMs });
   const viewers = createOperatorViewer(args.operatorLogin);
   const identityAuth = auth?.mode === 'tailscale';
+  const localEvidence = identityAuth && desktop?.config.readback === 'local'
+    ? localBuildEvidence(frozen, ROOT) : null;
+  // Aggregate only, with no request, viewer or message data. Bound output
+  // even when many unauthenticated requests arrive at once.
+  const counts = { accepted: 0, closed: 0, refused: 0, errors: 0 };
+  const started = new Date().toISOString();
+  function logCounts(event) {
+    console.log('[desktop] ' + event, JSON.stringify({
+      pid: process.pid, started, utc: new Date().toISOString(), startup: localEvidence.startup, ...counts,
+    }));
+  }
+  let pendingCounts;
+  function count(name) {
+    if (!localEvidence) return;
+    counts[name]++;
+    if (!pendingCounts) {
+      pendingCounts = setTimeout(() => {
+        pendingCounts = null;
+        logCounts('connections');
+      }, 1000);
+      pendingCounts.unref();
+    }
+  }
+  const senderViewers = new WeakMap();
+  // The CLI selected the profile through the validated descriptor. Only the
+  // embedded fixture host can select one through PENTACLE_CONFIG.
+  const configuredPath = desktop?.config.profile ?? process.env.PENTACLE_CONFIG;
+  if (!identityAuth && args.bind === '127.0.0.1' && !args.allowLogins.length && !args.origin
+    && configPath && configPath === configuredPath && CONFIG.chatStream?.url) {
+    localPair = createLocalThreadPairing({ profilePath: configPath, appRoot: ROOT, terminal,
+      operator: () => chatStreamClient.localThreadOperator(),
+      authorized: sender => bridge.isAuthorizedSender(sender) });
+  }
+  registerThreadPairHandlers(collector, localPair);
+  threadScope = localPair || createThreadScopeAuthority({ identityAuth,
+    viewerForSender: sender => senderViewers.get(sender), isOperator: viewers.isOperator,
+    isAuthorizedSender: sender => bridge.isAuthorizedSender(sender),
+    readScope: () => readThreadScope({ profilePath: configPath,
+      operatorLogin: args.operatorLogin, allowLogins: args.allowLogins,
+      isPrivateProfile: profile => approvedPrivateProfile({ configuredPath,
+        selectedPath: configPath, appRoot: ROOT }) && profile === configPath }),
+  });
+  collector.handle('thread-scope:get', threadScope.get);
+  const threadRpc = createThreadRpc({ client: chatStreamClient, authority: threadScope });
+  for (const method of ['list', 'show', 'timeline', 'threadSummary', 'threadSource', 'threadQuestion', 'reviewAnswer', 'checkins', 'homeResolve', 'homeHistory', 'status', 'statusV2', 'pending', 'append', 'spawn', 'start', 'startStatus']) {
+    collector.handle(`thread-ledger:${method}`, threadRpc[method]);
+  }
   // Profile-declared private server modules load only on an identity host with
   // an operator login (server/private_modules.js).
   const privateModules = createPrivateModules({
@@ -510,10 +602,19 @@ async function startHost(args, snapshot, desktop) {
     log: (line) => console.warn(line),
   });
   // Linked host files are operator-only on an identity host, like private files.
-  const localFileRoute = createLocalFileRoute({
-    CONFIG, chatStreamClient,
-    authorize: req => identityAuth ? viewers.isOperator(viewers.viewerFor(req, auth))
-      : auth ? auth.isAuthed(req) : loopbackRequestAllowed(req),
+  const operatorRequest = req => identityAuth ? viewers.isOperator(viewers.viewerFor(req, auth))
+    : auth ? auth.isAuthed(req) : loopbackRequestAllowed(req);
+  const localFileRoute = createLocalFileRoute({ CONFIG, chatStreamClient, authorize: operatorRequest });
+  // Films in chat, for the same operator (server/chat_videos.js).
+  const chatVideos = createChatVideoRoute({
+    client: chatStreamClient, authorize: operatorRequest,
+    originAllowed: req => auth ? auth.originAllowed(req) : loopbackRequestAllowed(req),
+  });
+  // The app's operator-only page for one catalog board (server/dashboard_embed.js).
+  const dashboardEmbed = createDashboardEmbedRoute({
+    specId: CONFIG.dashboards?.catalogSpecId || null, client: chatStreamClient,
+    enabled: identityAuth, isOperator: viewers.isOperator,
+    servePage: (res, file) => serveStatic(res, file, configJson, frozen),
   });
   const loginLimiter = createLoginLimiter();
   const server = http.createServer((req, res) => {
@@ -536,9 +637,16 @@ async function startHost(args, snapshot, desktop) {
       res.writeHead(404).end('not found');
       return;
     }
+    // Reserved on the raw and the normalized path, so no alias reaches the static page.
+    const embedPath = dashboardEmbed.matches(rawPath) || dashboardEmbed.matches(urlPath);
+    if (embedPath && !identityAuth) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }).end('not found');
+      return;
+    }
     // Token-authenticated navigation uses the existing login flow.
     if (identityAuth) {
       if (!viewer) {
+        count('refused');
         res.writeHead(401, { 'content-type': CONTENT_TYPES['.json'], 'cache-control': 'no-store' })
           .end(JSON.stringify({ error: 'tailnet identity required' }));
         return;
@@ -557,6 +665,7 @@ async function startHost(args, snapshot, desktop) {
     }
     // Matched on the raw path only: a normalized alias falls through to the static 404.
     if (privateModules.matches(rawPath)) { void privateModules.handle(req, res, rawPath, viewer); return; }
+    if (embedPath) { void dashboardEmbed.handle(req, res, rawPath, viewer); return; }
     if (designMode) {
       const route = parseDesignRoute(req.url);
       if (!route) { res.writeHead(404).end('not found'); return; }
@@ -564,7 +673,7 @@ async function startHost(args, snapshot, desktop) {
         res.writeHead(405, { allow: 'GET' }).end('method not allowed');
         return;
       }
-      serveStatic(res, route.mode === 'embed' ? DESIGN_EMBED_ENTRY : '/', configJson, frozen);
+      serveStatic(res, route.mode === 'embed' ? DESIGN_EMBED_ENTRY : '/', configJson, frozen, req.headers);
       return;
     }
     if (urlPath === '/api/config') {
@@ -580,6 +689,7 @@ async function startHost(args, snapshot, desktop) {
     }
     if (designs.handle(req, res, urlPath)) return;
     if (localFileRoute.handle(req, res, urlPath)) return;
+    if (chatVideos.handle(req, res, urlPath)) return;
     if (urlPath === '/next' || urlPath === '/next/') {
       const { search } = new URL(req.url, 'http://localhost');
       res.writeHead(302, { location: '/' + search, 'cache-control': 'no-store' }).end();
@@ -592,12 +702,21 @@ async function startHost(args, snapshot, desktop) {
       return;
     }
     if (privateDashboards.handle(req, res, urlPath)) return;
-    serveStatic(res, urlPath, configJson, frozen);
+    serveStatic(res, urlPath, configJson, frozen, req.headers);
   });
 
+  // Equality only, never an admission credential or a thread namespace.
+  // A host restart deliberately invalidates all shared pages.
+  const pageViewers = identityAuth && new Set(args.allowLogins).size > 1
+    ? new Map(args.allowLogins.map(login => [login, crypto.randomUUID()])) : null;
+  if (pageViewers) configJson.verifyPageViewer = true;
   const wss = new WebSocketServer({
     server,
     path: '/cc',
+    // Chat history is large and repetitive, and a browser can be on a slow link. No context is
+    // kept between messages, so an idle tab costs no compression memory. Short frames, such as
+    // terminal echo, stay plain.
+    perMessageDeflate: { threshold: 1024, serverNoContextTakeover: true, clientNoContextTakeover: true },
     // The upgrade carries the browser's cookies; reject an unauthenticated one
     // before it becomes a socket. Unauthenticated loopback also verifies the
     // local Host and browser Origin before exposing the operator bridge.
@@ -606,19 +725,53 @@ async function startHost(args, snapshot, desktop) {
     // other origin cannot ride the operator's cookie or tailnet identity.
     verifyClient: auth
       ? (info, done) => {
-        if (!(identityAuth ? viewers.viewerFor(info.req, auth) : auth.isAuthed(info.req))) return done(false, 401, 'authentication required');
-        if (!auth.originAllowed(info.req)) return done(false, 403, 'origin_refused');
+        if (!(identityAuth ? viewers.viewerFor(info.req, auth) : auth.isAuthed(info.req))) {
+          count('refused');
+          return done(false, 401, 'authentication required');
+        }
+        if (!auth.originAllowed(info.req)) {
+          count('refused');
+          return done(false, 403, 'origin_refused');
+        }
+        // Old pages flush pending messages as soon as the upgrade succeeds.
+        if (pageViewers && !['pentacle-page-v1', 'pentacle-check-v1'].includes(singleHeader(info.req, 'sec-websocket-protocol'))) {
+          count('refused');
+          return done(false, 403, 'Pentacle was updated. Reload this page.');
+        }
         return done(true);
       }
       : (info, done) => loopbackRequestAllowed(info.req)
         ? done(true) : done(false, 403, 'origin_refused'),
   });
   wss.on('connection', (socket, req) => {
-    upgradedViewers.set(socket, viewers.viewerFor(req, auth));
-    bridge.addSocket(socket, { micStartAllowed: micStartSameOrigin(req) });
+    const viewer = viewers.viewerFor(req, auth);
+    if (pageViewers) {
+      const greeting = JSON.stringify({ pageViewer: pageViewers.get(viewer.login) });
+      if (socket.protocol === 'pentacle-check-v1') {
+        // A short check has no RPC, broadcasts or terminal lifetime.
+        socket.on('error', () => socket.terminate());
+        socket.send(greeting, () => socket.close());
+        return;
+      }
+      socket.send(greeting);
+    }
+    if (localEvidence) {
+      count('accepted');
+      socket.once('close', () => count('closed'));
+      socket.once('error', () => count('errors'));
+    }
+    upgradedViewers.set(socket, viewer);
+    const sender = bridge.addSocket(socket, { micStartAllowed: micStartSameOrigin(req),
+      sessionListChanges: new URL(req.url, 'http://localhost').searchParams.get('lists') === 'changes' });
+    if (viewer) senderViewers.set(sender, viewer);
+    localPair?.attach(sender, req, () => {
+      threadRpc.invalidate(sender);
+      bridge.removeSocket(socket);
+      socket.close(4003);
+    });
     socket.on('message', (raw) => { bridge.handleMessage(socket, raw.toString()); });
-    socket.on('close', () => bridge.removeSocket(socket));
-    socket.on('error', () => bridge.removeSocket(socket));
+    socket.on('close', () => { threadRpc.invalidate(sender); threadScope.invalidate(sender); bridge.removeSocket(socket); });
+    socket.on('error', () => { threadRpc.invalidate(sender); threadScope.invalidate(sender); bridge.removeSocket(socket); });
   });
 
   await new Promise((resolve, reject) => {
@@ -627,10 +780,12 @@ async function startHost(args, snapshot, desktop) {
   });
   const actual = server.address();
   console.log('[desktop] service listening');
+  if (localEvidence) logCounts('startup');
 
   // One close for everything the host owns, so a caller (tests, a harness) can
   // shut it down without leaking timers or terminal attachments.
   const close = async () => {
+    localPair?.close();
     try { await stopTerminals(); } catch {}
     try { chatStreamClient.destroy(); } catch {}
     try { await designs.close(); } catch {}

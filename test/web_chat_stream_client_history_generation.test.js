@@ -17,19 +17,30 @@ function event(seq) {
 // Replay daemon frames through the real response handler, as the socket would.
 function stubDaemon(t, frames) {
   const forwarded = [];
-  const originalSend = client.sendCommand;
-  const originalForward = client._forwardFrame;
+  const socket = client._ws;
+  const connected = client.connected;
   const originalEvents = client._events;
+  const originalForward = client._forwardFrame;
   client._events = [];
-  client.sendCommand = (payload, prefix) => new Promise((resolve, reject) => {
-    const requestId = `history-${Math.random().toString(16).slice(2)}`;
-    client._pending.set(requestId, { prefix, resolve, reject, expired: false, rawResponse: false });
-    stubDaemon.lastRequestId = requestId;
-    for (const frame of frames) client._handleCommandResponse({ request_id: requestId, stream_id: STREAM, ...frame });
-  });
+  client.connected = true;
+  client._ws = {
+    readyState: 1,
+    terminate() {},
+    send(raw) {
+      const request = JSON.parse(raw);
+      assert.equal(request.stream_id, STREAM);
+      stubDaemon.lastRequestId = request.request_id;
+      setImmediate(() => {
+        for (const frame of frames) client._handleCommandResponse({
+          request_id: request.request_id, stream_id: request.stream_id, ...frame,
+        });
+      });
+    },
+  };
   client._forwardFrame = frame => { forwarded.push(frame); };
   t.after(() => {
-    client.sendCommand = originalSend;
+    client._ws = socket;
+    client.connected = connected;
     client._forwardFrame = originalForward;
     client._events = originalEvents;
   });

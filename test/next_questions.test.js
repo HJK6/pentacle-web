@@ -269,6 +269,25 @@ test('failed placement reads expose only their matching Retry and a complete no-
   dom.window.close();
 });
 
+test('a question heading draws its lane\'s symbol, or the fallback symbol when the lane has none', () => {
+  for (const [icon, shown] of [['flask', 'flask'], [null, 'unknown'], ['newer-than-this-build', 'unknown']]) {
+    const data = inventory([lane('lane-a', [member('spec-a')], [], { icon })]);
+    // Without the page's own drawer, and with one that fails.
+    for (const renderLaneIcon of [undefined, () => { throw new Error('no drawer'); }]) {
+      const { document, dom } = docWithMounts();
+      const questions = createQuestions({ document, inventory: data, notifications: [openItem()], renderLaneIcon });
+      questions.mountList(document.getElementById('list'));
+      const heading = document.querySelector('.next-question-heading-link');
+      const mark = heading.querySelector('[data-icon]');
+      assert.equal(mark.dataset.icon, shown);
+      assert.ok(mark.querySelector('svg path, svg rect, svg circle'));
+      assert.equal(mark.textContent, '');
+      questions.dispose();
+      dom.window.close();
+    }
+  }
+});
+
 test('lane and goal headings open the spec, and the same projection feeds lane, goal, and spec cards', () => {
   const q = openItem();
   const data = inventory([lane('lane-a', [member('spec-a', 'goal-a')], [{ goal_id: 'goal-a', title: 'Goal A' }])]);
@@ -289,10 +308,14 @@ test('lane and goal headings open the spec, and the same projection feeds lane, 
 
   questions.mountCards(document.getElementById('lane'), { level: 'lane', laneId: 'lane-a' });
   assert.equal(document.querySelector('#lane .next-question-card').dataset.questionId, 'question-a');
-  questions.mountCards(document.createElement('div'), { level: 'goal', laneId: 'lane-a', goalId: 'goal-a' });
+  const goalMount = document.createElement('div'); document.body.appendChild(goalMount);
+  questions.mountCards(goalMount, { level: 'goal', laneId: 'lane-a', goalId: 'goal-a' });
   const specMount = document.createElement('div'); document.body.appendChild(specMount);
   questions.mountCards(specMount, { level: 'spec', specId: 'spec-a' });
   assert.equal(specMount.querySelector('.next-question-card').dataset.questionId, 'question-a');
+  for (const root of [document.getElementById('list'), document.getElementById('lane'), goalMount, specMount]) {
+    assert.ok(root.querySelector('.next-question-own'));
+  }
   assert.equal(document.querySelectorAll('.next-question-skip,.next-question-voice').length, 0);
   questions.dispose();
   dom.window.close();
@@ -394,6 +417,8 @@ test('multi-choice allows several presets but the answer payload still contains 
   });
   questions.mountList(document.getElementById('list'));
   const options = document.querySelectorAll('.next-question-option');
+  assert.ok(document.querySelector('.next-question-own'));
+  assert.equal(document.querySelector('.next-question-skip'), null);
   options[0].click(); options[1].click();
   assert.equal(options[0].getAttribute('aria-checked'), 'true');
   assert.equal(options[1].getAttribute('aria-checked'), 'true');
@@ -592,6 +617,8 @@ test('stored picked notes retain both labels and text, including the reserved te
   const envelope = { options: [{ value:'a', label:'Alpha' }] };
   assert.equal(storedAnswerText({ answer:{ selections:['a'], custom_text:'Skipped by operator' }, envelope }), 'Alpha\nSkipped by operator');
   assert.equal(storedAnswerText({ answer:{ custom_text:'Skipped by operator' }, envelope }), 'Skipped');
+  assert.equal(storedAnswerText({ answer:{ selections:['a'], note:'only after review' }, envelope }), 'Alpha\nonly after review');
+  assert.equal(storedAnswerText({ answer:{ selections:['a'], custom_text:'after review', note:'after review' }, envelope }), 'Alpha\nafter review');
 });
 
 test('free text Skip submits once and preserves a draft when reconciliation finds it open', async () => {

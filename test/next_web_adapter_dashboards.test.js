@@ -71,3 +71,17 @@ test('an adapter that is not in the catalog stays unavailable and mounts nothing
   }
   assert.deepEqual(loader.mounts, []);
 });
+
+test('Web adapters and the pinned daemon allow exactly the same host actions', () => {
+  const { execFileSync } = require('node:child_process');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const services = path.resolve(require('./daemon-fixtures.cjs'), '../../..');
+  const actions = JSON.parse(execFileSync(process.env.PENTACLE_PYTHON || 'python3', ['-I', '-c',
+    'import sys, json; sys.path.insert(0, sys.argv[1]); from _shared.asset_schema import NEXT_WEB_HOST_ACTIONS; print(json.dumps(sorted(NEXT_WEB_HOST_ACTIONS)))',
+    services], { encoding: 'utf8' }));
+  const source = fs.readFileSync(require.resolve('../renderer/next/hosted_dashboards'), 'utf8');
+  const match = /const NEXT_ACTIONS = new Set\(\[([^\]]*)\]\)/.exec(source);
+  assert.ok(match);
+  assert.deepEqual([...match[1].matchAll(/'([A-Za-z]+)'/g)].map(m => m[1]).sort(), actions);
+});
