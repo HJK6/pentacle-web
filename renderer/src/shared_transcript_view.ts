@@ -24,8 +24,14 @@
 //   draft:composer   -> NOT rendered (drafts live outside the committed transcript)
 
 import { createFileDownloads } from '../file_downloads';
+import { createChatVideos, videoRoute } from '../chat_videos';
 const fileDownloads = createFileDownloads({ fetchBlob: (key: string) => (globalThis as any).cc.chatFetchBlob(key) });
+const chatVideos = createChatVideos({ fetchBlob: (key: string) => (globalThis as any).cc.chatFetchBlob(key) });
+export function hydrateVideoAttachments(root: HTMLElement): void {
+  chatVideos.hydrate(root);
+}
 export function hydrateFileAttachments(root: HTMLElement): Promise<void> {
+  hydrateVideoAttachments(root);
   return fileDownloads.hydrate(root);
 }
 
@@ -38,8 +44,10 @@ import type {
   WebTranscriptInline,
   WebTranscriptTextPart,
   ChatAttachment,
+  ChatVideo,
+  DesignLink,
 } from 'pentacle-chat-core';
-import { splitFencedText, buildDesignPath, buildWebTranscriptDisplayBody, formatAssistantActivity, isDateOrRangeStartText, localizeUtcInText, parsePentacleQuestionAnswerText, interpretPentacleEvent } from 'pentacle-chat-core';
+import { chatVideoAttachment, chatVideoDurationLabel, chatVideoSizeLabel, splitFencedText, buildDesignPath, isDesignLink, buildWebTranscriptDisplayBody, formatAssistantActivity, isDateOrRangeStartText, localizeUtcInText, parsePentacleQuestionAnswerText, interpretPentacleEvent, MESSAGE_DUTY_LABELS } from 'pentacle-chat-core';
 import { validVoiceMetadata } from './voice_metadata';
 
 // Chrome colors are a DESKTOP concern (legacy `chat_ui_state.js#hostChrome`),
@@ -60,11 +68,16 @@ export type TranscriptRenderOptions = {
   sessionGeneration?: string | null;
   allowReplies?: boolean;
   showDashboardLinks?: boolean;
+  /** The page's catalog boards a generic dashboard link may draw as a card; any other id stays an ordinary message. */
+  dashboardBoards?: readonly DashboardBoard[];
   pictureCards?: boolean;
   allowQueuedSendNow?: boolean;
   allowFailedDiscard?: boolean;
   resolvedQuestions?: readonly ResolvedQuestionRecord[];
+  assistantThreadLabels?: ReadonlyMap<string, AssistantThreadLabel>;
 };
+
+export type DashboardBoard = { id: string; name: string; kind: 'hosted-view' | 'web-adapter' | string };
 
 type LocalFileLinkContext = {
   streamId: string;
@@ -163,6 +176,40 @@ function escapeHtml(str: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+// These visual extras receive the already-authorized full-list projection.
+// Source keys are resolved by the shared Chat reader before a quote is offered.
+export type AssistantThreadLabel = { id: string; title: string; mark: string; hue: string; writable: boolean };
+export type AssistantThreadQuote = { text: string; sourceKey: string };
+const assistantLaneColors = new Map<string, string>(require('../../pentacle-chat-core/lane_hues.json').palette
+  .map((lane: { key: string; hex: string }) => [lane.key, lane.hex]));
+
+function assistantThreadColor(hue: string) {
+  return assistantLaneColors.get(hue) || 'var(--dim)';
+}
+
+function assistantThreadMark(label: AssistantThreadLabel) {
+  return `<svg class="assistant-thread-mark" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${escapeHtml(label.mark)}"/></svg>`;
+}
+
+function assistantThreadOpen(label: AssistantThreadLabel, text = '') {
+  return `<button type="button" class="assistant-thread-open" data-assistant-thread-open="${escapeHtml(label.id)}" aria-label="${escapeHtml('Open thread ' + label.title)}" title="${escapeHtml(label.title)}" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}">${assistantThreadMark(label)}${text ? `<span>${escapeHtml(text)}</span>` : ''}</button>`;
+}
+
+export function renderAssistantInputLabels(labels: readonly AssistantThreadLabel[], multiple = labels.length > 1, key?: string, state?: string): string {
+  if (!labels.length) return '';
+  return `<div class="assistant-thread-input-labels${multiple ? ' multiple' : ''}"${key ? ` data-chat-control-key="${escapeHtml(key)}"` : ''}>${labels.map(label => assistantThreadOpen(label, multiple ? '' : label.title)).join('')}${state ? `<span class="assistant-thread-state">· ${state}</span>` : ''}</div>`;
+}
+
+export function renderAssistantThreadReply(label: AssistantThreadLabel, quote: AssistantThreadQuote | null, bodyHtml: string, messageId = ''): string {
+  const hasQuote = !!quote?.text.trim() && !!quote.sourceKey;
+  const origin = hasQuote
+    ? `${assistantThreadOpen(label)}<button type="button" class="assistant-thread-quote" data-assistant-thread-source="${escapeHtml(quote.sourceKey)}" title="${escapeHtml(quote.text)}" aria-label="${escapeHtml('Show original message in ' + label.title)}">“${escapeHtml(quote.text)}”</button>`
+    : assistantThreadOpen(label, label.title);
+  const reply = label.writable
+    ? `<button type="button" class="assistant-thread-reply-action" data-assistant-thread-reply="${escapeHtml(label.id)}"${messageId ? ` data-assistant-thread-message="${escapeHtml(messageId)}"` : ''} aria-label="${escapeHtml('Reply in ' + label.title)}" title="${escapeHtml('Reply in ' + label.title)}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3L2.5 6.5 6 10M2.5 6.5H9a4.5 4.5 0 0 1 4.5 4.5V13"/></svg></button>` : '';
+  return `<div class="assistant-thread-reply" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}"><div class="assistant-thread-reply-header">${origin}${reply}</div><div class="assistant-thread-reply-body">${bodyHtml}</div></div>`;
 }
 
 function renderCopyButton(text: string, label: string, className = ''): string {
@@ -383,8 +430,8 @@ function renderAssistantTextParts(parts: WebTranscriptTextPart[], localFiles: Lo
 // operator's ask). Confirmed rows pass sendState undefined and render nothing.
 const ACTIONABLE_ASSISTANT_STATES = new Set(['waiting_for_operator', 'waiting_for_dependency', 'uncertain', 'failed', 'cancelled']);
 
-function renderUserSendStatus(sendState: PentacleSendState | 'sent' | 'approval-waiting', optimisticId?: string, streamId?: string, allowSendNow = false, allowDiscard = false): string {
-  const label = sendState === 'approval-waiting' ? 'Not delivered: approval prompt waiting' : sendState === 'indeterminate' ? 'sending…' : sendState === 'sent' ? 'Sent' : sendState === 'queued'
+function renderUserSendStatus(sendState: PentacleSendState | 'sent' | 'approval-waiting' | 'not-delivered', optimisticId?: string, streamId?: string, allowSendNow = false, allowDiscard = false): string {
+  const label = sendState === 'approval-waiting' ? 'Not delivered: approval prompt waiting' : sendState === 'not-delivered' ? 'Not delivered' : sendState === 'indeterminate' ? 'sending…' : sendState === 'sent' ? 'Sent' : sendState === 'queued'
     ? 'Queued'
     : sendState === 'sending'
       ? 'sending…'
@@ -413,7 +460,27 @@ function attachmentImageSrc(attachment: RenderAttachment): string {
   return String(attachment.uri || attachment.localUri || '');
 }
 
+const videoPlayIcon = '<svg width="28" height="28" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>';
+const videoSaveIcon = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>';
+
+// A film: its still with a play button, name, length, size and Save. The player
+// is made on the first tap (renderer/chat_videos.js), never by this markup.
+function renderVideoHtml(video: ChatVideo, index: number): string {
+  const name = escapeHtml(video.filename);
+  const ratio = `${video.width}/${video.height}`;
+  return `<figure class="slot-chat-video" data-video-key="${escapeHtml(`${video.upload_id}:${index}`)}" data-video-id="${escapeHtml(video.upload_id)}" data-video-width="${video.width}" style="--video-ratio:${ratio}">
+    <div class="slot-chat-video-frame" style="aspect-ratio:${ratio}">
+      <img class="slot-chat-video-still" data-needs-blob="1" data-still-key="${escapeHtml(video.still.key)}" alt="">
+      <button type="button" class="slot-chat-video-play" aria-label="Play ${name}">${videoPlayIcon}</button>
+      <span class="slot-chat-video-status" role="status"></span>
+    </div>
+    <figcaption class="slot-chat-video-facts"><span class="slot-chat-video-name">${name}</span><span class="slot-chat-video-meta">${chatVideoDurationLabel(video.duration_ms)} · ${chatVideoSizeLabel(video.size)}</span><a class="slot-chat-video-save" href="${escapeHtml(videoRoute(video.upload_id))}?download=1" download="${name}" aria-label="Save ${name}">${videoSaveIcon}</a></figcaption>
+  </figure>`;
+}
+
 function renderAttachmentHtml(attachment: RenderAttachment, index: number, pictureId?: string): string {
+  const video = chatVideoAttachment(attachment);
+  if (video) return renderVideoHtml(video, index);
   const src = attachmentImageSrc(attachment);
   const key = String(attachment.key || '');
   const name = pictureId ? String(attachment.filename || attachment.name || '').split(/[\\/]/).pop()?.replace(/[\u0000-\u001f\u007f]/g, '') : attachment.name;
@@ -453,7 +520,7 @@ function renderCodeBody(text: string): string {
 function renderAnswerBody(text: string, context?: string): string {
   const answer = parsePentacleQuestionAnswerText(text);
   if (!answer) return splitFencedText(text).map(({ source, code }) =>
-    code === null ? escapeHtml(localizeUtcInText(source, context)) : renderCodeBody(code)
+    code === null ? escapeHtml(localizeUtcInText(source, context, undefined, undefined, { dayWordBlocks: true })) : renderCodeBody(code)
   ).join('\n');
   return answer.items.map(item => `<section class="slot-chat-answer-item"><b>${escapeHtml(item.header)}</b><div>${escapeHtml(item.selectedLabels?.join(', ') || item.text || '')}</div>${item.note ? `<p class="slot-chat-answer-note">${escapeHtml(item.note)}</p>` : ''}</section>`).join('');
 }
@@ -499,6 +566,168 @@ function groupMembers(el: HTMLElement): string[] {
   try { return JSON.parse(el.dataset.groupMembers || '[]'); } catch { return []; }
 }
 
+const renderedTranscriptMarkup = new WeakMap<Node, string>();
+
+// A film made on a tap is not part of the rendered markup. A row that redraws
+// (new text, a status change) keeps the player node where it is, never detached,
+// so the film plays on; everything around it takes the new markup.
+const LIVE_VIDEO = '.slot-chat-video[data-video-live]';
+
+function videoCard(root: ParentNode, key: string | undefined, idle = false): Element | undefined {
+  return [...root.querySelectorAll<HTMLElement>('.slot-chat-video')]
+    .find(card => card.dataset.videoKey === key && !(idle && card.hasAttribute('data-video-live')));
+}
+
+function childOf(root: Node, node: Node): Node {
+  while (node.parentNode !== root) node = node.parentNode!;
+  return node;
+}
+
+function replaceKeepingPlayers(before: Element, after: Element): void {
+  const keep = new Map<Node, Element>();
+  for (const player of before.querySelectorAll<HTMLElement>(LIVE_VIDEO)) {
+    const slot = videoCard(after, player.dataset.videoKey);
+    if (!slot) continue;
+    const mine = childOf(before, player) as Element, theirs = childOf(after, slot);
+    if (mine.nodeName === theirs.nodeName && !keep.has(theirs)) keep.set(theirs, mine);
+  }
+  if (!keep.size) { before.replaceChildren(...after.childNodes); return; }
+  for (const [theirs, mine] of keep) {
+    if (mine.matches(LIVE_VIDEO)) continue;
+    const incoming = theirs as Element;
+    for (const name of mine.getAttributeNames()) if (!incoming.hasAttribute(name)) mine.removeAttribute(name);
+    for (const { name, value } of incoming.attributes) mine.setAttribute(name, value);
+    replaceKeepingPlayers(mine, incoming);
+  }
+  const kept = new Set<Node>(keep.values());
+  for (const node of [...before.childNodes]) if (!kept.has(node)) before.removeChild(node);
+  let position = before.firstChild;
+  for (const node of [...after.childNodes]) {
+    const mine = keep.get(node);
+    if (mine) { position = mine.nextSibling; continue; }
+    before.insertBefore(node, position);
+  }
+}
+
+// A row that was replaced whole hands its playing film to the same film's new
+// card, in the same task, so the browser does not stop it.
+function adoptPlayers(container: HTMLElement, players: HTMLElement[]): void {
+  for (const player of players) {
+    if (player.isConnected) continue;
+    const slot = videoCard(container, player.dataset.videoKey, true);
+    slot?.replaceWith(player);
+  }
+}
+
+function transcriptChildKey(node: Node): string | null {
+  if (node.nodeType !== 1) return null;
+  const row = node as HTMLElement;
+  if (row.dataset.transcriptKey) return row.dataset.transcriptKey;
+  if (row.dataset.chatControlKey) return 'control:' + row.dataset.chatControlKey;
+  if (row.classList.contains('slot-chat-v3-turn')) {
+    const first = row.querySelector<HTMLElement>('[data-transcript-key]')?.dataset.transcriptKey;
+    return first ? 'turn:' + first : null;
+  }
+  return null;
+}
+
+function uniqueTranscriptChildren(nodes: Node[]): Map<string, Node | null> {
+  const rows = new Map<string, Node | null>();
+  for (const child of nodes) {
+    const key = transcriptChildKey(child);
+    if (key) rows.set(key, rows.has(key) ? null : child);
+  }
+  return rows;
+}
+
+function reconcileTranscriptChildren(host: Node & ParentNode, next: Node & ParentNode): void {
+  const incoming = [...next.childNodes];
+  const previous = uniqueTranscriptChildren([...host.childNodes]);
+  const expected = uniqueTranscriptChildren(incoming);
+  let position = host.firstChild;
+  for (const child of incoming) {
+    const key = transcriptChildKey(child);
+    const markup = child.nodeType === 1 ? (child as Element).outerHTML : child.nodeValue || '';
+    const matched = key && expected.get(key) === child ? previous.get(key)
+      : !key && position && !transcriptChildKey(position) && renderedTranscriptMarkup.get(position) === markup ? position : null;
+    const current = matched?.nodeName === child.nodeName ? matched : null;
+    const row = current ?? child;
+    if (current && renderedTranscriptMarkup.get(current) !== markup) {
+      if (current.nodeType === 1 && (current as Element).classList.contains('slot-chat-v3-turn')) {
+        reconcileTranscriptChildren(current as Element, child as Element);
+      } else if (current.nodeType === 1 && child.nodeType === 1) {
+        const before = current as Element, after = child as Element;
+        for (const name of before.getAttributeNames()) if (!after.hasAttribute(name)) before.removeAttribute(name);
+        for (const { name, value } of after.attributes) before.setAttribute(name, value);
+        replaceKeepingPlayers(before, after);
+      }
+    }
+    renderedTranscriptMarkup.set(row, markup);
+    if (row !== position) host.insertBefore(row, position);
+    position = row.nextSibling;
+  }
+  while (position) {
+    const following = position.nextSibling;
+    host.removeChild(position);
+    position = following;
+  }
+}
+
+// The Web client's `full` and `unfull` control icons (renderer/next/entry.js).
+const summaryIcon = (name: string, path: string, hidden = '') => `<svg class="is-${name}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"${hidden}><path d="${path}"/></svg>`;
+const summaryIcons = summaryIcon('full', 'M4 9V4h5m6 0h5v5M20 15v5h-5M9 20H4v-5')
+  + summaryIcon('unfull', 'M9 4v5H4m11-5v5h5M9 20v-5H4m11 5v-5h5', ' hidden=""');
+
+function showOriginal(row: Element, original: boolean): void {
+  row.classList.toggle('is-original', original);
+  const flip = row.querySelector('[data-summary-flip]');
+  flip?.setAttribute('aria-pressed', String(original));
+  flip?.querySelector('.is-full')?.toggleAttribute('hidden', original);
+  flip?.querySelector('.is-unfull')?.toggleAttribute('hidden', !original);
+  row.querySelector('.slot-chat-summary-original')?.toggleAttribute('hidden', !original);
+  row.querySelector('.slot-chat-summary-points')?.toggleAttribute('hidden', original);
+  row.querySelector('.slot-chat-summary-tag')?.toggleAttribute('hidden', original);
+}
+
+function releaseHold(container: HTMLElement): void {
+  if (!container.dataset.summaryHeld || container.querySelector('.slot-chat-row.is-original')) return;
+  delete container.dataset.summaryHeld;
+  container.style.justifyContent = '';
+  container.style.paddingTop = '';
+}
+
+// The top of the pressed bubble stays where it is. A transcript shorter than
+// its pane is aligned to the bottom, so it is held from the top while open.
+function flipSummary(container: HTMLElement, row: HTMLElement, original: boolean): void {
+  const scroller = container.parentElement;
+  const top = () => row.getBoundingClientRect().top;
+  const before = top();
+  // A hidden control has no box, so measure from the first child that is drawn.
+  const first = [...container.children].find(child => child.getClientRects().length) ?? row;
+  const free = first.getBoundingClientRect().top - container.getBoundingClientRect().top;
+  showOriginal(row, original);
+  releaseHold(container);
+  if (!scroller) return;
+  scroller.scrollTop += top() - before;
+  if (original && before - top() > 0.5) {
+    container.dataset.summaryHeld = 'true';
+    container.style.justifyContent = 'flex-start';
+    container.style.paddingTop = `${free}px`;
+    scroller.scrollTop += top() - before;
+  }
+}
+
+const flipContainers = new WeakSet<HTMLElement>();
+function bindSummaryFlips(container: HTMLElement): void {
+  if (flipContainers.has(container)) return;
+  flipContainers.add(container);
+  container.addEventListener('click', event => {
+    const flip = (event.target as Element).closest?.('[data-summary-flip]');
+    const row = flip?.closest<HTMLElement>('.slot-chat-row');
+    if (flip && row) flipSummary(container, row, flip.getAttribute('aria-pressed') !== 'true');
+  });
+}
+
 // Keys survive same-stream HTML refreshes; a different stream has a separate namespace.
 // A group is a run of consecutive items, so it also stays open while it shares a
 // member with an open group, as items join at either end. A row opened on its own
@@ -508,7 +737,15 @@ export function replaceTranscriptHtml(container: HTMLElement, html: string): voi
   const open = new Set(opened.map(el => el.dataset.disclosureKey));
   const alone = new Set(opened.filter(el => !el.parentElement?.closest('details')).map(el => el.dataset.disclosureKey));
   const members = new Set(opened.flatMap(groupMembers));
-  container.innerHTML = html;
+  const players = [...container.querySelectorAll<HTMLElement>(LIVE_VIDEO)];
+  const originals = new Set([...container.querySelectorAll<HTMLElement>('.slot-chat-row.is-original')].map(el => el.dataset.transcriptKey));
+  bindSummaryFlips(container);
+  const template = container.ownerDocument.createElement('template');
+  template.innerHTML = html;
+  reconcileTranscriptChildren(container, template.content);
+  adoptPlayers(container, players);
+  for (const row of container.querySelectorAll<HTMLElement>('.slot-chat-row.is-summarized')) showOriginal(row, originals.has(row.dataset.transcriptKey));
+  releaseHold(container);
   for (const el of container.querySelectorAll<HTMLDetailsElement>('details[data-disclosure-key]')) {
     el.open = open.has(el.dataset.disclosureKey) || groupMembers(el).some(member => members.has(member));
   }
@@ -549,12 +786,33 @@ function renderLaneUpdateCard(update: NonNullable<PentacleTranscriptItem['laneUp
 // DOM. Returns '' for items that must not produce a row (hidden:*, draft:*).
 const designMark = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg>';
 
-function renderDesignLink(item: PentacleTranscriptItem): string {
+// The card a typed link draws: Design, or a catalog board this page's catalog can open.
+function renderDashboardLink(item: PentacleTranscriptItem, options: TranscriptRenderOptions): string {
   const link = item.dashboardLink;
   if (!link) return '';
-  const path = buildDesignPath(link.target, 'workspace');
+  if (isDesignLink(link)) return renderDesignLink(item, link);
+  const board = options.dashboardBoards?.find(entry => entry.id === link.dashboard);
+  if (!board || (board.kind !== 'hosted-view' && board.kind !== 'web-adapter') || (board.kind === 'hosted-view' && link.target)) return '';
+  // The value is the dashboard slot the link opens, the target path included.
+  const slot = (board.kind === 'web-adapter' ? 'adapter:' : 'hosted:') + board.id + (link.target ? '/' + link.target.path.join('/') : '');
+  const button = `type="button" data-next-dashboard-link="${escapeHtml(slot)}" data-dashboard="${escapeHtml(board.id)}" aria-pressed="false"`;
+  const png = item.attachments?.find(attachment => attachment.mime === 'image/png' && /^[0-9a-f]{64}$/.test(attachment.key));
+  if (!png && !link.title) {
+    return `<button class="next-design-preview next-design-chip" ${button}>${designMark}${escapeHtml(board.name)}</button>`;
+  }
+  const image = png
+    ? `<span class="next-design-preview-image" hidden><img alt="" data-media="" data-png="${escapeHtml(png.key)}"></span>`
+    : '';
+  const title = link.title || item.text.trim() || board.name;
+  const subtitle = link.subtitle ? board.name + ' · ' + link.subtitle : board.name;
+  return `<button class="next-design-preview" ${button}>${image}<strong>${escapeHtml(title)}</strong><span class="next-design-preview-subtitle">${designMark}${escapeHtml(subtitle)}</span></button>`;
+}
+
+function renderDesignLink(item: PentacleTranscriptItem, link: DesignLink): string {
+  const target = link.target && link.revision_id ? { ...link.target, revision_id: link.revision_id } : link.target;
+  const path = buildDesignPath(target, 'workspace');
   if (!path) return '';
-  const button = `type="button" data-next-design-link="${escapeHtml(path)}" aria-pressed="false"`;
+  const button = `type="button" data-next-design-link="${escapeHtml(path)}" data-next-dashboard-link="${escapeHtml('design:' + path)}" data-dashboard="design" aria-pressed="false"`;
   if (!link.target) {
     return `<button class="next-design-preview next-design-chip" ${button}>${designMark}Design</button>`;
   }
@@ -616,11 +874,19 @@ function renderTranscriptItemBodyHtml(
     const seconds = voice ? Math.floor(voice.duration_s) : 0;
     const duration = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
     const voiceCaption = voice && item.text.trim() ? `<div class="slot-chat-voice-caption" aria-label="Transcribed from voice, ${duration}"><svg class="voice-mic-glyph" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>${duration}</span></div>` : '';
+    if (item.summary && item.text.trim()) {
+      const points = item.summary.text.split('\n').filter(line => line.trim())
+        .map(line => `<li>${escapeHtml(localizeUtcInText(line, item.timestamp))}</li>`).join('');
+      return `<article class="slot-chat-row is-user is-summarized${rowClass}" aria-label="User message" data-copy-kind="message"><button type="button" class="slot-chat-summary-flip" data-summary-flip="" aria-pressed="false" aria-label="Show original message" title="Show original message">${summaryIcons}</button><div class="slot-chat-summary-bubble">${attachments}<ul class="slot-chat-summary-points">${points}</ul><div class="slot-chat-user-bubble slot-chat-summary-original" hidden="">${renderAnswerBody(item.text, item.timestamp)}</div>${voiceCaption}${status}${voiceAnswersStatus}${activityStatus}</div><div class="slot-chat-summary-tag">Summarized</div>${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}</article>`;
+    }
     return `<article class="slot-chat-row is-user${rowClass}" aria-label="User message" data-copy-kind="message">${attachments}${item.text.trim() ? `<div class="slot-chat-user-bubble">${renderAnswerBody(item.text, item.timestamp)}</div>${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}` : voiceAnswersCount}${voiceCaption}${status}${voiceAnswersStatus}${activityStatus}</article>`;
   }
   if (rule === 'terminal:divider' || rule === 'activity:turn-summary') {
     if (!shouldShowTurnDuration(options)) return '';
     return `<div class="slot-chat-terminal-divider${rule === 'activity:turn-summary' ? ' slot-chat-activity' : ''}" role="separator"><span></span><b>${escapeHtml(item.text)}</b><span></span></div>`;
+  }
+  if (rule === 'system:handoff') {
+    return `<article class="slot-chat-row" aria-label="System handoff">${renderDisclosure(item, options, display, item.label, 'Show full handoff')}</article>`;
   }
   if (rule === 'system:compacted') {
     return `<article class="slot-chat-compacted" aria-label="Compacted transcript"><span>↘</span>${escapeHtml(item.text)}</article>`;
@@ -651,12 +917,12 @@ function renderTranscriptItemBodyHtml(
   // carrying attachments: render the same media button+img the operator's own
   // user-attachment bubble uses so whichever entry owns the viewer can
   // open images from either side of the chat.
-  const assistantAttachments = (options.showDashboardLinks && renderDesignLink(item)) ||
+  const assistantAttachments = (options.showDashboardLinks && renderDashboardLink(item, options)) ||
     renderAttachmentsHtml((item as PentacleTranscriptItem & { attachments?: RenderAttachment[] }).attachments,
       options.pictureCards ? item.id : undefined);
   const blocks = display.presentation === 'assistant-card' ? display.blocks : [];
   const localFiles = webLocalFileContext(item, options);
-  return `<article class="slot-chat-row" data-copy-kind="message"><div class="slot-chat-assistant-card">
+  const answerHtml = `<div class="slot-chat-assistant-card">
     ${blocks.map((block, index) => {
       if (block.type === 'edit') {
         return `<article class="slot-chat-file-card" aria-label="File ${escapeHtml(block.action)} ${escapeHtml(block.title)}" style="--machine:${escapeHtml(chrome.accent)};--machine-surface:${escapeHtml(chrome.surface)};--machine-border:${escapeHtml(chrome.border)};"><b>${escapeHtml(block.action)} ${escapeHtml(block.title)}</b>${block.meta ? `<p>${escapeHtml(block.meta)}</p>` : ''}${block.body ? `<details class="slot-chat-file-body" data-disclosure-key="${disclosureKey(item, options, String(index))}"><summary aria-label="Show file body"><span>File details</span><pre>${escapeHtml(block.body.split('\n').slice(0, 6).join('\n'))}</pre></summary>${renderCodeBody(block.body)}</details>` : ''}</article>`;
@@ -666,7 +932,13 @@ function renderTranscriptItemBodyHtml(
       }
       return renderAssistantTextParts(block.parts, localFiles, item.timestamp);
     }).join('')}${assistantAttachments}
-  </div>${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}</article>`;
+  </div>`;
+  const origin = item.threadOrigin;
+  const label = origin?.direction === 'from' ? options.assistantThreadLabels?.get(origin.threadId) : undefined;
+  const parent = origin?.direction === 'from' ? origin.parent : undefined;
+  const quote = label && parent && parent.streamId === options.streamId && parent.messageId === item.replyToMessageId
+    ? { text: parent.preview, sourceKey: JSON.stringify([parent.streamId, parent.messageId, parent.daemonSeq, label.id, item.messageId, item.daemonSeq]) } : null;
+  return `<article class="slot-chat-row" data-copy-kind="message">${label ? renderAssistantThreadReply(label, quote, answerHtml, item.messageId) : answerHtml}${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}</article>`;
 }
 
 export function renderTranscriptItemHtml(
@@ -686,7 +958,18 @@ export function renderTranscriptItemHtml(
     const reply = `<button type="button" class="slot-chat-reply-btn" data-reply-message-id="${escapeHtml(item.messageId)}"${item.replyToQuestionId ? ` data-reply-question-id="${escapeHtml(item.replyToQuestionId)}"` : ''} aria-label="Reply to message">Reply</button>`;
     html = html.replace(/<\/article>$/, `${reply}</article>`);
   }
-  return html.replace(/^(<(?:article|div)\b[^>]*)(>)/, (_match, open, close) => `${open} data-transcript-key="${escapeHtml(JSON.stringify([options.streamId || '', item.id]))}"${item.timestamp ? ` title="${escapeHtml(item.timestamp)}"` : ''}${close}`);
+  const response = item.assistantPublication?.responseState;
+  const description = response === 'acknowledged' ? 'Acknowledgment' : response === 'final' ? 'Final reply' : undefined;
+  const rendered = html.replace(/^(<(?:article|div)\b[^>]*)(>)/, (_match, open, close) =>
+    `${open} data-transcript-key="${escapeHtml(JSON.stringify([options.streamId || '', item.id]))}"${item.timestamp ? ` title="${escapeHtml(item.timestamp)}"` : ''}${description ? ` aria-description="${description}"` : ''}${item.threadRequestId ? ` data-thread-request-id="${escapeHtml(item.threadRequestId)}"` : ''}${close}`);
+  const origin = item.threadOrigin;
+  const labels = item.isUser && origin?.direction === 'for' && options.assistantThreadLabels
+    ? renderAssistantInputLabels(origin.threadIds.flatMap(id => {
+      const label = options.assistantThreadLabels?.get(id); return label ? [label] : [];
+    }), origin.threadIds.length > 1, JSON.stringify([options.streamId, item.id, 'assistant-labels']),
+      item.duty && MESSAGE_DUTY_LABELS[item.duty.state]) : '';
+  const note = item.threadSourceMissing ? 'Source unavailable' : item.threadPreview ? 'Preview' : '';
+  return rendered + labels + (note ? `<div class="threads-entry-label">${note}</div>` : '');
 }
 
 type DisplayedRow = { item: PentacleTranscriptItem; display: WebTranscriptDisplayBody };

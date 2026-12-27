@@ -14,6 +14,8 @@ const input = card + ' [data-next-message]';
 // Only the terminal counterpart is synthetic. Its native-format transcript
 // goes through the daemon's normal ingest, send receipt and history paths.
 async function seed(python, scratch) {
+  const own = process.env.TMUX_TMPDIR;
+  if (!own || own !== process.env.PENTACLE_RUNTIME_DIR || process.env.TMUX) throw new Error('send recovery needs a private tmux server');
   const fixture = daemonPath('test/e2e/lib/web_host_recovery_fixture.py');
   const tmux = path.join(scratch, 'tmux');
   fs.symlinkSync(execFileSync('which', ['tmux'], { encoding: 'utf8' }).trim(), tmux);
@@ -28,10 +30,11 @@ async function seed(python, scratch) {
 async function browserSendRecovery(ctx) {
   try {
     await ctx.configureModeler(true);
-    await ctx.session.waitFor("location.protocol === 'https:' && !!window.cc", {timeoutMs: ctx.timeoutMs});
-    await require('./web_scenarios').rootStatus(ctx.session, ctx.report, 'authenticated');
+    await ctx.session.waitFor("location.protocol === 'https:' && !!document.querySelector('.next-app') && !!window.cc && window.cc.getChatStreamState().then(s => s.connected)", {timeoutMs: ctx.timeoutMs});
     await sendTurn(ctx);
     await assistantEntry(ctx);
+    // configureModeler runs the real Web server with the scratch identity.
+    await require('./web_scenarios').rootStatus(ctx.session, ctx.report, 'authenticated');
   } finally {
     await ctx.configureModeler(null);
   }
@@ -53,9 +56,7 @@ async function sendTurn(ctx) {
   const open = async () => {
     const selected = `document.querySelector('${card} .thread-inner')?.dataset.streamId === '${stream}'`;
     if (!await session.eval(selected)) {
-      await session.click('.chats-button');
-      await session.click(`.popover [data-stream-id="${stream}"]`);
-      await wait(selected, 'controlled stream opens');
+      await require('./real_page').openChat(ctx, stream);
     }
   };
   await open();

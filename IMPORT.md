@@ -1,6 +1,14 @@
 # Web source and verification
 
-This repository owns the browser and Node host. The migration starts from web commit `18436bd436b59a69642434c72942c11980d1f721` and imports the supported UI and host from [Pentacle at 4424e73d](https://github.com/HJK6/pentacle/tree/4424e73d53868ea17b68c653b9336cfae714902d). The cut includes the working-turn reducer and display fixes in #1140 and the Threads daemon changes through #1144. Later browser work belongs here. Keep [the MIT notice](LICENSE) and [font notices](renderer/assets/fonts/README.md) with their sources.
+This repository owns the browser and Node host. The browser and host were imported together from [Pentacle ab7d2b14](https://github.com/HJK6/pentacle/tree/ab7d2b149af5263973f4236d7a0c49422f66ee54) on top of Web `c42755452ee3ce33e2aab40fb961d37bbf566e2b`. The import includes Threads, dashboard embeds, reports, video and the on-demand terminal. Keep [the MIT notice](LICENSE) and [font notices](renderer/assets/fonts/README.md) with their sources.
+
+The paired host and browser login changes and history fixes came from
+[Pentacle 195cafba](https://github.com/HJK6/pentacle/tree/195cafbaa447bfbd3613d8932fae65013f618413).
+The [daemon pin](config/pentacle-daemon-pin.json) records the source revision
+for the latest integrated changes, including thread Status and recaps.
+[Pentacle afb5d1cd](https://github.com/HJK6/pentacle/tree/afb5d1cdb564358d8dcbe23ff86cee5a0807f165)
+added thread labels. Web keeps the history cursor and session generation
+when a page and its labels arrive together.
 
 ## What ships
 
@@ -11,9 +19,19 @@ This repository owns the browser and Node host. The migration starts from web co
 
 ## Shared sources
 
-Change shared chat code and daemon-used Design tooling upstream in [Pentacle](https://github.com/HJK6/pentacle). For a deliberate update, select a reviewed commit and record its full SHA and upstream tree in [the chat pin](config/pentacle-chat-core-pin.json). Copy the complete `pentacle-chat-core` tree except tests, keeping exactly the two listed fixture files. Record the resulting Git tree, keep both npm aliases linked locally and update the lockfile together. Copy `lib/design_*.cjs` from the same source including the worker. Verify the committed projection and both installed links with `scripts/verify-pins.cjs`. Pass a second upstream checkout if its commit differs from the test daemon.
+Change shared chat code and daemon-used Design tooling upstream in [Pentacle](https://github.com/HJK6/pentacle). For a deliberate update, select a reviewed commit and record its full SHA and upstream tree in [the chat pin](config/pentacle-chat-core-pin.json). Copy the complete `pentacle-chat-core` tree except tests, keeping only the fixture files listed in the pin. Record the resulting Git tree, keep both npm aliases linked locally and update the lockfile together. Copy `lib/design_*` from the same source including the worker and style definitions. Verify the committed projection and both installed links with `scripts/verify-pins.cjs`. Pass a second upstream checkout if its commit differs from the test daemon.
 
 [The daemon pin](config/pentacle-daemon-pin.json) selects the Python projector, public contract and browser fixtures independently. Its previous commit is a compatibility check for overlapping behavior. Only the current projector defines expected lane membership, seats and lead seat. There is no automatic source sync.
+
+## Integration with a candidate daemon
+
+The normal browser suite checks the committed daemon pin. Core can also run the installed-client check against an explicitly selected, clean candidate. Use a separate checkout for that daemon and record both full commits.
+
+```sh
+candidate=$(git -C "$DAEMON" rev-parse HEAD)
+node test/e2e/web_gate.js "$DAEMON" --scenario installed-client-seam --candidate-commit "$candidate"
+WEB_GATE_DAEMON="$DAEMON" WEB_GATE_CANDIDATE_COMMIT="$candidate" node --test test/e2e/web_gate_interrupt.test.js
+```
 
 ## Verification
 
@@ -32,8 +50,20 @@ node --test test/desktop_config.test.js test/desktop_version_states.test.js \
 PENTACLE_WEB_GATE_REPORT_ROOT="$REPORTS" node test/e2e/web_gate.js "$DAEMON"
 ```
 
-[Desktop checks](.github/workflows/desktop.yml) owns the following evidence.
+[Web checks](.github/workflows/desktop.yml) owns the following evidence.
 
 - `unit-and-build` compares checkout and archive manifests before fetching the daemon, verifies shared code, runs the projector and public contract tests, checks for private residue and runs host, browser and release tests.
-- `desktop-gate` exercises the hosted root, authenticated transcript, redirects and reconnect. The full browser journeys include a real composer send with a correlated reply, recovery, desktop and phone layouts, interruptions and cleanup. `previous-daemon` repeats the hosted compatibility probe on the older pin.
+- `desktop-gate` exercises the hosted root, authenticated transcript, redirects and reconnect. The installed-client check uses a fresh daemon because it changes the thread writer policy. The full browser journeys include a real composer send with a correlated reply, recovery, desktop and phone layouts, interruptions and cleanup. `previous-daemon` repeats the hosted compatibility probe on the older pin.
 - `native-release-rehearsal` tests the native host and recovery on macOS. Hosted-only checks refuse local execution. Preserve those guards. Follow the [release procedure](docs/release.md) for the separate rehearsal on the deployment machine.
+
+### Room microphone checks
+
+The synthetic capture checks share Web's chat client. Run them in this checkout.
+
+```sh
+node --test test/wake_delivery.test.js test/room_mic_delivery.test.js test/room_mic_turns.test.js
+```
+
+The optional `tools/room_mic_probe.js` and `tools/verify_room_mic_end.js` use
+a disposable worker and loopback fixtures. Keep the [room microphone protocol](https://github.com/HJK6/pentacle/blob/main/docs/room_mic_conversation.md)
+and speaker tests with the service. These checks do not open a microphone.

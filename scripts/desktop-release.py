@@ -25,6 +25,8 @@ class ReleaseError(Exception):
 
 JOB_EXIT_SECONDS = 15
 LISTENER_SECONDS = 60
+CLI_MODES = (0o444, 0o555)
+ENV_MODES = (0o600, 0o700)
 REQUIRED = ('release_root', 'plist', 'label', 'bind', 'port', 'https_port',
             'identity', 'allowed_login', 'operator_login', 'origin', 'profile',
             'credential', 'launchctl', 'tailscale', 'lsof', 'npm', 'node', 'probe_stream', 'legacy_profile')
@@ -36,7 +38,7 @@ def digest(data):
 
 def read_private_input(path, *, content=False):
     path = Path(path)
-    if not path.is_absolute():
+    if not path.is_absolute() or '..' in path.parts:
         raise ReleaseError('private input unavailable')
     try:
         for parent in path.parents:
@@ -44,20 +46,21 @@ def read_private_input(path, *, content=False):
                 raise ReleaseError('private input unavailable')
         parent_info = path.parent.stat()
         before = path.lstat()
-        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or
+        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1 or
                 stat.S_IMODE(before.st_mode) != 0o600 or not stat.S_ISDIR(parent_info.st_mode) or
                 parent_info.st_uid != os.getuid() or stat.S_IMODE(parent_info.st_mode) != 0o700 or (content and before.st_size > 1024 * 1024)):
             raise ReleaseError('private input unavailable')
         fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
         try:
             opened = os.fstat(fd)
-            if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or opened.st_nlink != 1 or
                     stat.S_IMODE(opened.st_mode) != 0o600 or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
                 raise ReleaseError('private input unavailable')
             with os.fdopen(fd, 'rb', closefd=False) as source:
                 data = source.read() if content else source.read(1)
             after = path.lstat()
-            if (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino):
+            if (not os.path.samestat(after, opened) or after.st_ctime_ns != opened.st_ctime_ns
+                    or after.st_nlink != 1):
                 raise ReleaseError('private input unavailable')
             return data
         finally:
@@ -89,21 +92,23 @@ def acquire_config_lock(path):
         os.close(fd)
         raise
 
-def legacy_fingerprint(path):
+def legacy_fingerprint(path, *, expected_modes=None):
     # The previous host owns this executable profile. Hash in place, never
     # evaluate it, parse it as a module or move any of its contents.
     file = Path(path)
     if file.resolve(strict=True) != file:
         raise ReleaseError('indirect legacy profile refused')
     before, parent = file.lstat(), file.parent.lstat()
+    modes = stat.S_IMODE(before.st_mode), stat.S_IMODE(parent.st_mode)
     if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1
-            or stat.S_IMODE(before.st_mode) != 0o444 or not 0 < before.st_size <= 1024 * 1024
+            or not 0 < before.st_size <= 1024 * 1024
             or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
-            or stat.S_IMODE(parent.st_mode) != 0o555):
+            or modes not in (CLI_MODES, ENV_MODES) or (expected_modes and modes != expected_modes)):
         raise ReleaseError('unsafe legacy profile')
     fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as source:
-        if not os.path.samestat(before, os.fstat(fd)):
+        opened = os.fstat(fd)
+        if not os.path.samestat(before, opened) or opened.st_ctime_ns != before.st_ctime_ns:
             raise ReleaseError('legacy profile changed')
         value = hashlib.file_digest(source, 'sha256').hexdigest()
         after = file.lstat()
@@ -185,8 +190,12 @@ def load_config(path):
     reserved = {path.parent / name for name in ('transaction.json', 'put-back', 'staged.json', 'equivalence.json')}
     if reserved.intersection(private | {legacy}):
         raise ReleaseError('transaction path collision')
-    if config['allowed_login'] != config['operator_login'] or not isinstance(config['probe_stream'], str) or not config['probe_stream']:
-        raise ReleaseError('operator and continuity stream required')
+    mode = config.get('readback', 'signed')
+    stream = config['probe_stream']
+    if config['allowed_login'] != config['operator_login'] or not (
+            (mode == 'signed' and isinstance(stream, str) and stream) or
+            (mode == 'local' and stream is None)):
+        raise ReleaseError('operator and explicit readback inputs required')
     legacy_sha, identity = legacy_fingerprint(legacy)
     fingerprints = {'config': digest(raw), 'legacy_profile': legacy_sha,
                     'profile': digest(profile_bytes),
@@ -304,7 +313,10 @@ def stage(config, repo, sha):
     app.mkdir(mode=0o700)
     with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
         tar.extractall(app, filter='data')
-    (app / 'build-sha.txt').write_text(sha + '\n')
+    stamp = app / 'build-sha.txt'
+    if stamp.is_symlink():
+        raise ReleaseError('indirect release stamp refused')
+    stamp.write_text(sha + '\n')
     with tempfile.TemporaryDirectory() as scratch:
         env = {'PATH': str(Path(config['node']).parent) + os.pathsep + os.environ['PATH'],
                'HOME': scratch, 'TMPDIR': scratch, 'GIT_CEILING_DIRECTORIES': str(app.parent)}
@@ -313,7 +325,7 @@ def stage(config, repo, sha):
         run([config['node'], app/'scripts/desktop-pty.cjs'], env=env, cwd=app, check=True)
     dist = app / 'renderer/dist/web'
     metadata = json.loads((dist/'build-commit.json').read_bytes())
-    if metadata['build_commit'] != sha:
+    if metadata['build_commit'] != sha or stamp.is_symlink() or stamp.read_bytes() != (sha + '\n').encode():
         raise ReleaseError('wrong build identity')
     manifest = {item.relative_to(dist).as_posix(): digest(item.read_bytes())
                 for item in sorted(dist.rglob('*')) if item.is_file()}
@@ -324,28 +336,55 @@ def stage(config, repo, sha):
     return {'sha': sha, 'tree': release_digest(app), 'bundle': manifest['next/bundle.js']}
 
 
+def verified_host(config, path):
+    # Only the disposable continuity probe belongs to the new transaction.
+    if not Path(path).is_absolute():
+        raise ReleaseError('installed host path must be absolute')
+    try:
+        installed, fingerprints = load_config(path)
+    except (OSError, ValueError):
+        raise ReleaseError('installed host unavailable') from None
+    expected = {**config, 'probe_stream': installed['probe_stream']}
+    if json.dumps(installed, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise ReleaseError('installed host settings changed')
+    return fingerprints
+
+
 def descriptor(config, config_path, raw, old_sha, new_sha):
     plist = plistlib.loads(raw)
     old = app_path(config, old_sha)
     new = app_path(config, new_sha)
     argv = plist['ProgramArguments']
-    if (plist['Label'] != config['label'] or plist['WorkingDirectory'] != str(old)
+    if (not isinstance(argv, list) or plist['Label'] != config['label'] or plist['WorkingDirectory'] != str(old)
             or plist.get('Program', config['node']) != config['node']
             or argv[:2] != [config['node'], str(old/'server')]):
         raise ReleaseError('unexpected descriptor')
     env = plist.get('EnvironmentVariables', {})
-    if 'PENTACLE_CONFIG' in env or 'PENTACLE_DESKTOP_CONFIG' in env:
+    if (not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values())
+            or 'PENTACLE_DESKTOP_CONFIG' in env):
         raise ReleaseError('ambiguous profile inputs')
+    if argv[2:3] == ['--config']:
+        if len(argv) != 4 or not isinstance(argv[3], str) or 'PENTACLE_CONFIG' in env:
+            raise ReleaseError('unexpected installed descriptor')
+        verified_host(config, argv[3])
+        plist['WorkingDirectory'] = str(new)
+        argv[1] = str(new/'server')
+        return plistlib.dumps(plist)
     # Verify every legacy option before replacing the argument tail. A private
     # review binds the separate data-only profile and credential to that host.
-    if len(argv) != 16:
-        raise ReleaseError('unexpected host arguments')
-    options = dict(zip(argv[2::2], argv[3::2], strict=True))
-    expected = {'--profile': config['legacy_profile'], '--auth': config['identity'],
-                '--allow-login': config['allowed_login'], '--operator-login': config['operator_login'],
-                '--origin': config['origin'], '--port': str(config['port']), '--bind': config['bind']}
-    if options != expected:
+    expected = {'--bind': config['bind'], '--port': str(config['port']), '--auth': config['identity'],
+                '--allow-login': config['allowed_login'], '--origin': config['origin'],
+                '--operator-login': config['operator_login']}
+    from_env = 'PENTACLE_CONFIG' in env
+    if from_env:
+        if env.pop('PENTACLE_CONFIG') != config['legacy_profile']:
+            raise ReleaseError('legacy profile mismatch')
+    else:
+        expected['--profile'] = config['legacy_profile']
+    if (len(argv) != 2 + 2 * len(expected) or not all(isinstance(arg, str) for arg in argv)
+            or dict(zip(argv[2::2], argv[3::2], strict=True)) != expected):
         raise ReleaseError('host mapping mismatch')
+    legacy_fingerprint(config['legacy_profile'], expected_modes=ENV_MODES if from_env else CLI_MODES)
     plist['WorkingDirectory'] = str(new)
     plist['ProgramArguments'] = [config['node'], str(new/'server'), '--config', str(config_path)]
     return plistlib.dumps(plist)
@@ -377,21 +416,44 @@ def within(argv, deadline):
     return result
 
 
+def check_environment(lines, plist):
+    # Only the job's explicit environment may supply the old profile. A
+    # default or inherited source would survive conversion to --config.
+    env = plist.get('EnvironmentVariables', {})
+    if lines.count('environment = {') > 1:
+        raise ReleaseError('ambiguous loaded environment')
+    block = []
+    if 'environment = {' in lines:
+        start = lines.index('environment = {') + 1
+        try:
+            block = lines[start:lines.index('}', start)]
+        except ValueError:
+            raise ReleaseError('loaded environment unavailable') from None
+    for name, value in env.items():
+        if [row for row in block if row.startswith(name + ' =>')] != [name + ' => ' + value]:
+            raise ReleaseError('loaded environment mismatch')
+    for name in ('PENTACLE_CONFIG', 'PENTACLE_DESKTOP_CONFIG'):
+        if sum(row.startswith(name + ' =>') for row in lines) != int(name in env):
+            raise ReleaseError('loaded environment mismatch')
+
+
 def job(config, raw, deadline):
     result = within([config['launchctl'], 'print', job_target(config)], deadline)
-    if result.returncode == 113:
+    if result.returncode == 113 and f'Could not find service "{config["label"]}" '.encode() in result.stderr:
         return None
     if result.returncode:
         raise ReleaseError('service status unavailable')
     plist = plistlib.loads(raw)
     lines = [line.strip() for line in result.stdout.decode().splitlines()]
+    check_environment(lines, plist)
     try:
         start = lines.index('arguments = {') + 1
         args = lines[start:lines.index('}', start)]
     except ValueError:
         raise ReleaseError('loaded arguments unavailable') from None
     pids = [line[6:] for line in lines if line.startswith('pid = ')]
-    if (lines.count('path = ' + config['plist']) != 1 or args != plist['ProgramArguments']
+    if (lines.count('arguments = {') != 1 or lines.count('path = ' + config['plist']) != 1
+            or args != plist['ProgramArguments']
             or any(line != 'program = ' + config['node'] for line in lines if line.startswith('program = '))
             or lines.count('working directory = ' + plist['WorkingDirectory']) != 1
             or len(pids) > 1 or (pids and not re.fullmatch('[1-9][0-9]*', pids[0]))):
@@ -415,9 +477,19 @@ def observe(config, raw, deadline, *, exiting_pid=None):
     active = job(config, raw, deadline)
     pid = listener(config, deadline)
     # launchd can drop the job record just before the owned listener exits.
-    if pid and pid != (active['pid'] if active else exiting_pid):
+    owner = active and active['pid']
+    if exiting_pid and owner and owner != exiting_pid:
+        raise ReleaseError('process changed during stop')
+    if pid and pid != (owner or exiting_pid):
         raise ReleaseError('foreign listener')
     return active, pid
+
+
+def process_alive(pid, deadline):
+    result = within(['/bin/ps', '-p', str(pid)], deadline)
+    if result.returncode not in (0, 1) or result.stderr:
+        raise ReleaseError('previous process status unavailable')
+    return result.returncode == 0
 
 
 def wait_for(config, raw, *, absent=False, old_pid=None, deadline=None):
@@ -425,12 +497,17 @@ def wait_for(config, raw, *, absent=False, old_pid=None, deadline=None):
     end = deadline or start + (JOB_EXIT_SECONDS if absent else LISTENER_SECONDS)
     while True:
         active, pid = observe(config, raw, end, exiting_pid=old_pid if absent else None)
-        if (absent and not active and not pid) or (not absent and pid and pid != old_pid):
+        if ((absent and not active and not pid and (not old_pid or not process_alive(old_pid, end)))
+                or (not absent and pid and pid != old_pid)):
             return round((time.monotonic() - start) * 1000)
         time.sleep(max(0, min(0.2, end - time.monotonic())))
 
 
 def stop(config, raw, pid=None):
+    if pid:
+        current = job(config, raw, time.monotonic() + JOB_EXIT_SECONDS)
+        if not current or current['pid'] != pid:
+            raise ReleaseError('previous process changed before stop')
     result = run([config['launchctl'], 'bootout', job_target(config)])
     end = time.monotonic() + JOB_EXIT_SECONDS
     if result.returncode not in (0, 113):
@@ -449,6 +526,15 @@ def readback(config, path, raw, sha):
     active, pid = observe(config, raw, time.monotonic() + 15)
     if not pid:
         raise ReleaseError('web listener missing')
+    local = config.get('readback') == 'local'
+    if local:
+        app = app_path(config, sha)
+        plist = plistlib.loads(raw)
+        if (plist.get('WorkingDirectory') != str(app) or
+                plist.get('ProgramArguments', [])[:2] != [config['node'], str(app/'server')]):
+            raise ReleaseError('wrong release folder')
+        if not process_alive(pid, time.monotonic() + JOB_EXIT_SECONDS):
+            raise ReleaseError('web process missing')
     result = run([config['node'], Path(__file__).with_name('desktop-probe.cjs'),
                   path, app_path(config, sha), sha], timeout=90)
     if result.returncode:
@@ -456,6 +542,13 @@ def readback(config, path, raw, sha):
     evidence = json.loads(result.stdout)
     if evidence.get('ok') is not True or evidence.get('release_sha') != sha:
         raise ReleaseError('web readback failed')
+    if local:
+        if evidence.get('readback') != 'local' or evidence.get('refused') is not True:
+            raise ReleaseError('anonymous refusal not confirmed')
+        if (not re.fullmatch('[a-f0-9]{16}', evidence.get('build_id', '')) or
+                not all(re.fullmatch('[a-f0-9]{64}', evidence.get(key, ''))
+                        for key in ('assets', 'bundle', 'entry', 'startup', 'proxy'))):
+            raise ReleaseError('incomplete local release hashes')
     _, after = observe(config, raw, time.monotonic() + 15)
     if after != pid or checked_plist(config)[0] != raw:
         raise ReleaseError('service changed during verification')
@@ -477,6 +570,10 @@ class Switch:
     def check_inputs(self):
         if load_config(self.path)[1] != self.state['fingerprints']:
             raise ReleaseError('external inputs changed')
+        if 'installed' in self.state:
+            path = plistlib.loads(self.raw('old'))['ProgramArguments'][3]
+            if verified_host(self.config, path) != self.state['installed']:
+                raise ReleaseError('installed inputs changed')
 
     def check_tree(self, side):
         record = self.state[side]
@@ -486,10 +583,17 @@ class Switch:
     def read(self, side):
         self.check_inputs()
         sha = self.state[side]['sha']
+        local = self.config.get('readback') == 'local'
+        if local:
+            self.check_tree(side)
         result = readback(self.config, self.path, self.raw(side), sha)
         before = self.state.get('before')
         if before:
-            keys = ['daemon', 'runtime_sha', 'welcome', 'transcript', 'dashboard', 'design', 'proxy']
+            keys = ['proxy']
+            if not local:
+                keys += ['daemon', 'runtime_sha', 'welcome', 'transcript', 'dashboard', 'design']
+            elif side == 'old':
+                keys.append('startup')
             if side == 'old':
                 keys += ['release_sha', 'build_id', 'bundle', 'assets', 'entry', 'plist']
             elif result['bundle'] != self.state['new']['bundle']:
@@ -515,8 +619,11 @@ class Switch:
         self.state = {'fingerprints': self.fingerprints, 'journal': [], 'mode': mode,
                       'old': {'sha': old_sha, 'tree': release_digest(old), 'plist': base64.b64encode(raw).decode()},
                       'new': {**staged, 'plist': base64.b64encode(target).decode()}}
+        host = plistlib.loads(target)['ProgramArguments'][3]
+        if plistlib.loads(raw)['ProgramArguments'][2] == '--config':
+            self.state['installed'] = verified_host(self.config, host)
         self.check_tree('new')
-        run([self.config['node'], new/'server', '--config', self.path, '--validate-desktop-config'], check=True)
+        run([self.config['node'], new/'server', '--config', host, '--validate-desktop-config'], check=True)
         self.state['before'] = self.read('old')
         command = shlex.join([sys.executable, str(new/'scripts/desktop-release.py'), 'rollback', str(self.path)])
         rollback = self.path.parent/'put-back'
@@ -543,9 +650,14 @@ class Switch:
         old = self.raw('old')
         if raw != old or not pid:
             if active:
-                self.save('restoring')
+                self.save('restoring', pid=active['pid'])
                 elapsed = stop(self.config, raw, active['pid'])
                 self.save('stopped', elapsed_ms=elapsed)
+            elif self.state['phase'] in ('stopping', 'restoring', 'active'):
+                # A prior stop may have timed out after losing its job record.
+                record = self.state['journal'][-1]
+                previous = record.get('pid') or record.get('receipt', {}).get('pid')
+                wait_for(self.config, raw, absent=True, old_pid=previous)
             self.check_inputs()
             if checked_plist(self.config) != (raw, self.state['mode']):
                 raise ReleaseError('descriptor changed')
@@ -561,7 +673,8 @@ class Switch:
         self.check_tree('old')
         self.check_tree('new')
         before = self.read(side)
-        if not restart and before['pid'] != self.state['before']['pid']:
+        previous = self.state['journal'][-1]['receipt'] if restart else self.state['before']
+        if before['pid'] != previous['pid']:
             raise ReleaseError('previous process changed')
         raw, active, pid = self.current()
         if raw != self.raw(side) or pid != before['pid']:
@@ -572,7 +685,7 @@ class Switch:
         try:
             elapsed = stop(self.config, raw, active['pid'])
         except (Exception, KeyboardInterrupt):
-            if not self.current()[1]:
+            if not self.current()[1] and not process_alive(pid, time.monotonic() + JOB_EXIT_SECONDS):
                 self.rollback()
             raise
         try:
@@ -590,6 +703,21 @@ class Switch:
             raise ReleaseError('activation failed, previous release restored') from None
 
 
+def lock_releases(root):
+    # Each upgrade has its own transaction directory but targets the same job.
+    import fcntl
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise ReleaseError('release operation already running') from None
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
@@ -604,9 +732,11 @@ def main():
             cmd.add_argument('sha')
     args = parser.parse_args()
     os.umask(0o077)
+    releases = None
     lock = acquire_config_lock(args.config)
     try:
         transaction = Switch(args.config)
+        releases = lock_releases(transaction.config['release_root'])
         if args.action == 'stage':
             if any(os.path.lexists(args.config.parent / name) for name in ('transaction.json', 'staged.json', 'put-back')):
                 raise ReleaseError('fresh transaction required')
@@ -635,6 +765,8 @@ def main():
                 transaction.activate(args.action == 'restart')
         print(json.dumps({'ok': True, 'action': args.action}))
     finally:
+        if releases is not None:
+            os.close(releases)
         os.close(lock)
 
 

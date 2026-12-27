@@ -13,7 +13,7 @@
   },
   "homepage": "https://github.com/HJK6/pentacle-web#readme",
   "scripts": {
-    "build:web": "node scripts/build-web.js",
+    "build:web": "node scripts/build-web.js --minify",
     "test": "node scripts/run-tests.js \"test/*.test.js\" \"test/*.test.ts\"",
     "postinstall": "node scripts/prepare-native.js",
     "prestart": "npm run build:web",

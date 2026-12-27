@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 'use strict';
-const { headlessChromeArgs } = require('./lib/chrome_launch.cjs');
+const { headlessChromeArgs, localChromeEnv } = require('./lib/local_chrome.cjs');
 
 // node test/e2e/web_gate.js /absolute/path/to/pinned-daemon [--scenario NAME]
+// For a daemon under review, select --scenario installed-client-seam --candidate-commit <full-sha>.
 // Only disposable loopback services. --keep retains scratch files, never processes.
 const fs = require('fs');
 const net = require('net');
@@ -14,22 +15,10 @@ const { spawn, execFileSync } = require('child_process');
 const cdp = require('./lib/cdp');
 const { daemonLogTail } = require('./lib/daemon_log_tail');
 const { bind, daemonPath, pin } = require('./lib/daemon_checkout');
-if (require.main === module) {
-  process.umask(0o077);
-  bind(process.argv[2]);
-  process.env.PYTHONPATH = [daemonPath('services/chat-stream-v2'), daemonPath('services')].join(path.delimiter);
-}
-
+const { freshPage } = require('./lib/real_page_context');
+const { installLinkedChatFixture } = require('./lib/next_linked_chat');
 const { dispatchScenario } = require('./lib/scenario_dispatch');
 const { REBIND_HOST } = require('./lib/cross_origin_scenario');
-
-// Chrome honours only the last --host-resolver-rules flag, so fold the
-// DNS-rebinding probe's mapping (cross-origin-boundary) into any fixture rules.
-function withResolverRule(chromeArgs, rule) {
-  const prefix = '--host-resolver-rules=';
-  const existing = chromeArgs.filter((arg) => arg.startsWith(prefix)).map((arg) => arg.slice(prefix.length));
-  return [...chromeArgs.filter((arg) => !arg.startsWith(prefix)), prefix + [...existing, rule].join(', ')];
-}
 
 const { startHostedModelerFixture } = require('./lib/hosted_modeler_fixture');
 const { startFakeCosmo } = require('./lib/fake_cosmo_server');
@@ -51,6 +40,9 @@ const FIXTURE = {
   ],
 };
 
+// This journey provisions its own backend, daemon and browser from a cold start.
+const BOOTSTRAP = 'own-assistant-current-app';
+
 function parseArgs(argv) {
   const args = { cdpPort: 0, keep: false, timeoutMs: 30000, python: process.env.PENTACLE_PYTHON || 'python3', scenarios: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -58,13 +50,20 @@ function parseArgs(argv) {
     if (a === '--cdp-port') args.cdpPort = Number(argv[++i]);
     else if (a === '--timeout') args.timeoutMs = Number(argv[++i]);
     else if (a === '--python') args.python = argv[++i];
+    else if (a === '--candidate-commit') {
+      if (args.candidateCommit || !/^[0-9a-f]{40}$/.test(argv[i + 1])) throw new Error('one full candidate commit is required');
+      args.candidateCommit = argv[++i];
+    }
     else if (a === '--keep') args.keep = true;
     else if (a === '--scenario') {
       const name = argv[++i];
-      if (!require('./lib/web_scenarios').SCENARIOS.some(([known]) => known === name)) throw new Error(`unknown scenario: ${name}`);
+      if (name !== BOOTSTRAP && !require('./lib/web_scenarios').SCENARIOS.some(([known]) => known === name)) throw new Error(`unknown scenario: ${name}`);
       if (!args.scenarios.includes(name)) args.scenarios.push(name);
     }
     else throw new Error(`unknown argument: ${a}`);
+  }
+  if (args.candidateCommit && (args.scenarios.length !== 1 || args.scenarios[0] !== 'installed-client-seam')) {
+    throw new Error('--candidate-commit requires only --scenario installed-client-seam');
   }
   return args;
 }
@@ -192,6 +191,21 @@ async function groupEmpty(pgid, deadline, inspection) {
   return true;
 }
 
+// With a session, Chrome is first asked to close itself (Browser.close) and its exit awaited,
+// within CHROME_CLOSE_MS in all; stopOwnedGroup then ends whatever is left. Without a session
+// (attach failed) nothing is asked. The result goes into chrome_cleanup.normal_close.
+const CHROME_CLOSE_MS = 3000;
+async function closeChromeNormally(session, proc) {
+  if (!session || !proc || !proc.pid) return { attempted: false, closed: false };
+  // Sent without awaiting a reply: Chrome may drop the socket before it answers, and a pending
+  // session.send would keep its own 30 s timer alive. Only the exit is awaited, within the bound.
+  let error = null;
+  try { session.ws.send(JSON.stringify({ id: 2147483647, method: 'Browser.close' })); } catch (e) { error = e.message; }
+  const started = Date.now();
+  const closed = error ? false : await onceExit(proc, CHROME_CLOSE_MS);
+  return { attempted: true, closed, ms: Date.now() - started, ...(closed ? {} : { error: error || `Chrome did not exit within ${CHROME_CLOSE_MS} ms of Browser.close` }) };
+}
+
 // A failed CDP attach and final teardown can both stop the same child. Share
 // its deadline and result so a second caller cannot reauthorize signalling.
 const ownedGroupStops = new WeakMap();
@@ -285,6 +299,7 @@ class Report {
 const FIXTURE_BOARD = `(window.DASHBOARDS = window.DASHBOARDS || []).push({ id: 'fixture-board', name: 'Fixture Board',
   mount(container, ctx) {
     const node = container.ownerDocument.createElement('p');
+    node.dataset.mode = ctx.mode; node.dataset.target = JSON.stringify(ctx.target || []);
     node.dataset.fixtureBoard = ''; node.dataset.apiBase = ctx.apiBase; node.textContent = 'loading';
     container.append(node);
     fetch(ctx.apiBase + 'ping').then(r => r.text()).then(text => { node.textContent = text; }, () => { node.textContent = 'failed'; });
@@ -330,8 +345,9 @@ function writeProfile(scratch, daemonPort, modelerFixtureUrl = null, catalog = n
   return file;
 }
 
-function fixtureDaemonEnv(extra) {
-  const env = { ...process.env, ...extra };
+function fixtureDaemonEnv(extra, scratch = null) {
+  const env = { ...process.env, ...extra,
+    ...(scratch ? { PENTACLE_MEMORY_ROOT: path.join(scratch, 'memory'), WORK_INDEX_SWEEP_S: '1' } : {}) };
   for (const key of [
     'PENTACLE_DAEMON_PROGRESS_PATH', 'PENTACLE_DAEMON_INSTANCE_ID',
     'PENTACLE_DAEMON_STDOUT_PATH', 'PENTACLE_DAEMON_STDERR_PATH',
@@ -394,8 +410,7 @@ async function startDaemon(args, scratch, runtime, fixtures = [
       // Fixture sessions have no pane; the 60 s reconciler would close them mid-gate.
       '--disable-reconciler',
     ], { cwd: daemonPath(), stdio: ['ignore', daemonLog, daemonLog],
-      env: fixtureDaemonEnv({ PENTACLE_INGEST_INTERVAL_S: '.1', PENTACLE_ADMIT_DURABLE: '1', ...runtime.modelerFixture?.policyEnv, PENTACLE_WEB_GATE_COSMO_URL: runtime.fakeCosmo?.url || '',
-        PENTACLE_MEMORY_ROOT: fixtureMemory, WORK_INDEX_SWEEP_S: '1' }) });
+      env: fixtureDaemonEnv({ PENTACLE_INGEST_INTERVAL_S: '.1', PENTACLE_ADMIT_DURABLE: '1', ...runtime.modelerFixture?.policyEnv, PENTACLE_WEB_GATE_COSMO_URL: runtime.fakeCosmo?.url || '' }, scratch) });
     runtime.daemonProc = proc;
     let dead = false;
     proc.once('exit', () => { dead = true; });
@@ -433,7 +448,13 @@ async function startDaemon(args, scratch, runtime, fixtures = [
 }
 
 async function run(args) {
-  return withRuntimeDirectory((runtimeDir, cleanupRuntime) => runIsolated(args, runtimeDir, cleanupRuntime));
+  let code = 0;
+  for (const scenarios of require('./lib/web_scenarios').scenarioBatches(args.scenarios)) {
+    const result = await withRuntimeDirectory((runtimeDir, cleanupRuntime) =>
+      runIsolated({ ...args, scenarios }, runtimeDir, cleanupRuntime));
+    if (result) code = result;
+  }
+  return code;
 }
 
 const SIGNAL_NAMES = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -462,9 +483,10 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
     const registryPath = path.join(scratch, 'operator-auth', 'registry.json');
     const tokenPath = path.join(scratch, 'operator-auth', 'token');
     const generatedCount = fs.existsSync(registryPath) ? Object.keys(JSON.parse(fs.readFileSync(registryPath, 'utf8')).credentials || {}).length : 0;
+    const normalClose = await closeChromeNormally(session, chrome);
     try { if (session) session.close(); } catch {}
     let chromeCleanupError = null;
-    try { runtime.chromeCleanup = await stopOwnedGroup(chrome); } catch (e) {
+    try { runtime.chromeCleanup = { ...await stopOwnedGroup(chrome), normal_close: normalClose }; } catch (e) {
       chromeCleanupError = e;
       runtime.chromeCleanup = { pid: chrome && chrome.pid, exited: false, error: e.message,
         ...(e.inspection?.length ? { inspection: e.inspection } : {}) };
@@ -591,11 +613,6 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
     runtime.fixtureDaemonPort = daemon.port;
     const profile = writeProfile(scratch, daemon.port, runtime.modelerFixture.url);
     report.note(`scratch daemon startup: listening ${daemon.listenMs}ms, ready ${daemon.readyMs}ms, bound ${daemon.startupBound}ms`);
-    host = await startHostKeepingSignals(['--profile', profile, '--port', '0']);
-    hostPort = host.port;
-    const url = `http://127.0.0.1:${host.port}/`;
-    report.note(`web host ${url}`);
-
     // Simulate a host restart. Tear the host
     // down and bring a FRESH host PROCESS up on the SAME port. The browser keeps
     // running; only its websocket to /cc drops and reconnects to the new
@@ -605,13 +622,34 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
     // (never reconnecting), which is a test artifact, not the shipped runtime.
     // A subprocess gets its own singleton, exactly like the operator's restart.
     // The daemon is a separate process and stays up, so inventory is preserved.
+    // The private Threads scope requires an installed app and a separate
+    // operator profile. Stage the real server under that layout only for
+    // identity-mode requests; its dependencies and built assets stay shared.
+    let installedApp;
+    const identityApp = () => {
+      if (installedApp) return installedApp;
+      const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+      const app = path.join(scratch, 'releases', sha + '-web', 'app');
+      fs.mkdirSync(app, { recursive: true });
+      fs.cpSync(path.join(ROOT, 'server'), path.join(app, 'server'), { recursive: true });
+      for (const name of ['config-loader.js', 'pentacle.config.example.js', 'package.json', 'main', 'lib',
+        'renderer', 'pentacle-chat-core', 'node_modules', 'config']) {
+        fs.symlinkSync(path.join(ROOT, name), path.join(app, name));
+      }
+      installedApp = app;
+      return app;
+    };
     const startHostProcess = async (entry = hostEntry) => {
+      const cwd = hostAuthArgs.length ? identityApp() : ROOT;
+      const env = { ...process.env, PENTACLE_RUNTIME_DIR: runtimeDir };
+      if (hostAuthArgs.length) env.PENTACLE_CONFIG = profile;
+      else delete env.PENTACLE_CONFIG;
       let lastErr;
       for (let i = 0; i < 40; i++) {
         assertNotStopping(runtime);
         const hostLog = fs.openSync(path.join(scratch, 'host.log'), 'a');
         const proc = spawn(process.execPath, [entry, '--profile', profile, '--port', String(hostPort), ...hostAuthArgs],
-          { cwd: ROOT, stdio: ['ignore', hostLog, hostLog], env: { ...process.env, PENTACLE_RUNTIME_DIR: runtimeDir } });
+          { cwd, stdio: ['ignore', hostLog, hostLog], env });
         fs.closeSync(hostLog);
         runtime.hostProc = proc;
         let dead = false;
@@ -621,6 +659,17 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
       }
       throw lastErr || new Error(`host process did not listen on ${hostPort}`);
     };
+    // The isolated seam can follow a closed in-process host in this CLI.
+    // Give it a fresh chat client just like the restart walk.
+    if (args.scenarios.includes('installed-client-seam')) {
+      hostPort = await freePort();
+      await startHostProcess();
+    } else {
+      host = await startHostKeepingSignals(['--profile', profile, '--port', '0']);
+      hostPort = host.port;
+    }
+    const url = `http://127.0.0.1:${hostPort}/`;
+    report.note(`web host ${url}`);
     const stopHost = async () => {
       if (host) {
         const closing = host.close();
@@ -727,7 +776,7 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
           // Fixture sessions have no pane; the 60 s reconciler would close them mid-gate.
           '--disable-reconciler',
         ], { cwd: daemonPath(), stdio: ['ignore', dlog, dlog],
-          env: fixtureDaemonEnv({ PENTACLE_INGEST_INTERVAL_S: '.1', PENTACLE_ADMIT_DURABLE: '1', ...runtime.modelerFixture?.policyEnv, PENTACLE_WEB_GATE_COSMO_URL: runtime.fakeCosmo?.url || '', PENTACLE_MEMORY_ROOT: path.join(scratch, 'memory'), WORK_INDEX_SWEEP_S: '1' }) });
+          env: fixtureDaemonEnv({ PENTACLE_INGEST_INTERVAL_S: '.1', PENTACLE_ADMIT_DURABLE: '1', ...runtime.modelerFixture?.policyEnv, PENTACLE_WEB_GATE_COSMO_URL: runtime.fakeCosmo?.url || '' }, scratch) });
         fs.closeSync(dlog);
         runtime.daemonProc = proc;
         let dead = false;
@@ -739,7 +788,7 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
     } : null;
 
     const chromeBin = resolveChrome();
-    const cdpMatch = new RegExp(`127\\.0\\.0\\.1:${host.port}`);
+    const cdpMatch = new RegExp(`127\\.0\\.0\\.1:${hostPort}`);
     // Retry on a lost CDP port race (fresh port each attempt) unless a fixed
     // --cdp-port was requested.
     let cdpErr;
@@ -749,13 +798,14 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
       cdpPort = args.cdpPort || await freePort();
       assertNotStopping(runtime);
       chrome = spawn(chromeBin, [
-        ...headlessChromeArgs(), `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`,
+        ...headlessChromeArgs([...(runtime.modelerFixture?.chromeArgs || []),
+          `--host-resolver-rules=MAP ${REBIND_HOST} 127.0.0.1`]),
+        `--remote-debugging-port=${cdpPort}`, `--user-data-dir=${userDataDir}`,
         '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
         '--disable-gpu', '--window-size=1600,1000',
         // A HOME without a login keychain (isolated gate runs) otherwise leaves the page target at about:blank on macOS.
         url,
-        ...withResolverRule(runtime.modelerFixture?.chromeArgs || [], `MAP ${REBIND_HOST} 127.0.0.1`),
-      ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true, env: localChromeEnv(scratch) });
       chrome.stdout.on('data', (d) => chromeLog.push(String(d)));
       chrome.stderr.on('data', (d) => chromeLog.push(String(d)));
       try {
@@ -778,31 +828,47 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
         chromePid: chrome.pid, daemonPid: runtime.daemonProc && runtime.daemonProc.pid,
         userDataDir, scratch, runtimeDir,
       })}`);
-      await new Promise((resolve) => setTimeout(resolve, args.timeoutMs));
+      await cdp.sleep(args.keep ? 1500 : args.timeoutMs);
     }
 
     const ctx = { session, report, cdp, cdpPort, chromeBin: resolveChrome({ absolute: true }), url, python: args.python, timeoutMs: args.timeoutMs, tmux, fixture, runtime, restartHost, stopHost, startHostSamePort, killDaemon, startDaemonSamePort,
       configureModeler, configureSingleHost, modelerFixtureUrl: runtime.modelerFixture?.url, catalog };
-    await session.waitFor(`window.cc?.getChatStreamState().then(state => state.connected && state.runtime_sha === '${pin.commit}')`,
-      { timeoutMs: args.timeoutMs, label: 'browser connected to pinned daemon ' + pin.commit });
-    report.ok('browser reports the pinned daemon runtime', true, pin.commit);
-    const failed = [], passed = [];
+    const expected = args.candidateCommit || pin.commit;
+    const connected = `!!window.cc && window.cc.getChatStreamState().then(state => state.connected && state.runtime_sha === '${expected}')`;
+    await session.waitFor(connected, { timeoutMs: args.timeoutMs, label: 'browser connected to daemon ' + expected });
+    report.ok('browser reports the verified daemon runtime', true, expected);
+    const failed = [], passed = [], consoleLines = [];
+    const firstPage = session;
+    // Keep the launch tab for teardown, with no live socket to the host.
+    await firstPage.send('Page.navigate', { url: 'about:blank' });
+    const initScript = '(' + installLinkedChatFixture.toString() + ')()';
     for (const [name, fn] of require('./lib/web_scenarios').SCENARIOS.filter(([name]) => !args.scenarios?.length || args.scenarios.includes(name))) {
       if (runtime.stopping) break;
       console.log(`\n▸ ${name}`);
-      if (passed.length || failed.length) {
-        await session.send('Page.navigate', { url: 'about:blank' });
-        await session.send('Storage.clearDataForOrigin', { origin: new URL(url).origin, storageTypes: 'local_storage,indexeddb' });
+      const page = await freshPage({ cdp, port: cdpPort, initScript });
+      // Host reconfiguration hooks also use the current page.
+      session = page.session;
+      try {
         await session.send('Page.navigate', { url });
-        await session.waitFor("!!document.querySelector('.next-app') && window.cc.getChatStreamState().then(s => s.connected)", { timeoutMs: args.timeoutMs });
+        await session.waitFor(`document.readyState === 'complete' && !!document.querySelector('.next-app') && ${connected}`,
+          { timeoutMs: args.timeoutMs, label: name + ' connected to ' + expected });
+        if (await dispatchScenario(name, fn, { ...ctx, session, browserContextId: page.browserContextId })) failed.push(name);
+        else passed.push(name);
+      } finally {
+        try {
+          await session.drainConsole();
+          consoleLines.push(...session.consoleLines);
+        } finally {
+          session = firstPage;
+          await page.close();
+        }
       }
-      if (await dispatchScenario(name, fn, ctx)) failed.push(name); else passed.push(name);
     }
 
     assertNotStopping(runtime);
     fs.writeFileSync(path.join(report.dir, 'chrome.log'), chromeLog.join(''));
     await session.drainConsole();
-    fs.writeFileSync(path.join(report.dir, 'console.log'), (session.consoleLines || []).map((entry) => JSON.stringify(entry)).join('\n'));
+    fs.writeFileSync(path.join(report.dir, 'console.log'), [...consoleLines, ...session.consoleLines].map(entry => JSON.stringify(entry)).join('\n'));
     const verdict = report.write({ url, fixture, daemonPort: daemon && daemon.port, failedScenarios: failed.length, scenarios_passed: passed.length, passed_scenarios: passed, scenarios_failed: failed.length, failed_scenarios: failed });
     console.log(`\n◀ web_gate: ${verdict.status}\n  artifacts: ${report.dir}`);
     return verdict.status === 'PASS' && failed.length === 0 ? 0 : 1;
@@ -829,20 +895,45 @@ function allocateReportDir(now = () => new Date(), root = process.env.PENTACLE_W
   return path.join(fs.mkdtempSync(path.join(root, `${stamp}-`)), 'web_gate');
 }
 
-if (require.main === module) {
+async function main() {
+  process.umask(0o077);
   const args = parseArgs(process.argv.slice(3));
-  const testEnv = { ...process.env, WEB_GATE_DAEMON: daemonPath() };
-  run(args).then(async code => {
-    if (!args.scenarios.length) {
-      try {
-        execFileSync(process.execPath, ['--test', path.join(__dirname, 'web_gate_fixture_env.test.js'),
-          path.join(__dirname, 'web_gate_interrupt.test.js')], {
-          stdio: 'inherit', env: testEnv,
+  bind(process.argv[2], args.candidateCommit);
+  process.env.PYTHONPATH = [daemonPath('services/chat-stream-v2'), daemonPath('services')].join(path.delimiter);
+  const testEnv = { ...process.env, WEB_GATE_DAEMON: daemonPath(), PENTACLE_TEST_BROWSER: resolveChrome({ absolute: true }) };
+  delete testEnv.WEB_GATE_CANDIDATE_COMMIT;
+  const full = !args.scenarios.length;
+  const bootstrap = full || args.scenarios.includes(BOOTSTRAP);
+  args.scenarios = args.scenarios.filter(name => name !== BOOTSTRAP);
+  let code = full || args.scenarios.length ? await run(args) : 0;
+  if (bootstrap) {
+    const out = path.join(allocateReportDir(), BOOTSTRAP);
+    console.log(`▸ ${BOOTSTRAP}  artifacts: ${out}`);
+    try {
+      await withRuntimeDirectory(async directory => {
+        execFileSync(args.python, [path.join(__dirname, 'own_assistant_bootstrap_gate.py'), '--output-dir', out], {
+          stdio: 'inherit', env: { ...testEnv, PENTACLE_RUNTIME_DIR: directory, TMUX_TMPDIR: directory },
         });
+      });
+    } catch { code = 1; }
+  }
+  if (full) {
+    for (const script of ['thread_review_browser.cjs', 'thread_review_focus.cjs', 'question_answer_scroll.cjs']) {
+      try {
+        execFileSync(process.execPath, [path.join(__dirname, script)], { stdio: 'inherit',
+          env: { ...testEnv, REVIEW_BROWSER: testEnv.PENTACLE_TEST_BROWSER, QUESTION_BROWSER: testEnv.PENTACLE_TEST_BROWSER } });
       } catch { code = 1; }
     }
-    process.exit(code);
-  });
+    try {
+      execFileSync(process.execPath, ['--test', '--test-concurrency=1',
+        ...['web_gate_contract.test.js', 'web_gate_fixture_env.test.js', 'next_lanes_slices_wire.test.js', 'next_lanes_updates_wire.test.js',
+          'cleanup_artifact.test.js', 'web_smoke_isolation.test.js', 'web_voice_reload_diagnostics.test.js', 'dashboards_scenario.test.js',
+          'web_gate_interrupt.test.js'].map(file => path.join(__dirname, file))], { stdio: 'inherit', env: testEnv });
+    } catch { code = 1; }
+  }
+  return code;
 }
+
+if (require.main === module) main().then(code => process.exit(code));
 
 module.exports = { run, parseArgs, FIXTURE, startDaemon, writeProfile, freePort, waitForListen, daemonStartupTimeoutMs, onceExit, stopOwnedProcess, stopOwnedGroup, allocateReportDir, resolveChrome, fixtureDaemonEnv };

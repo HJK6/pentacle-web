@@ -1,3 +1,4 @@
+import { acceptedOrigin, decodeThreadOrigin, type OriginEvent, type ThreadOrigin } from './threadOrigins';
 import { decodeChildAgents } from "./daemonUpdates";
 import { dedupeRecentEventsByStream, mergeProgressiveUpdate } from './pentacleEventUtils';
 import {
@@ -1513,6 +1514,9 @@ function reconciledOptimisticEvent(
     ...(serverEvent.reply_to_message_id == null && priorEvent?.reply_to_message_id != null
       ? { reply_to_message_id: priorEvent.reply_to_message_id }
       : {}),
+    ...(serverEvent.reply_to_message_ids == null && priorEvent?.reply_to_message_ids != null
+      ? { reply_to_message_ids: priorEvent.reply_to_message_ids }
+      : {}),
     ...(serverEvent.reply_to_question_id == null && priorEvent?.reply_to_question_id != null
       ? { reply_to_question_id: priorEvent.reply_to_question_id }
       : {}),
@@ -2732,27 +2736,21 @@ export function applyFetchedStreamEvents(
     ...requestedStreamIds,
     ...acceptedIncoming.map((event) => event.stream_id),
   ]);
-  const beforeFingerprints = new Map<string, string>();
-  for (const streamId of acceptedTouchedStreamIds) {
-    beforeFingerprints.set(streamId, streamContentFingerprint(state.events, streamId));
-  }
-
+  const heldByStream = selectPentacleDerivedEventIndex(state).byStream;
   const events = dedupeRecentEventsByStream(
-    [...state.events, ...acceptedIncoming.map(freezeEventInDev)],
+    [...state.events, ...keepUnchangedRows(heldByStream, acceptedIncoming).map(freezeEventInDev)],
     limit,
     uncappedStreamIds(state),
   );
 
   let eventContentVersionByStream = state.eventContentVersionByStream ?? {};
   let mutated = false;
-  for (const streamId of acceptedTouchedStreamIds) {
-    if (streamContentFingerprint(events, streamId) !== beforeFingerprints.get(streamId)) {
-      if (!mutated) {
-        eventContentVersionByStream = { ...eventContentVersionByStream };
-        mutated = true;
-      }
-      eventContentVersionByStream[streamId] = (eventContentVersionByStream[streamId] ?? 0) + 1;
+  for (const streamId of changedStreamIds(acceptedTouchedStreamIds, heldByStream, events)) {
+    if (!mutated) {
+      eventContentVersionByStream = { ...eventContentVersionByStream };
+      mutated = true;
     }
+    eventContentVersionByStream[streamId] = (eventContentVersionByStream[streamId] ?? 0) + 1;
   }
   // Derive the turn phase from the fetched history itself (in-band, event-only)
   // so a turn that started before the detail was opened renders as Working on
@@ -2788,6 +2786,84 @@ export function applyFetchedStreamEvents(
   // no-op.
   if (!mutated && nextWorkingByStream === undefined) return state;
   return observedState;
+}
+
+export type ThreadOriginWithdrawal = { sequences?: ReadonlySet<number>; threadId?: string };
+
+/** Apply only after a live publication or complete history page has passed the
+ * caller's scope and request guards. A null page withdraws the specified
+ * occurrences or thread, defaulting to all loaded rows. */
+export function replaceThreadOrigins(
+  state: PentacleStreamState, streamId: string, page: readonly PentacleEvent[] | null,
+  withdrawal?: ThreadOriginWithdrawal,
+): PentacleStreamState {
+  if (page && !assistantCompositeStreamIds(state.sessions).has(streamId)) return state;
+  const fresh = new Map<number, PentacleEvent>();
+  for (const e of page ?? []) if (e.stream_id === streamId && !e.client_origin) fresh.set(e.daemon_seq, e);
+  const next = new Map<number, ThreadOrigin | undefined>();
+  const loaded = new Map<number, OriginEvent>();
+  const names = new Map<string, {title:string; colorKey?:string}>();
+  for (const event of state.events as readonly OriginEvent[]) {
+    if (event.stream_id !== streamId || event.client_origin) continue;
+    loaded.set(event.daemon_seq, event);
+    const row = fresh.get(event.daemon_seq);
+    if (!page) {
+      const prior = event[acceptedOrigin];
+      const id = withdrawal?.threadId;
+      if (!withdrawal || withdrawal.sequences?.has(event.daemon_seq) ||
+          (prior?.direction === 'from' && prior.threadId === id)) {
+        next.set(event.daemon_seq, undefined);
+      } else if (id && prior?.direction === 'for' && prior.threadIds.includes(id)) {
+        const threadIds = prior.threadIds.filter(key => key !== id);
+        next.set(event.daemon_seq, threadIds.length ? { direction: 'for', threadIds } : undefined);
+      }
+    } else if (row && row.message_id === event.message_id && row.kind === event.kind) {
+      const origin = decodeThreadOrigin(row);
+      next.set(event.daemon_seq, origin);
+      if (origin?.direction === 'from' && origin.title)
+        names.set(origin.threadId, {title:origin.title, colorKey:origin.colorKey});
+    }
+  }
+  let changed = false;
+  const events = state.events.map((event: OriginEvent) => {
+    if (event.stream_id !== streamId || event.client_origin) return event;
+    const prior = event[acceptedOrigin];
+    let origin = next.has(event.daemon_seq) ? next.get(event.daemon_seq) : prior;
+    // A rename applies to every named post with the same proven destination,
+    // including posts outside this window. Never copy a route or a quote.
+    if (origin?.direction === 'from' && origin.title && !next.has(event.daemon_seq)) {
+      const name = names.get(origin.threadId);
+      if (name && (origin.title !== name.title || origin.colorKey !== name.colorKey)) {
+        const { colorKey: _oldColor, ...post } = origin;
+        origin = { ...post, title:name.title, ...(name.colorKey && {colorKey:name.colorKey}) };
+      }
+    }
+    // A parent outside the loaded window is proven by the authorized page.
+    // A loaded parent, including one corrected on another page, must agree.
+    if (origin?.direction === 'from' && origin.parent) {
+      const parent = loaded.get(origin.parent.daemonSeq);
+      const link = parent && (next.has(parent.daemon_seq) ? next.get(parent.daemon_seq) : parent[acceptedOrigin]);
+      if ((!page && withdrawal?.sequences?.has(origin.parent.daemonSeq)) ||
+          (parent && (parent.kind !== 'USER' || parent.message_id !== origin.parent.messageId ||
+            link?.direction !== 'for' || link.threadIds.length !== 1 || link.threadIds[0] !== origin.threadId))) {
+        const { parent: _quote, ...label } = origin;
+        origin = label;
+      }
+    }
+    const hasRaw = event.raw && 'thread_origin' in event.raw;
+    if (!hasRaw && (origin === prior || JSON.stringify(origin) === JSON.stringify(prior))) return event;
+    changed = true;
+    const updated: OriginEvent = { ...event };
+    // Do not leave private quote text in serializable history.
+    if (hasRaw) {
+      updated.raw = { ...event.raw };
+      delete updated.raw.thread_origin;
+    }
+    if (origin) updated[acceptedOrigin] = origin;
+    else delete updated[acceptedOrigin];
+    return freezeEventInDev(updated);
+  });
+  return changed ? replacePentacleEventProjection(state, events) : state;
 }
 
 export function clearPentacleStreamDraft(
@@ -2928,22 +3004,90 @@ export function applyPentacleSnapshotMessage(
     : nextState;
 }
 
-// Cheap per-stream content fingerprint for snapshot/inventory comparison.
-// Uses (count, last-daemon-seq, last-text length) — enough to detect any
-// observable change in the visible transcript without iterating every event.
-function streamContentFingerprint(events: PentacleEvent[], streamId: string): string {
-  let count = 0;
-  let lastSeq: number | undefined;
-  let lastTextLen = 0;
-  let receiptFingerprint = '';
-  for (const item of events) {
-    if (item.stream_id !== streamId) continue;
-    count += 1;
-    lastSeq = Number(item.correlatedDaemonSeq ?? item.daemon_seq);
-    lastTextLen = typeof item.text === 'string' ? item.text.length : 0;
-    receiptFingerprint += `${item.receiptDirectMatch ? 1 : 0}:${String(item.raw?.receipt_state ?? '')}:${String(item.raw?.receipt_delivery ?? '')}|`;
+// How the daemon ends the text of an event too large for one history frame
+// (docs/chat_protocol.md): a shortened copy, never the event itself.
+const OVERSIZED_EVENT_PREVIEW_END = '\n\n[Event truncated for backfill; original retained by daemon.]';
+
+// The text a row shows: a TELL carries it in `raw.peer_payload`.
+function eventBody(event: PentacleEvent): string {
+  const peerPayload = String(event.kind).toUpperCase() === 'TELL' ? event.raw?.peer_payload : undefined;
+  return String((typeof peerPayload === 'string' && peerPayload) || (event.text ?? ''));
+}
+
+function isPreviewOf(event: PentacleEvent, held: PentacleEvent): boolean {
+  const body = eventBody(event);
+  if (!body.endsWith(OVERSIZED_EVENT_PREVIEW_END)) return false;
+  const start = body.slice(0, -OVERSIZED_EVENT_PREVIEW_END.length);
+  const heldBody = eventBody(held);
+  return heldBody.length > start.length && heldBody.startsWith(start)
+    && heldBody !== start + OVERSIZED_EVENT_PREVIEW_END;
+}
+
+// Equal content, in any order of keys; a missing key equals an undefined one.
+function sameContent(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== 'object' || typeof right !== 'object' || !left || !right) return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  return Object.keys(a).every((key) => sameContent(a[key], b[key]))
+    && Object.keys(b).every((key) => key in a || b[key] === undefined);
+}
+
+// The label step (replaceThreadOrigins) reads the evidence from the page and takes it
+// out of the held row, so a page that carries it again says nothing new.
+function withoutTakenOrigin(event: PentacleEvent, held: PentacleEvent): PentacleEvent {
+  if (!event.raw || !('thread_origin' in event.raw) || (held.raw && 'thread_origin' in held.raw)) return event;
+  const { thread_origin: _taken, ...raw } = event.raw;
+  return { ...event, raw };
+}
+
+// Fetched rows as they go into the store: a row that says the same as the held
+// one, or only previews it, is the held one. An event reference that survives
+// means unchanged content, so a page read again changes nothing.
+function keepUnchangedRows(
+  heldByStream: ReadonlyMap<string, readonly PentacleEvent[]>,
+  incoming: readonly PentacleEvent[],
+): PentacleEvent[] {
+  const heldRows = new Map<string, Map<string | null, PentacleEvent | undefined>>();
+  for (const event of incoming) {
+    const rows = heldRows.get(event.stream_id) ?? new Map<string | null, PentacleEvent | undefined>();
+    heldRows.set(event.stream_id, rows.set(liveEventDedupeKey(event), undefined));
   }
-  return `${count}|${lastSeq ?? ''}|${lastTextLen}|${receiptFingerprint}`;
+  for (const [streamId, rows] of heldRows) {
+    for (const event of heldByStream.get(streamId) ?? []) {
+      const key = liveEventDedupeKey(event);
+      if (rows.has(key)) rows.set(key, event);
+    }
+  }
+  return incoming.map((event) => {
+    const held = heldRows.get(event.stream_id)?.get(liveEventDedupeKey(event));
+    return held && (sameContent(withoutTakenOrigin(event, held), held) || isPreviewOf(event, held)) ? held : event;
+  });
+}
+
+// Which of these streams hold an event they did not hold before, or another number of them.
+function changedStreamIds(
+  streamIds: ReadonlySet<string>,
+  heldByStream: ReadonlyMap<string, readonly PentacleEvent[]>,
+  after: readonly PentacleEvent[],
+): Set<string> {
+  const held = new Set<PentacleEvent>();
+  const counts = new Map<string, number>();
+  for (const streamId of streamIds) {
+    const rows = heldByStream.get(streamId) ?? [];
+    for (const event of rows) held.add(event);
+    counts.set(streamId, -rows.length);
+  }
+  const changed = new Set<string>();
+  for (const event of after) {
+    const count = counts.get(event.stream_id);
+    if (count === undefined) continue;
+    counts.set(event.stream_id, count + 1);
+    if (!held.has(event)) changed.add(event.stream_id);
+  }
+  for (const [streamId, difference] of counts) if (difference !== 0) changed.add(streamId);
+  return changed;
 }
 
 // Project the daemon-owned `hosts.stats` frame. The frame is a complete

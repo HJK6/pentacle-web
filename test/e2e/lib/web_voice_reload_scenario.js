@@ -56,13 +56,8 @@ async function webVoiceReloadAfterCommit(ctx) {
   const calls = path.join(runtime.fixtureScratch, 'asr-calls.log');
   const streamId = fixture.streamId;
   const mic = '[data-pane=chat] [data-next-mic]';
-  const reset = () => session.send('Page.navigate', { url: ctx.url });
-  async function open() {
-    await waitFor(ctx, `window.PentacleChatStore?.getState().sessions.some(row => row.stream_id === ${json(streamId)})`, 'chat store ready');
-    await session.click('.chats-button');
-    await session.click(`.popover [data-stream-id="${streamId}"]`);
-    await waitFor(ctx, `document.querySelector('[data-pane=chat] .thread-inner')?.dataset.streamId === ${json(streamId)}`, 'fixture chat open');
-  }
+  const reset = () => require('./real_page').visit(ctx);
+  const open = () => require('./real_page').openChat(ctx, streamId);
   const db = path.join(runtime.fixtureScratch, 'sessions.db');
   const sends = () => Number(execFileSync('sqlite3', ['-readonly', db,
     `SELECT count(DISTINCT request_id) FROM v2_send_receipts WHERE to_stream_id='${streamId}' AND display_text='${TEXT}'`], { encoding: 'utf8' }).trim());
@@ -162,7 +157,8 @@ async function webVoiceReloadAfterCommit(ctx) {
     if (journey.sends !== 1) Object.assign(journey, diagnostic);
     report.ok('reload after the audio reaches the daemon: exactly one send carries the transcript', journey.sends === 1 && journey.asrCalls === 1, journey);
   } finally {
-    try { await diagnose('finally'); } finally { fs.rmSync(release, { force: true }); }
+    // The daemon polls for this marker even if an assertion aborts the journey.
+    try { await diagnose('finally'); } finally { fs.writeFileSync(release, ''); }
   }
 }
 

@@ -203,7 +203,8 @@ async function enterNext(ctx, width = 1440) {
     });
     await ctx.session.send('Page.navigate', { url: new URL('/', ctx.url).href });
     await ctx.session.waitFor(`window.__nextLanesDocumentMarker === ${json(hook.documentMarker)} && !!window.cc && !!window.PentacleChatStore
-      && document.querySelectorAll('.rail-button').length === 7`, { timeoutMs: ctx.timeoutMs });
+      && document.querySelectorAll('.rail-button').length === 7
+      && document.querySelectorAll('.rail-button[aria-label="Threads"]').length === 1`, { timeoutMs: ctx.timeoutMs });
     await ctx.session.eval("document.documentElement.dataset.theme='dark'; localStorage.setItem('pentacle.next.theme','dark'); true");
     await ctx.session.waitFor("window.cc.getChatStreamState().then(s => s.connected === true && (s.sessions || []).length > 0)", { timeoutMs: ctx.timeoutMs });
     await ctx.session.waitFor('typeof window.__nextLanesFrameSink === "function"', { timeoutMs: ctx.timeoutMs });
@@ -282,6 +283,11 @@ function laneDetailVersions(lanes) {
   return byLane;
 }
 
+// A slices read is one member and no goal like a goals read; a hold rule holds it only when it names withSlices.
+function holdsSlicesRead(rule, options) {
+  return !!(rule && rule.withSlices) === !!(options && options.withSlices);
+}
+
 function matchesOptionalGoalId(match, actualGoalId) {
   if (!Object.prototype.hasOwnProperty.call(match || {}, 'goalId')) return true;
   return (match.goalId ?? null) === (actualGoalId ?? null);
@@ -307,6 +313,7 @@ async function installLaneBridge(ctx, { frame = null, versions = {}, failures = 
     };
     const pageLaneDetail = ${pageLaneDetail.toString()};
     const matchesOptionalGoalId = ${matchesOptionalGoalId.toString()};
+    const holdsSlicesRead = ${holdsSlicesRead.toString()};
     function normalizedFrame(frame) {
       const core = window.PentacleChatCore;
       if (!core || typeof core.normalizeWorkLanesInventory !== 'function') throw new Error('production work-lanes normalizer unavailable');
@@ -507,6 +514,7 @@ async function installLaneBridge(ctx, { frame = null, versions = {}, failures = 
       if (!revision) { call.status = 'failed'; call.error = 'lane absent from current synthetic inventory'; throw new Error(call.error); }
       if (control.failures.has(laneId)) { call.status = 'failed'; call.error = 'Synthetic lane detail unavailable'; throw new Error(call.error); }
       const rule = control.holdRules.find(item => item.laneId === laneId && item.remaining > 0
+        && holdsSlicesRead(item, options)
         && (item.membersLimit == null || Number(options.membersLimit) === item.membersLimit)
         && matchesOptionalGoalId(item, options.goalId)
         && (item.revision == null || revision === item.revision));
@@ -769,6 +777,7 @@ module.exports = {
   installFrameHook,
   installLaneBridge,
   laneDetailVersions,
+  holdsSlicesRead,
   matchesOptionalGoalId,
   notificationFor,
   openQuestionList,

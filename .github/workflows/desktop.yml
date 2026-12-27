@@ -86,7 +86,7 @@ jobs:
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" \
             TMUX_TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            DESKTOP_REHEARSAL_REPO="$GITHUB_WORKSPACE" python3 scripts/desktop-release-test.py
+            PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/desktop-browsers" DESKTOP_REHEARSAL_REPO="$GITHUB_WORKSPACE" python3 scripts/desktop-release-test.py
       - if: ${{ !cancelled() }}
         run: env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" node --test scripts/desktop-probe.test.cjs scripts/desktop-probe-integration.test.cjs
       - run: env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" node --test test/e2e/desktop-gate.test.cjs
@@ -177,10 +177,12 @@ jobs:
       - name: Rehearse rollback on macOS
         env:
           DESKTOP_REHEARSAL_REPO: ${{ github.workspace }}
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/desktop-browsers
         run: |
           command -v tmux || brew install tmux
           npm ci
           npm run build:web
+          npx playwright install chromium
           python3 scripts/desktop-release-test.py
       - name: Verify the served identity and native terminal
         if: ${{ !cancelled() }}

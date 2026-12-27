@@ -1,4 +1,9 @@
 root-chat-history
+real-page-live-append
+real-page-host-glyphs
+real-page-report-selection
+real-page-dashboard-catalog
+real-page-hosted-viewer
 multiline-notification-answer
 chat-file-delivery
 web-wrap-paste
@@ -34,6 +39,7 @@ next-picture-narrow
 next-themes-composed
 next-hosted-dashboards
 next-dashboards-design-only
+next-dashboard-links
 next-settings-width
 next-settings-mic
 next-settings-scrollbars
@@ -63,6 +69,7 @@ next-fluid-sides
 next-fluid-boundaries
 next-fluid-phone
 next-home-rail
+next-shell-bridge
 next-chat-card
 next-attachment-thumbnail
 next-lanes-fixed-width
@@ -80,6 +87,8 @@ next-secret-questions
 next-typed-questions-daemon
 next-lanes-root
 next-lanes-projects
+next-lanes-slices
+next-lanes-side-by-side
 next-lanes-drill
 next-lanes-waiting
 next-lanes-stop-layout
@@ -89,6 +98,7 @@ next-question-skip
 next-question-note
 next-question-focus
 next-question-uncertain
+next-lanes-updates
 next-lane-links
 next-lanes-phone
 next-lane-data-recovery

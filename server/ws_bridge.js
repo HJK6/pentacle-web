@@ -20,25 +20,46 @@
 // emits `destroyed`, which is the same signal the adapter already listens for
 // to tear a window's attachments down.
 
+const { isCurrentCommandTimeout } = require('../main/command_timeout');
 const { WEB_LOCAL, WEB_UNSUPPORTED } = require('../main/cc_handlers');
+const { createSessionListEncoder } = require('../main/session_list_changes');
 
 function errorPayload(id, code, message) {
   return { id, ok: false, error: { code, message } };
 }
 
-function publicSessionUsageFrame(frame) {
+// The page shows a chat's newest status update and reads neither its older ones,
+// its usage nor who granted its specs. Together they are over half of the list.
+function browserSessionFrame(frame) {
   if (!frame || typeof frame !== 'object' || !Array.isArray(frame.sessions)) return frame;
   return { ...frame, sessions: frame.sessions.map((row) => {
-    if (!row || typeof row !== 'object' || !row.usage || typeof row.usage !== 'object' || Array.isArray(row.usage)) return row;
-    const { account_binding: _binding, ...usage } = row.usage;
-    return { ...row, usage };
+    if (!row || typeof row !== 'object') return row;
+    const { usage: _usage, spec_binding_provenance: _grants, ...shown } = row;
+    if (row.status_card && typeof row.status_card === 'object') {
+      const { updates: _updates, ...card } = row.status_card;
+      shown.status_card = card;
+    }
+    return shown;
   }) };
 }
 
-function createWsBridge({ table, logger = console } = {}) {
+function createWsBridge({ table, logger = console, authorizeScopedResponse, authorizeThreadOrigins } = {}) {
   const connections = new Map();
   const authorizedSenders = new WeakSet();
+  const encodeSessionList = createSessionListEncoder();
   let nextSenderId = 1;
+
+  // An open tab cannot silently exchange its reader for another namespace.
+  // The authority checks the actual sender again immediately before delivery.
+  function originReader(connection) {
+    const current = authorizeThreadOrigins?.(connection.event);
+    if (typeof current !== 'function') return null;
+    if (current.namespace) {
+      connection.originNamespace ||= current.namespace;
+      if (connection.originNamespace !== current.namespace) return null;
+    }
+    return current;
+  }
 
   function rawSend(socket, payload) {
     try {
@@ -46,6 +67,17 @@ function createWsBridge({ table, logger = console } = {}) {
     } catch {
       logger.warn('[web] send failed');
     }
+  }
+
+  // A tab that missed a list would stay wrong until the next change. Dropping its
+  // socket makes the page reconnect and start with a complete list.
+  function sendList(socket, payload) {
+    const drop = (error) => {
+      if (!error) return;
+      logger.warn('[web] session list send failed');
+      try { if (typeof socket.terminate === 'function') socket.terminate(); else socket.close(); } catch { /* already gone */ }
+    };
+    try { socket.send(JSON.stringify(payload), drop); } catch (error) { drop(error); }
   }
 
   /** Per-connection sender interface used by the shared handlers. */
@@ -75,10 +107,10 @@ function createWsBridge({ table, logger = console } = {}) {
   const bridge = {
     connections,
 
-    addSocket(socket, { micStartAllowed = false } = {}) {
+    addSocket(socket, { micStartAllowed = false, sessionListChanges = false } = {}) {
       const sender = createSender(socket);
       authorizedSenders.add(sender);
-      connections.set(socket, { sender, event: { sender }, micStartAllowed });
+      connections.set(socket, { sender, event: { sender }, micStartAllowed, sessionListChanges, listVersion: null });
       return sender;
     },
 
@@ -136,11 +168,50 @@ function createWsBridge({ table, logger = console } = {}) {
       if (!entry) return rawSend(socket, errorPayload(id, 'unknown_method', `unknown method: ${method}`));
 
       try {
-        const result = await entry.handler(connection.event, ...args);
+        const history = method === 'chat-stream:request-stream-events';
+        const wantsOrigins = history && args[0]?.includeThreadOrigins === true;
+        // The host uses one daemon operator connection for all Web sockets.
+        // Only the requesting, currently authorized Web operator may opt in.
+        const paired = wantsOrigins && args[0].atomicThreadOrigins === true;
+        const originsCurrent = wantsOrigins ? originReader(connection) : null;
+        if (wantsOrigins) args[0] = { ...args[0], includeThreadOrigins: !!originsCurrent, atomicThreadOrigins: paired };
+        let result = await entry.handler(connection.event, ...args);
+        if (history && result && (paired || Object.hasOwn(result, 'originEvents'))) {
+          if (connections.get(socket) !== connection || !authorizedSenders.has(connection.sender)) return undefined;
+          if (!originsCurrent || originsCurrent() !== true) {
+            const { originEvents: _privateOrigins, ...ordinary } = result;
+            result = paired ? { ...ordinary, threadOriginsDenied: true } : ordinary;
+          } else if (paired && originsCurrent.namespace) {
+            result = { ...result, threadOriginNamespace: originsCurrent.namespace };
+          }
+        }
         if (entry.mode === 'send') return undefined;  // fire-and-forget, like ipcRenderer.send
-        const outward = method === 'chat-stream:get-state' ? publicSessionUsageFrame(result) : result;
+        if (method === 'thread-scope:get' || method.startsWith('thread-ledger:')) {
+          if (connections.get(socket) !== connection || !authorizedSenders.has(connection.sender)) return undefined;
+          if (method === 'thread-scope:get' && result?.namespace) connection.originNamespace ||= result.namespace;
+          if (result != null && (typeof authorizeScopedResponse !== 'function'
+            || !authorizeScopedResponse(connection.sender, method, args, result))) {
+            return rawSend(socket, errorPayload(id, 'thread_unavailable', 'Thread scope unavailable'));
+          }
+        }
+        const outward = method === 'chat-stream:get-state' ? browserSessionFrame(result) : result;
         return rawSend(socket, { id, ok: true, result: outward === undefined ? null : outward });
       } catch (error) {
+        if (method === 'thread-scope:get' || method.startsWith('thread-ledger:')) {
+          if (connections.get(socket) !== connection || !authorizedSenders.has(connection.sender)) return undefined;
+          if (method === 'thread-ledger:show' && args[3] === 'refresh'
+            && ['thread_ledger_source_unavailable', 'server_overloaded'].includes(error?.error_code ?? error?.code)
+            && authorizeScopedResponse?.(connection.sender, method, args, null) === true)
+            return rawSend(socket, errorPayload(id, 'thread_read_interrupted', 'Thread read interrupted'));
+          if (method === 'thread-ledger:show' && args[3] === 'refresh'
+            && ['Stream disconnected', 'Chat stream is not connected'].includes(error?.error)
+            && authorizeScopedResponse?.(connection.sender, method, args, null) === true)
+            return rawSend(socket, errorPayload(id, 'disconnected', 'Thread read interrupted'));
+          if ((['thread-ledger:show', 'thread-ledger:timeline', 'thread-ledger:threadSummary', 'thread-ledger:threadSource', 'thread-ledger:threadQuestion'].includes(method))
+            && isCurrentCommandTimeout(error) && authorizeScopedResponse?.(connection.sender, method, args, null) === true)
+            return rawSend(socket, errorPayload(id, 'thread_read_timeout', 'Thread read timed out'));
+          return rawSend(socket, errorPayload(id, 'thread_unavailable', 'Thread unavailable'));
+        }
         if (entry.mode === 'send') return undefined;
         if (method === 'pty:create' && error?.code === 'terminal_limit') {
           return rawSend(socket, errorPayload(id, 'terminal_limit', 'Terminal limit reached'));
@@ -153,8 +224,48 @@ function createWsBridge({ table, logger = console } = {}) {
     /** Push an event to every connected socket. */
     broadcast(event, ...args) {
       const outward = event === 'chat-stream:frame' && ['snapshot', 'session.inventory'].includes(args[0]?.type)
-        ? [publicSessionUsageFrame(args[0]), ...args.slice(1)] : args;
-      for (const socket of connections.keys()) rawSend(socket, { event, args: outward });
+        ? [browserSessionFrame(args[0]), ...args.slice(1)] : args;
+      const list = event === 'chat-stream:frame' && args[0]?.type === 'session.inventory'
+        && [...connections.values()].some(connection => connection.sessionListChanges) ? encodeSessionList(outward[0]) : null;
+      const type = event === 'chat-stream:frame' ? args[0]?.type : undefined;
+      const live = type === 'chat.event' && args[0];
+      let plain;
+      if (live?.event && (live.thread_origins_v1 || Object.hasOwn(live.event.raw || {}, 'thread_origin')
+        || (live.event.raw?.assistant_composite === true && live.event.raw.thread))) {
+        const { thread_origins_v1, threadOriginNamespace, originEvents, ...frame } = live;
+        const { thread_origin, thread, ...raw } = frame.event.raw || {};
+        plain = { ...frame, event: { ...frame.event, raw } };
+      }
+      for (const [socket, connection] of connections) {
+        if (list && connection.sessionListChanges) {
+          const known = list.base !== null && connection.listVersion === list.base;
+          connection.listVersion = list.version;
+          sendList(socket, { event, args: [known ? list.changes : list.full] });
+          continue;
+        }
+        if (plain) {
+          const current = live.thread_origins_v1 === true && live.event.raw?.thread_origin && originReader(connection);
+          if (current && current() === true && connections.get(socket) === connection) {
+            rawSend(socket, { event, args: [{ ...plain, thread_origins_v1: true,
+              event: { ...plain.event, raw: { ...plain.event.raw, thread_origin: live.event.raw.thread_origin } },
+              ...(current.namespace && { threadOriginNamespace: current.namespace }) }] });
+          } else if (connections.get(socket) === connection) {
+            const lost = live.thread_origins_v1 === true && connection.originNamespace;
+            rawSend(socket, { event, args: [lost ? { ...plain, threadOriginsDenied: true } : plain] });
+          }
+          continue;
+        }
+        if (['assistant.thread_origins.changed', 'message.duty'].includes(type)
+          || (type === 'message.summary' && String(args[0].stream_id).startsWith('thread:'))) {
+          const current = originReader(connection);
+          if (typeof current !== 'function' || current() !== true) {
+            if (connection.originNamespace && connections.get(socket) === connection)
+              rawSend(socket, { event, args: [{ threadOriginsDenied: true }] });
+            continue;
+          }
+        }
+        rawSend(socket, { event, args: outward });
+      }
     },
 
     /** Tear every connection down (host shutdown). */

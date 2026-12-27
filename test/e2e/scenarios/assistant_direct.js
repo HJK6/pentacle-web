@@ -111,8 +111,11 @@ async function startDaemon({ artifactsDir, includeReport = false, omitAssistant 
           return events.filter(row => row.daemon_seq < before).slice(-limit);
         };
         const reply = () => send(socket, { type: 'request_stream_events.ok', request_id: msg.request_id,
+          // A complete page can still have older history below its cursor.
+          ...(historyWindow ? { complete: true,
+            session_generation: sessions().find(row => row.stream_id === msg.stream_id)?.session_generation } : { has_more: false }),
           stream_id: msg.stream_id, events: msg.stream_id === targetId ? targetRows() : msg.stream_id === sourceId ? assistantEvents
-            : msg.stream_id === noiseId ? noiseEvents : extraEvents.get(msg.stream_id) || [], has_more: false });
+            : msg.stream_id === noiseId ? noiseEvents : extraEvents.get(msg.stream_id) || [] });
         if (msg.stream_id === targetId && targetHistoryReplyDelayMs > 0) setTimeout(reply, targetHistoryReplyDelayMs);
         else reply();
       } else if (msg.type === 'upload_blob_init') {

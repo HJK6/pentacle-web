@@ -223,21 +223,55 @@ test('a handler returning undefined answers with an explicit null', async () => 
   assert.deepEqual(a.frames, [{ id: 9, ok: true, result: null }]);
 });
 
-for (const surface of ['state', 'inventory']) test(`browser ${surface} omits nested usage account binding while preserving spawn replies`, async () => {
-  const row = { stream_id: 'fixture:seat', usage: { tokens: { output: 3 }, account_binding: { alias: 'fixture' } } };
-  const state = { sessions: [row] };
+for (const surface of ['state', 'inventory']) test(`browser ${surface} omits older status updates, usage and spec grants while preserving spawn replies`, async () => {
+  const row = { stream_id: 'fixture:seat', last_text: 'Done', spec_ids: ['spec_fixture'],
+    status_card: { goal: 'Goal', plan: [{ text: 'Step', status: 'active' }], update: 'Newest', updated_at: '2026-12-23T00:00:00Z',
+      updates: [{ ts: '2026-12-23T00:00:00Z', text: 'Newest' }, { ts: '2026-12-22T00:00:00Z', text: 'Older' }] },
+    usage: { tokens: { output: 3 }, account_binding: { alias: 'fixture' } }, spec_binding_provenance: [{ spec_id: 'spec_fixture' }] };
+  const before = structuredClone(row);
   const { bridge } = makeBridge({ table: {
-    'chat-stream:get-state': { mode: 'invoke', handler: async () => state },
+    'chat-stream:get-state': { mode: 'invoke', handler: async () => ({ sessions: [row, { stream_id: 'fixture:plain', status_card: null }] }) },
     'pty:new-session': { mode: 'invoke', handler: async () => ({ accountBinding: { alias: 'fixture' } }) },
   }});
   const socket = fakeSocket('browser');
   bridge.addSocket(socket);
   await bridge.handleMessage(socket, JSON.stringify({ id: 1, method: 'chat-stream:get-state' }));
-  bridge.broadcast('chat-stream:frame', { type: 'session.inventory', sessions: [row] });
+  bridge.broadcast('chat-stream:frame', { type: 'session.inventory', sessions: [row, { stream_id: 'fixture:plain', status_card: null }] });
   await bridge.handleMessage(socket, JSON.stringify({ id: 2, method: 'pty:new-session' }));
-  const projected = surface === 'state' ? socket.frames[0].result.sessions[0] : socket.frames[1].args[0].sessions[0];
-  assert.equal(projected.usage.account_binding, undefined);
-  assert.equal(socket.frames[0].result.sessions[0].usage.tokens.output, 3);
+  const { sessions } = surface === 'state' ? socket.frames[0].result : socket.frames[1].args[0];
+  assert.deepEqual(sessions, [{ stream_id: 'fixture:seat', last_text: 'Done', spec_ids: ['spec_fixture'],
+    status_card: { goal: 'Goal', plan: [{ text: 'Step', status: 'active' }], update: 'Newest', updated_at: '2026-12-23T00:00:00Z' } },
+  { stream_id: 'fixture:plain', status_card: null }]);
   assert.equal(socket.frames[2].result.accountBinding.alias, 'fixture');
-  assert.equal(row.usage.account_binding.alias, 'fixture');
+  assert.deepEqual(row, before);
+});
+
+test('supplemental thread reads recheck the originating sender namespace on response', async () => {
+  for (const method of ['threadSummary', 'threadSource', 'threadQuestion']) {
+    const rpc = `thread-ledger:${method}`; let release, current = true;
+    const bridge = createWsBridge({ table: { [rpc]: { mode: 'invoke', handler: () => new Promise(resolve => { release = resolve; }) } },
+      logger: { warn() {} }, authorizeScopedResponse: (_sender, name, args) => current && name === rpc && args[0] === 'scope' });
+    const a = fakeSocket('a'), b = fakeSocket('b'); bridge.addSocket(a); bridge.addSocket(b);
+    const pending = bridge.handleMessage(a, JSON.stringify({ id: 1, method: rpc, args: ['scope'] }));
+    current = false; release({ body: 'private source' }); await pending;
+    assert.equal(a.frames[0].ok, false); assert.equal(a.frames[0].error.code, 'thread_unavailable'); assert.deepEqual(b.frames, []);
+    assert.equal(JSON.stringify(a.frames).includes('private source'), false);
+  }
+});
+
+test('an interrupted supplemental show does not report withdrawal to a current reader', async () => {
+  for (const error_code of ['thread_ledger_source_unavailable', 'server_overloaded']) {
+    const method = 'thread-ledger:show';
+    let current = true;
+    const bridge = createWsBridge({table:{[method]:{mode:'invoke',async handler(){throw {error_code};}}},
+      logger:{warn(){}},authorizeScopedResponse:()=>current});
+    const socket = fakeSocket('reader');
+    bridge.addSocket(socket);
+    const send = id => bridge.handleMessage(socket,JSON.stringify({id,method,args:['scope','id','composite_v2','refresh']}));
+    await send(1);
+    assert.equal(socket.frames[0].error.code,'thread_read_interrupted');
+    current = false;
+    await send(2);
+    assert.equal(socket.frames[1].error.code,'thread_unavailable');
+  }
 });

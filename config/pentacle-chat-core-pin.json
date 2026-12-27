@@ -2,12 +2,18 @@
   "schema": 2,
   "representation": "vendored_tree",
   "path": "pentacle-chat-core",
-  "tree": "161493ceacda6a847fc4de29b217db96bc993bdf",
+  "tree": "60b4aec6d29646c8fa9a6dd6f262aff939ae3a36",
   "repository": "HJK6/pentacle",
-  "commit": "d02c27fac9f8cd78f6ea44a1f2eb2adc40c569c1",
-  "upstream_tree": "020eee36237fcb720bf00169f04547638c5c5bfa",
+  "commit": "a7a02288b00fdd616f0a304d4675744bad3435cf",
+  "upstream_tree": "3d3150b3d6609b26b73c0ded65255d1f8582ac23",
   "test_fixtures": [
-    "dashboard_links_v1.json",
+    "chat_video_attachment_v1.json",
+    "dashboard_links_v2.json",
+    "image_echo_bridge_order.json",
+    "summary-fallback-frames.json",
+    "thread-list-preview-v1.json",
+    "thread-wire-v1.json",
+    "trusted_notification_answer_wire.json",
     "work-lanes-inventory.json"
   ]
 }

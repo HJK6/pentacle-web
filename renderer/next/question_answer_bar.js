@@ -3,6 +3,7 @@
 const { icon, make } = require('./question_blocks');
 const model = require('./question_card_model');
 const voice = require('./question_voice');
+const { mountFeedbackChoice } = require('./question_review');
 
 // A design review answered where it is read: the bar under its set in Design. It offers what the review's
 // Questions card offers, the approval or feedback typed or spoken, through the card's own send, with the
@@ -13,7 +14,7 @@ const voice = require('./question_voice');
 // latest listing (`changedAt`).
 const BUSY = { sending: 'Sending answer…', checking: 'Checking answer status…' };
 
-function mountAnswerBar(api, host, item, { source = () => '', origin = 'address', changedAt, latest = () => item, openQuestion, done } = {}) {
+function mountAnswerBar(api, host, item, { source = () => '', origin = 'address', changedAt, approvalReady = () => true, latest = () => item, openQuestion, done } = {}) {
   const { doc } = api;
   // The approval is the question's first option, as the card offers it.
   const approval = () => model.rawOptions(latest().shown)[0];
@@ -35,7 +36,7 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
   // The approval is checked against the facts at the click: a board that has changed since the question was
   // asked refuses it, and the bar shows Open question instead; a feedback draft stays as it is.
   const approve = button(rest, '', 'design-answer-button is-primary design-answer-approve', () => {
-    if (boardChanged()) { paint(); return; }
+    if (!approvalReady() || boardChanged()) { paint(); return; }
     const shown = latest().shown;
     answer('approved', model.optionAnswer(shown, model.rawOptions(shown)[0].value));
   });
@@ -45,6 +46,7 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
 
   // ---- feedback: the box, the mic, Cancel and Send feedback
   const write = make(doc, 'div', 'design-answer-write', bar);
+  const paintChoice = mountFeedbackChoice(api, write, item.id, draftOf, approval);
   const field = make(doc, 'div', 'design-answer-field', write);
   const box = make(doc, 'textarea', 'design-answer-text', field);
   box.rows = 3;
@@ -65,18 +67,17 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
   const dictation = api.dictation();
   const mic = dictation?.supported() ? button(field, '', 'design-answer-mic', () => {
     const rec = recording = feedback();
-    void voice.startRecording(api, item, rec, { isCurrent: same => draftOf().feedback === same, onTick: () => panel.paint(draftOf().feedback) });
+    void api.recordings.start(item.id, rec);
   }) : null;
   mic?.setAttribute('aria-label', 'Speak');
   mic?.appendChild(icon(doc, 'mic', 16));
-  const panel = voice.mountVoicePanel(doc, write, () => { const rec = draftOf().feedback; if (rec) void voice.dropRecording(api, item, rec); });
+  const panel = voice.mountVoicePanel(doc, write, () => api.recordings.end(draftOf().feedback));
   const error = make(doc, 'p', 'design-answer-error', write);
   error.setAttribute('role', 'alert');
   const foot = make(doc, 'div', 'design-answer-foot', write);
   make(doc, 'span', 'design-answer-space', foot);
   button(foot, 'Cancel', 'design-answer-button', () => {
-    const rec = draftOf().feedback;
-    if (voice.live(rec)) void voice.dropRecording(api, item, rec);
+    api.recordings.end(draftOf().feedback);
     writing = false;
     paint();
   });
@@ -85,7 +86,7 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     if (!rec) return;
     if (rec.phase === 'recording') { void sendSpoken(rec); return; }
     if (voice.live(rec)) return;
-    const prepared = model.feedbackAnswer(rec.text);
+    const prepared = model.feedbackAnswer(latest().shown, rec);
     if (prepared) answer('feedback', prepared);
   });
 
@@ -133,10 +134,10 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
 
   // Send feedback while recording: stop, turn it into text, and answer with the typed text and the words.
   async function sendSpoken(rec) {
-    const words = await voice.finishRecording(api, item, rec, same => draftOf().feedback === same);
+    const words = await api.recordings.finish(rec);
     if (!words) return;
-    rec.text = [rec.text.trim(), words].filter(Boolean).join('\n');
-    const prepared = model.feedbackAnswer(rec.text);
+    rec.text = voice.joinWords(rec.text, words);
+    const prepared = model.feedbackAnswer(latest().shown, rec);
     if (prepared) answer('feedback', prepared);
     else api.syncForms(item.id);
   }
@@ -190,7 +191,9 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     receiptTold.textContent = source() ? `${source()} has been told.` : '';
     receiptTold.hidden = !source();
     approve.hidden = changed;
+    approve.disabled = !approvalReady();
     reopen.hidden = !changed;
+    paintChoice();
     const recording = voice.live(rec);
     if (box.value !== (rec?.text ?? '')) box.value = rec?.text ?? '';
     box.parentElement.hidden = recording;
@@ -208,8 +211,7 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     holding: () => !!sent && !finished && !['open', 'not_sent'].includes(state().phase),
     // The bar leaves with its set: a recording it started is cancelled, and the typed words stay in the draft.
     destroy() {
-      const rec = draftOf().feedback;
-      if (rec && rec === recording && voice.live(rec)) void voice.dropRecording(api, item, rec);
+      api.recordings.end(recording);
       bar.remove();
     },
   };

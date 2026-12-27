@@ -108,4 +108,18 @@ function webHealthIdentity(frozen) {
   };
 }
 
-module.exports = { freezeWebDist, computeBuildId, isManifestFile, webHealthIdentity };
+// The host hashes its frozen snapshot once. The release tool independently
+// computes this same digest from the immutable release folder.
+function localBuildEvidence(frozen, app) {
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+  const manifest = Object.fromEntries([...frozen.files.keys()].sort().map(name => [name, digest(frozen.files.get(name))]));
+  for (const name of ['build-commit.json', 'manifest.webmanifest', 'next/index.html', 'next/bundle.js', 'next/report.css']) {
+    if (!manifest[name]) throw new Error('incomplete Web release');
+  }
+  const assets = digest(JSON.stringify(manifest));
+  const server = digest(fs.readFileSync(path.join(app, 'server/index.js')));
+  const startup = digest(JSON.stringify([server, assets]));
+  return { assets, startup, entry: manifest['next/index.html'], bundle: manifest['next/bundle.js'] };
+}
+
+module.exports = { localBuildEvidence, freezeWebDist, computeBuildId, isManifestFile, webHealthIdentity };

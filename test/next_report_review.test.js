@@ -15,7 +15,7 @@ async function setup(t, data = publication(), dictation) {
   const host = $('aside');
   let shown;
   data.notice.question.spec_id = 'spec-a';
-  const control = createQuestions({ document, notifications: [data.notice], storage: null, cc, dictation, buildId: 'build-17',
+  const control = createQuestions({ document, notifications: [data.notice], storage: null, cc, dictation: dictation && { ...dictation, take: () => dictation }, buildId: 'build-17',
     inventory: { lanes: [{ lane_id: 'lane-a', title: 'Fleet', members_total: 1, progress: { members: [{ spec_id: 'spec-a', title: 'Rollout' }] } }] },
     report: { open(key) { shown = key; return host; }, showing: () => shown, close() { shown = null; host.replaceChildren(); } } });
   t.after(() => { control.dispose(); window.close(); });
@@ -274,6 +274,27 @@ test('14, 24, 31: adjacent clicks survive a pending write and a Submit retry use
   await click('[data-section-id="region0"] .rv-check');
   await click('.nq-report-submit');
   assert.notEqual(ids()[2], ids()[0]);
+});
+
+test('a saved final Submit shows its delivery state and retries the existing receipt', async t => {
+  const { $, open, state, click } = await setup(t);
+  await open();
+  await click('.rv-rest');
+  state.submitDelivery = 'pending';
+  await click('.nq-report-submit');
+  let receipt = $('.nq-report-sent');
+  assert.ok(receipt && !receipt.hidden);
+  assert.equal(receipt.textContent, 'Delivery pending');
+  assert.ok($('.nq-report-submit'));
+
+  state.submitDelivery = 'superseded';
+  await click('.nq-report-submit');
+  receipt = $('.nq-report-sent');
+  assert.ok(receipt && !receipt.hidden);
+  assert.equal(receipt.textContent, 'Submission superseded');
+  const ids = state.log.filter(([verb]) => verb === 'assetReviewSubmit').map(([, call]) => call.submit_id);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[1], ids[0]);
 });
 
 test('14, 28, 33: replacing the publication while transcribing cannot send old words to the new report', async t => {

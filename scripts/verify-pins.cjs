@@ -34,7 +34,11 @@ function verify(daemonRoot, upstream) {
     return !file.startsWith('tests/') || chat.test_fixtures.some(name => file === 'tests/fixtures/' + name);
   });
   assert.deepEqual(tree(root), projection);
-  const design = git(root, 'ls-files', 'lib/design_*.cjs').split('\n');
+  // Web adapter tests only consume the first valid daemon catalog.
+  const cases = 'HEAD:test/fixtures/dashboard_catalog/catalog_cases.json';
+  const catalog = JSON.parse(git(daemonRoot, 'show', cases));
+  assert.deepEqual(JSON.parse(git(root, 'show', cases)), { valid: [catalog.valid[0]] });
+  const design = git(root, 'ls-files', 'lib/design_*').split('\n');
   assert.ok(design.includes('lib/design_verify_worker.cjs'));
   for (const file of design) assert.equal(git(root, 'rev-parse', 'HEAD:' + file), git(upstream, 'rev-parse', 'HEAD:' + file), file);
   const lock = require('../package-lock.json').packages;
