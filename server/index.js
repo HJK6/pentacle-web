@@ -510,6 +510,9 @@ async function startHost(args, snapshot, desktop, terminal = process) {
   // Freeze the served dist and derive the build id once, before any request.
   const frozen = snapshot ?? freezeWebDist(WEB_DIST);
   let bridge, threadScope, localPair;
+  const viewers = createOperatorViewer(args.operatorLogin);
+  const identityAuth = auth?.mode === 'tailscale';
+  const senderViewers = new WeakMap();
   const ccHandlers = createCcHandlers({ CONFIG, chatStreamClient,
     authorizeLaneShow: sender => bridge?.isAuthorizedSender(sender) === true,
     hostedDashboardAuthMode: hostedDashboardAuthMode(auth),
@@ -519,7 +522,9 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     terminalOptions: { maxPtysPerConnection: MAX_PTYS_PER_CONNECTION } });
   const collector = createCollector();
   const stopTerminals = ccHandlers.register(collector);
-  bridge = createWsBridge({ table: collector.table, authorizeScopedResponse: (sender, method, args, result) =>
+  bridge = createWsBridge({ table: collector.table,
+    dashboardViewer: sender => viewers.isOperator(senderViewers.get(sender)),
+    authorizeScopedResponse: (sender, method, args, result) =>
     threadScope?.isCurrent(sender, method === 'thread-scope:get' ? result?.namespace : args[0]) === true,
     authorizeThreadOrigins(event) {
       const scope = threadScope?.get(event);
@@ -543,8 +548,6 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     log: (line) => console.warn(line),
   });
   const designs = createDesignRoutes({ libraryRoot: CONFIG.dashboards?.designLibraryRoot || process.env.PENTACLE_DESIGN_LIBRARY_ROOT || null, pollMs: CONFIG.dashboards?.designLibraryPollMs, sweepMs: CONFIG.dashboards?.designLibrarySweepMs });
-  const viewers = createOperatorViewer(args.operatorLogin);
-  const identityAuth = auth?.mode === 'tailscale';
   const localEvidence = identityAuth && desktop?.config.readback === 'local'
     ? localBuildEvidence(frozen, ROOT) : null;
   // Aggregate only, with no request, viewer or message data. Bound output
@@ -568,7 +571,6 @@ async function startHost(args, snapshot, desktop, terminal = process) {
       pendingCounts.unref();
     }
   }
-  const senderViewers = new WeakMap();
   // The CLI selected the profile through the validated descriptor. Only the
   // embedded fixture host can select one through PENTACLE_CONFIG.
   const configuredPath = desktop?.config.profile ?? process.env.PENTACLE_CONFIG;
