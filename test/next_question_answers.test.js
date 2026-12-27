@@ -50,23 +50,34 @@ test('a free-text question takes only typed words, sends them once as a resolved
   assert.deepEqual(s.calls, [['notice-typed', 'resolved', { text: 'typed result', submit: true }]]);
 });
 
-test('a text field is offered only where the question allows it; Send waits for a choice and typed words may go alone', async t => {
-  const s = open(t, [notice('closed'), notice('custom', { allow_custom: true })]);
-  const closed = s.row('closed');
-  assert.equal(closed.querySelector('textarea'), null);
-  assert.equal(closed.querySelector('.next-question-skip'), null);
-  assert.equal(closed.querySelector('.next-question-option-description').textContent, 'First option');
-  assert.equal(closed.querySelector('.next-question-send').disabled, true);
-  closed.querySelectorAll('.next-question-option')[1].click();
-  assert.equal(closed.querySelector('.next-question-send').disabled, false);
-  closed.querySelector('.next-question-send').click();
+test('an unreadable secret card never falls back to a text field', t => {
+  const s = open(t, [notice('secret', { card: { subkind: 'secret' } })]);
+  assert.equal(s.row('secret').querySelector('textarea'), null);
+});
+
+test('legacy choices allow words without Skip, and Send waits for a choice or typed words', async t => {
+  const s = open(t, [notice('legacy'), notice('custom', { allow_custom: true })]);
+  const legacy = s.row('legacy');
+  const field = legacy.querySelector('textarea');
+  const send = legacy.querySelector('.next-question-send');
+  assert.equal(legacy.querySelector('.next-question-skip'), null);
+  assert.equal(legacy.querySelector('.next-question-option-description').textContent, 'First option');
+  assert.equal(send.disabled, true);
+  s.type(field, 'another answer');
+  assert.equal(send.disabled, false);
+  s.type(field, '');
+  assert.equal(send.disabled, true);
+  legacy.querySelectorAll('.next-question-option')[1].click();
+  assert.equal(send.disabled, false);
+  send.click();
 
   const custom = s.row('custom');
+  assert.ok(custom.querySelector('.next-question-skip'));
   s.type(custom.querySelector('textarea'), 'custom only');
   custom.querySelector('.next-question-send').click();
   await flush();
   assert.deepEqual(s.calls, [
-    ['notice-closed', 'yes_no', { selections: ['beta'], submit: true }],
+    ['notice-legacy', 'yes_no', { selections: ['beta'], submit: true }],
     ['notice-custom', 'yes_no', { custom_text: 'custom only', submit: true }],
   ]);
 });

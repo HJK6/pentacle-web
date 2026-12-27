@@ -177,7 +177,7 @@ function loadGate(t, failure) {
     './lib/real_page_context': { freshPage: async () => ({ session: session('scenario'), async close() {} }) },
     './lib/next_linked_chat': { installLinkedChatFixture() {} },
     './lib/cross_origin_scenario': { REBIND_HOST: 'synthetic.invalid' },
-    './lib/web_scenarios': { SCENARIOS: [['synthetic-restart', async ctx => {
+    './lib/web_scenarios': { scenarioBatches: scenarios => [scenarios], SCENARIOS: [['synthetic-restart', async ctx => {
       assert.equal(ctx.modelerFixtureUrl, modelerUrl);
       assert.equal(ctx.catalog.fixture, catalog);
       if (!failure) await exerciseHistoryChild(ctx);

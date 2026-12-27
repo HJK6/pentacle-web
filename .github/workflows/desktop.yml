@@ -80,7 +80,7 @@ jobs:
         run: |
           env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" \
             TMUX_TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" XDG_CONFIG_HOME="$RUNNER_TEMP/desktop-unit/home/.config" \
-            PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/desktop-browsers" PYTHONPATH="$GITHUB_WORKSPACE/daemon-oracle/services/chat-stream-v2:$GITHUB_WORKSPACE/daemon-oracle/services" CI=true npm test
+            PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/desktop-browsers" WEB_GATE_DAEMON="$GITHUB_WORKSPACE/daemon-oracle" PYTHONPATH="$GITHUB_WORKSPACE/daemon-oracle/services/chat-stream-v2:$GITHUB_WORKSPACE/daemon-oracle/services" CI=true npm test
       - run: env -i PATH="$PATH" HOME="$RUNNER_TEMP/desktop-unit/home" TMPDIR="$RUNNER_TEMP/desktop-unit/tmp" PENTACLE_RUNTIME_DIR="$RUNNER_TEMP/desktop-unit/runtime" node --test test/desktop_config.test.js test/desktop_version_states.test.js
       - name: Off-machine release rehearsal
         run: |

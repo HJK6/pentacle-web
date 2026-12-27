@@ -27,7 +27,7 @@ async function start() {
   });
   const retainedHistory = [createEvent(stream, 1, 'ASSIST_TEXT', 'Synthetic retained history')];
   const sessions = [[stream, 'release-probe'], [sendStream, sendName]].map(([stream_id, session_name]) => ({
-    stream_id, session_name, host: 'local', provider: 'codex', session_kind: 'ordinary',
+    stream_id, session_name, host: 'local', provider: 'codex', session_kind: 'ordinary', visibility: 'default',
   }));
   const { dir } = await revision(root);
   publishRevision({ dir, library: path.join(root, 'design') });
@@ -66,7 +66,7 @@ async function start() {
         const receipt_id = 'rehearsal-send-receipt';
         sendHistory.push(
           { ...createEvent(sendStream, 2, 'USER', text), request_id, optimistic_id, receipt_id },
-          createEvent(sendStream, 3, 'ASSIST_TEXT', 'Synthetic rehearsal reply'),
+          createEvent(sendStream, 3, 'ASSIST_TEXT', 'Synthetic rehearsal reply: ' + text),
         );
         send({ type: 'send.result', request_id, receipt_id, host: 'local', session_name,
           to_stream_id: sendStream, delivery: 'landed', submission_confirmed: true });

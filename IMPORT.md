@@ -44,7 +44,7 @@ python -m pip install -r "$DAEMON/services/chat-stream-v2/requirements.txt"
 npm ci --prefix "$DAEMON" --ignore-scripts
 npx playwright install chromium
 node scripts/verify-pins.cjs "$DAEMON"
-PYTHONPATH="$DAEMON/services/chat-stream-v2:$DAEMON/services" npm test
+WEB_GATE_DAEMON="$DAEMON" PYTHONPATH="$DAEMON/services/chat-stream-v2:$DAEMON/services" npm test
 node --test test/desktop_config.test.js test/desktop_version_states.test.js \
   test/e2e/desktop-gate.test.cjs scripts/desktop-probe.test.cjs scripts/desktop-probe-integration.test.cjs
 PENTACLE_WEB_GATE_REPORT_ROOT="$REPORTS" node test/e2e/web_gate.js "$DAEMON"

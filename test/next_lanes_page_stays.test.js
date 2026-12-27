@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { bind, daemonPath } = require('./e2e/lib/daemon_checkout');
 const { JSDOM } = require('jsdom');
 const { mountLanesCard } = require('../renderer/next/lanes');
 const { createLaneReads } = require('../renderer/next/lane_reads');
@@ -21,7 +21,8 @@ const QUESTION_SPEC = 'spec-harbour-10'; // past the inventory's eight-item prev
 const TYPED = 'Raise the north rail';
 const SAID = 'and paint the bollards';
 
-const FIXTURE = path.join(__dirname, '..', 'services', 'chat-stream-v2', 'tests', 'fixtures', 'typed_cards_v1.json');
+bind(process.env.WEB_GATE_DAEMON);
+const FIXTURE = daemonPath('services', 'chat-stream-v2', 'tests', 'fixtures', 'typed_cards_v1.json');
 const REVIEW = JSON.parse(fs.readFileSync(FIXTURE, 'utf8')).cards.find(card => card.id === 'review');
 const SHA = n => String(n).repeat(64).slice(0, 64);
 

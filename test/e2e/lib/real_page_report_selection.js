@@ -32,18 +32,36 @@ async function realPageReportSelection(ctx) {
   const capture = await session.send('Page.addScriptToEvaluateOnNewDocument', { source:
     '(() => { const Native = window.WebSocket; window.WebSocket = class extends Native { constructor(...args) { super(...args); window.__selectionSocket = this; } }; })()' });
   const mouse = (type, at, buttons) => session.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', buttons, clickCount: 1 });
-  const point = (block, offset) => session.eval(`(() => {
-    const text = document.querySelector(${json(part(block) + ' p')}).firstChild;
-    const range = document.createRange(); range.setStart(text, ${offset}); range.setEnd(text, ${offset} + 1);
-    const box = range.getBoundingClientRect();
-    return { x: box.left + 1, y: box.top + box.height / 2 };
-  })()`);
+  // DOM presence can precede the first paint and the final font metrics.
+  // Measure both endpoints together and verify the actual Chromium hit targets.
+  const points = (from, start, to, end) => wait(`(async () => {
+    await document.fonts.ready;
+    const paint = () => new Promise(resolve => requestAnimationFrame(() => resolve()));
+    const measure = () => ${json([[part(from) + ' p', start], [part(to) + ' p', end]])}.map(([selector, offset]) => {
+      const text = document.querySelector(selector)?.firstChild;
+      if (!text || text.nodeType !== Node.TEXT_NODE) return null;
+      const range = document.createRange();
+      range.setStart(text, offset); range.setEnd(text, offset + 1);
+      const box = range.getBoundingClientRect();
+      const x = box.left + Math.min(1, box.width / 4), y = box.top + box.height / 2;
+      const hit = document.caretRangeFromPoint(x, y);
+      return hit?.startContainer === text && hit.startOffset === offset ? { x, y } : null;
+    });
+    await paint();
+    const first = measure();
+    await paint();
+    const second = measure();
+    return second.every(Boolean) && JSON.stringify(first) === JSON.stringify(second) && second;
+  })()`, 'stable report text under both pointer positions');
   const selected = () => session.eval('getSelection().toString()');
   const clear = () => session.eval('getSelection().removeAllRanges()');
   async function drag(from, start, to, end) {
-    const a = await point(from, start), b = await point(to, end);
+    const [a, b] = await points(from, start, to, end);
+    await mouse('mouseMoved', a, 0);
     await mouse('mousePressed', a, 1);
+    await mouse('mouseMoved', { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 1);
     await mouse('mouseMoved', b, 1);
+    await session.eval('new Promise(resolve => requestAnimationFrame(() => resolve(true)))');
     const held = await selected();
     await mouse('mouseReleased', b, 0);
     return { held, released: await selected(), panel: await session.eval("!!document.querySelector('.report-body .slot-asset-report-panel.is-open')") };

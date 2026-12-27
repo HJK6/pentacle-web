@@ -71,10 +71,11 @@ test('a send still uploading is not repeated, and finishing it keeps newer text 
   await until(() => u.sent.length === 1, 'the send');
   await flush();
   assert.deepEqual(u.sent[0].slice(0, 2), ['fixture:a', 'first message']);
+  assert.deepEqual(u.sent[0][2].map(image => image.name), ['one.png']);
   assert.equal(u.$('textarea').value, 'for the other chat');
   assert.equal(u.drafts.get('fixture:b').text, 'for the other chat');
   assert.equal(u.drafts.get('fixture:a').text, 'written while uploading');
-  assert.deepEqual(u.drafts.get('fixture:a').attachments, [], 'the sent image left its draft');
+  assert.deepEqual(u.drafts.get('fixture:a').pictures.items, [], 'the sent image left its draft');
 });
 
 test('an image still being read when the chat changes never reaches the other chat', async t => {
@@ -84,10 +85,12 @@ test('an image still being read when the chat changes never reaches the other ch
   await until(() => u.decoding.length === 1, 'the decode');
   await u.open('fixture:b');
   u.decoding.splice(0).forEach(done => done());
-  for (let i = 0; i < 6; i++) await flush();
+  await until(() => !u.drafts.get('fixture:a').pictures.reading(), 'the original chat to finish reading');
   assert.deepEqual(u.names(), []);
-  assert.deepEqual(u.drafts.get('fixture:b').attachments, []);
+  assert.deepEqual(u.drafts.get('fixture:b').pictures.items, []);
   assert.equal(u.$('.next-composer-error').hidden, true);
+  await u.open('fixture:a');
+  assert.deepEqual(u.names(), ['late.png']);
 });
 
 test('pasted images keep their order once each, later pastes add, and other clipboard content is left alone', async t => {

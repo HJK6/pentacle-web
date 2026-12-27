@@ -740,7 +740,8 @@ test('a history row that names no chat is left out and logged once, and the read
   assert.equal(sent.length, 124);
   assert.ok(sent.every(event => event.stream_id === 'stream-a'));
   assert.equal(warned.length, 1);
-  assert.match(warned[0], /stream-a 100$/);
+  // Neither the chat identity nor its cursor belongs in diagnostic output.
+  assert.equal(warned[0], '[ChatStream] history rows without a chat are left out');
 });
 
 test('a history read below zero has no bound, for the daemon and for the check of its answer', async (t) => {

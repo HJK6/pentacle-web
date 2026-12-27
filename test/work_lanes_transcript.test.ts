@@ -17,7 +17,9 @@ function load(extra: unknown[] = []) {
     stream_id: STREAM, host: 'home', provider: 'composite', session_name: 'assistant', session_kind: 'assistant_composite',
     visibility: 'visible', last_event_at: '2026-10-07T19:00:00.000Z',
   }] } as never);
-  for (const wire of [...fixture.lane_update_events, ...extra] as any[]) store.applyFrame(wire);
+  // The fixture groups kinds. A live row older than the first held row is left for history paging.
+  const live = [...fixture.lane_update_events].sort((a, b) => a.event.daemon_seq - b.event.daemon_seq);
+  for (const wire of [...live, ...extra] as any[]) store.applyFrame(wire);
   return store;
 }
 
@@ -59,12 +61,15 @@ test('lane_update text is escaped; ordinary assistant publications are unchanged
   evil.event.raw.lane_update.title = '<script>x()</script>';
   const prose = { type: 'chat.event', event: { ...fixture.lane_update_events[0].event, message_id: 'publication:plain-1',
     publish_kind: 'prose', text: 'Plain published prose', raw: { publish_kind: 'prose' }, daemon_seq: 2000 } };
-  const store = load([evil, prose]);
+  const store = load([prose, evil]);
   const detail = store.selectSessionDetail(STREAM, { visibleCount: 50, includeDraft: false })!;
   const html = renderTranscriptTimelineHtml(detail, CHROME, {});
   assert.doesNotMatch(html, /<img src=x|<script>/);
   const doc = new JSDOM(`<div>${html}</div>`).window.document;
   assert.equal(doc.querySelectorAll('.slot-chat-lane-update').length, 7);
+  const card = doc.querySelector('.slot-chat-lane-update[data-update-id="lane-update:wl-x:evil"]')!;
+  assert.equal(card.querySelector('.lane-update-summary')!.textContent, evil.event.raw.lane_update.summary);
+  assert.equal(card.querySelector('.lane-update-title')!.textContent, evil.event.raw.lane_update.title);
   assert.match(doc.body.textContent!, /Plain published prose/);
 });
 

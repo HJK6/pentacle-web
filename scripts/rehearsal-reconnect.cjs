@@ -14,7 +14,7 @@ const retainedStream = 'local:release-probe';
 const sendStream = 'local:release-send';
 const sendText = 'Synthetic rehearsal request';
 const retainedRows = [[1, 'ASSIST_TEXT', 'Synthetic retained history']];
-const sendRows = [[2, 'USER', sendText], [3, 'ASSIST_TEXT', 'Synthetic rehearsal reply']];
+const sendRows = [[2, 'USER', sendText], [3, 'ASSIST_TEXT', 'Synthetic rehearsal reply: ' + sendText]];
 const browserWait = { polling: 200, timeout: 9000 };
 let proofStage = 'startup';
 
@@ -49,53 +49,117 @@ async function freshConnection(page, original, origin, epoch, build) {
   }
 }
 
-async function openChat(page, streamId) {
+async function openChat(page, streamId, stage) {
+  proofStage = stage + ':inventory';
   await page.waitForFunction(id =>
     window.PentacleChatStore?.getState().sessions.some(row => row.stream_id === id), streamId, browserWait);
   // Reuse the browser gate's read-side fixture to open the real Questions
   // chat link. The send and history still cross the browser and host bridge.
   const pane = page.locator(chatPane(streamId));
+  proofStage = stage + ':link';
   if (!await pane.isVisible()) await page.evaluate(id => window.__fixtureOpenLinkedChat(id), streamId);
+  proofStage = stage + ':pane';
   await pane.waitFor({ state: 'visible' });
   return pane;
 }
 
-async function renderedHistory(page, streamId, expected) {
-  await page.waitForFunction(({ selector, streamId, expected }) => {
-    const pane = document.querySelector(selector);
-    if (!pane) return false;
-    const events = window.PentacleChatStore.getState().events
-      .filter(event => event.stream_id === streamId && ['USER', 'ASSIST_TEXT'].includes(event.kind));
-    if (events.length !== expected.length) return false;
-    const rows = [...pane.querySelectorAll('article.slot-chat-row')];
-    return expected.every(([seq, kind, text], i) => {
-      const event = events[i];
-      return event.daemon_seq === seq && event.message_id === 'rehearsal-' + seq &&
-        event.kind === kind && event.text === text &&
-        (kind !== 'USER' || (typeof event.request_id === 'string' && event.request_id &&
-          typeof event.optimistic_id === 'string' && event.optimistic_id &&
-          event.receipt_id === 'rehearsal-send-receipt')) &&
-        rows.filter(row => row.textContent.includes(text)).length === 1;
-    });
-  }, { selector: chatPane(streamId), streamId, expected }, browserWait);
+function historyState({ selector, streamId, expected, check }) {
+  const state = window.PentacleChatStore?.getState();
+  const events = (state?.events || []).filter(event => event.stream_id === streamId);
+  const messages = events.filter(event => ['USER', 'ASSIST_TEXT'].includes(event.kind));
+  const sequenceMatches = expected.filter(([seq], i) =>
+    (messages[i]?.correlatedDaemonSeq ?? messages[i]?.daemon_seq) === seq).length;
+  const identityMatches = expected.filter(([seq], i) =>
+    messages[i]?.message_id === 'rehearsal-' + seq).length;
+  const contentMatches = expected.filter(([, kind, text], i) =>
+    messages[i]?.kind === kind && messages[i].text === text).length;
+  const receiptMatches = expected.filter(([, kind], i) => {
+    const event = messages[i];
+    return kind === 'USER' && typeof event?.request_id === 'string' && event.request_id &&
+      typeof event.optimistic_id === 'string' && event.optimistic_id &&
+      event.receipt_id === 'rehearsal-send-receipt';
+  }).length;
+  const expectedReceipts = expected.filter(([, kind]) => kind === 'USER').length;
+  if (check === 'store') {
+    return messages.length === expected.length && sequenceMatches === expected.length &&
+      identityMatches === expected.length && contentMatches === expected.length &&
+      receiptMatches === expectedReceipts;
+  }
+
+  const pane = document.querySelector(selector);
+  const rows = [...(pane?.querySelectorAll('.thread-inner article.slot-chat-row') || [])];
+  const userRows = rows.filter(row => row.classList.contains('is-user'));
+  const assistantRows = rows.filter(row => row.querySelector('.slot-chat-assistant-card'));
+  const markerMatches = expected.filter(([, kind, text]) => {
+    // The assistant reply also quotes the input. Count each marker only in
+    // the transcript row for its own role.
+    const candidates = kind === 'USER' ? userRows : assistantRows;
+    return candidates.filter(row => row.textContent.includes(text)).length === 1;
+  }).length;
+  if (check === 'render') {
+    return !!pane && userRows.length + assistantRows.length === expected.length &&
+      markerMatches === expected.length;
+  }
+  return {
+    matchingSessions: (state?.sessions || []).filter(row => row.stream_id === streamId).length,
+    linkHandlers: Number(typeof window.__fixtureOpenLinkedChat === 'function'),
+    questionsFaces: document.querySelectorAll('.questions-face').length,
+    selectedPanes: document.querySelectorAll(selector).length,
+    visiblePanes: Number(!!pane?.getClientRects().length),
+    streamRows: events.length,
+    messageRows: messages.length,
+    sequenceMatches,
+    identityMatches,
+    contentMatches,
+    receiptMatches,
+    transcriptRows: rows.length,
+    userRows: userRows.length,
+    assistantRows: assistantRows.length,
+    markerMatches,
+  };
 }
 
-async function readHistory(page, streamId, expected) {
-  await openChat(page, streamId);
-  const read = await page.evaluate(id =>
-    window.cc.requestStreamEvents({ streamId: id, limit: 8 }), streamId);
-  if (read?.ok !== true || read.stream_id !== streamId || !read.complete ||
-      read.received !== expected.length) throw new Error('history read');
-  await renderedHistory(page, streamId, expected);
-}
-
-async function sendOnce(page) {
-  const pane = await openChat(page, sendStream);
-  const message = pane.locator('[data-next-message]');
-  await message.focus();
-  await page.keyboard.insertText(sendText);
-  await pane.locator('[data-next-send]').click();
-  await renderedHistory(page, sendStream, sendRows);
+async function verifyHistory(page, streamId, expected, stage, { send = false } = {}) {
+  const args = { selector: chatPane(streamId), streamId, expected };
+  let replyCounts = {};
+  try {
+    const pane = await openChat(page, streamId, stage);
+    if (send) {
+      proofStage = stage + ':composer';
+      await pane.locator('[data-next-message]').focus();
+      await page.keyboard.insertText(sendText);
+      proofStage = stage + ':click';
+      await pane.locator('[data-next-send]').click();
+    } else {
+      proofStage = stage + ':request';
+      replyCounts = await page.evaluate(async id => {
+        const reply = await window.cc.requestStreamEvents({ streamId: id, limit: 8 });
+        const hasRowCount = Number.isSafeInteger(reply?.received) && reply.received >= 0;
+        return {
+          successfulReplies: Number(reply?.ok === true),
+          matchingReplyStreams: Number(reply?.stream_id === id),
+          completeReplies: Number(reply?.complete === true),
+          rowCountsPresent: Number(hasRowCount),
+          receivedRows: hasRowCount ? reply.received : 0,
+        };
+      }, streamId);
+      proofStage = stage + ':response';
+      if (replyCounts.successfulReplies !== 1 || replyCounts.matchingReplyStreams !== 1 ||
+          replyCounts.completeReplies !== 1 || replyCounts.rowCountsPresent !== 1 ||
+          replyCounts.receivedRows !== expected.length) {
+        throw new Error('history read');
+      }
+    }
+    proofStage = stage + ':store';
+    await page.waitForFunction(historyState, { ...args, check: 'store' }, browserWait);
+    proofStage = stage + ':render';
+    await page.waitForFunction(historyState, { ...args, check: 'render' }, browserWait);
+  } catch (error) {
+    const counts = await page.evaluate(historyState, { ...args, check: 'counts' }).catch(() => ({}));
+    process.stderr.write('history-counts ' +
+      JSON.stringify({ expectedRows: expected.length, ...replyCounts, ...counts }) + '\n');
+    throw error;
+  }
 }
 
 async function checkDashboard(page) {
@@ -158,12 +222,11 @@ async function main() {
       }
       const build = checkpoint === 'initial' || checkpoint === 'restored' ? previousBuild : candidate;
       epoch = await freshConnection(page, original, origin, epoch, build);
-      proofStage = checkpoint + ':retained-history';
-      await readHistory(page, retainedStream, retainedRows);
-      proofStage = checkpoint + ':send';
-      if (checkpoint === 'switched') await sendOnce(page);
-      proofStage = checkpoint + ':send-history';
-      await readHistory(page, sendStream, checkpoint === 'initial' ? [] : sendRows);
+      await verifyHistory(page, retainedStream, retainedRows, checkpoint + ':retained-history');
+      if (checkpoint === 'switched') {
+        await verifyHistory(page, sendStream, sendRows, checkpoint + ':send', { send: true });
+      }
+      await verifyHistory(page, sendStream, checkpoint === 'initial' ? [] : sendRows, checkpoint + ':send-history');
       proofStage = checkpoint + ':dashboard';
       if (checkpoint === 'switched') await checkDashboard(page);
       proofStage = checkpoint + ':document';
@@ -179,10 +242,8 @@ async function main() {
         }
         const reloaded = await page.evaluateHandle(() => document);
         await freshConnection(page, reloaded, origin, 0, previousBuild);
-        proofStage = 'reload:retained-history';
-        await readHistory(page, retainedStream, retainedRows);
-        proofStage = 'reload:send-history';
-        await readHistory(page, sendStream, sendRows);
+        await verifyHistory(page, retainedStream, retainedRows, 'reload:retained-history');
+        await verifyHistory(page, sendStream, sendRows, 'reload:send-history');
         proofStage = 'reload:dashboard';
         await checkDashboard(page);
         await reloaded.dispose();

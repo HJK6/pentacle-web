@@ -32,6 +32,10 @@ The release owner coordinates the web, phone, Threads and daemon windows with th
 
 Use a fresh private transaction directory outside both releases and served data. Set `HOST_CONFIG` to its absolute, canonical JSON file. Use owner-only directories (0700), files (0600) and no symlinks. Keep the existing executable profile untouched. Supply a release-local data-only mapping for the new host, outside the immutable app, using the existing separate credential. Use `module.exports = <JSON>;` with `chatStream.url` naming the existing local daemon by IPv4 loopback and port, `chatStream.tokenPath` naming the separate credential, and `dashboards.catalogRoot` and `dashboards.designLibraryRoot` naming the existing data directories. Keep private server modules outside served data. Never copy these inputs into Git, the package or public evidence.
 
+For an existing Threads binding, keep the mapping beside the original profile in its private 0700 directory. The host looks for `thread-storage-scope.v1.json` beside the selected profile. Leave that file untouched. A new directory can silently disconnect Threads from its saved data. If the existing directory cannot safely hold the mapping, stop for an owner decision.
+
+Before switching, compare both releases with their actual app roots, profile paths and the same sole operator. Require the scope readers to return the same nonempty namespace. Two missing results fail the check. Verify the active namespace against that baseline after the switch, after a restart and after restoration. Keep the comparison private and report only whether it passed. Stop before activation or restore the previous release if the check fails.
+
 The JSON combines the validated host settings with deployment metadata.
 
 | Fields | Required values |
@@ -136,7 +140,7 @@ python3 scripts/desktop-release.py prepare "$HOST_CONFIG" "$OLD_SHA" "$WEB_SHA"
 
 Staging uses a fresh Git archive in `<release_root>/<WEB_SHA>-web/app`, writes `build-sha.txt` before installing the lockfile, builds and tests native PTY, verifies the build commit, writes the asset manifest beside the app and removes write permissions. Never reuse a partial directory. Preparation validates the candidate and maps the current server arguments to `--config` only if the descriptor and reviewed input digests agree. It removes the legacy `PENTACLE_CONFIG` from the candidate, preserving unrelated environment entries and plist keys. The saved original retains its own profile and arguments for recovery.
 
-Inspect the private `staged.json`, `transaction.json` and executable `put-back` beside the config. The transaction contains the exact previous plist, both tree fingerprints, external input fingerprints, loaded descriptor digest, listener owner and PID, health, asset hashes and daemon welcome identity. Keep the entire journal private. Never use an old transaction for another release.
+Inspect the private `staged.json`, `transaction.json` and executable `put-back` beside the config. The transaction contains the exact previous plist, both tree fingerprints, external input fingerprints, loaded descriptor digest, listener owner and PID, and asset hashes. Signed-in verification also records health and daemon welcome identity. Local verification records the anonymous refusal and local process checks. Keep the entire journal private. Never use an old transaction for another release.
 
 ## Switch and verify
 

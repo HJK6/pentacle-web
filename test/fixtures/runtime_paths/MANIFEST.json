@@ -12,7 +12,7 @@
       "path": "test/web_runtime_directory.test.js",
       "synthetic": true,
       "contains_real_traffic": false,
-      "sha256": "d28e409d23f913ffdfc105998254ef2fea81465b82b1d59b60f11f4378858474",
+      "sha256": "dfb2820ff30bade4aa8c4540ff633d777331a8b49860c95585d941e0b58631e4",
       "purpose": "Authored inline synthetic runtime marker and isolated fake gate inputs"
     }
   ]

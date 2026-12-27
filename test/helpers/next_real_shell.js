@@ -31,12 +31,20 @@ function openApp(t, { sessions = [assistant, chat('a'), chat('b')], cc = {}, con
   window.ResizeObserver = class { observe() {} disconnect() {} };
   class Term {
     cols = 72; rows = 24; unicode = {};
-    loadAddon() {} attachCustomKeyEventHandler() {} onData() {} write() {}
+    loadAddon() {} attachCustomKeyEventHandler() {} onData() {} focus() {}
+    write(data) { this.element.textContent += data; }
     open(mount) { this.element = window.document.createElement('i'); mount.append(this.element); }
     dispose() { this.element.remove(); }
   }
   class Addon { fit() {} onContextLoss() {} }
   const app = { window, calls: [], frame: () => {}, disconnect: () => {}, reconnect: () => {} };
+  // Drive the real lazy loader once the test has opened a terminal.
+  app.finishTerminalLoad = () => {
+    window.PentacleTerminal = { Terminal: Term, FitAddon: Addon, Unicode11Addon: Addon, WebglAddon: Addon };
+    for (const selector of ['script[src="' + window.TERMINAL_SCRIPT + '"]', 'link[href="' + window.TERMINAL_STYLE + '"]']) {
+      app.$(selector).dispatchEvent(new window.Event('load'));
+    }
+  };
   const record = (name, result) => async (...args) => { app.calls.push([name, ...args]); return result; };
   window.cc = {
     getChatStreamState: async () => ({ connected: true, sessions, events: [] }),

@@ -17,11 +17,17 @@ async function boot(t, snapshot = {}) {
     workLanesShow: async () => ({ ok: false }),
   } });
   await settle();
-  app.$('[aria-label=Lanes]').click();
-  if (app.$('.lanes-card').hidden) app.$('[aria-label=Lanes]').click();
+  const atlas = app.$('.rail [aria-label="Atlas"]');
+  atlas.click();
+  if (app.$('.lanes-card').hidden) atlas.click();
+  assert.equal(app.$('.lanes-card').hidden, false);
+  assert.equal(app.$('.lanes-face').hidden, false);
   app.lanes = () => {
-    app.$('.next-lanes-parked-toggle[aria-expanded=false]')?.click();
-    return app.$$('.lanes-face .next-lanes-card-wrap').map(card => card.dataset.laneId).sort();
+    for (const fold of ['quiet', 'parked']) {
+      app.$(`.lanes-face [data-testid="next-lanes-fold-${fold}"][aria-expanded="false"]`)?.click();
+    }
+    return app.$$('.lanes-face .next-lanes-home :is(.next-lanes-card-wrap, .next-lanes-fold-row)')
+      .map(row => row.dataset.laneId).sort();
   };
   app.push = async value => { app.frame(value); await settle(); };
   return app;

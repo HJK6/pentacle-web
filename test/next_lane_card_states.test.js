@@ -15,24 +15,40 @@ function mount(t, patch, state = {}) {
     { ...fixture.inventory_frame, lanes: [{ ...source, members: [], ...patch }] });
   const { window } = new JSDOM('<div id="root"></div>');
   const root = window.document.querySelector('#root');
-  const control = mountLanesCard(root, { getState: () => ({ inventory, ...state }) });
+  // The page shows ownership only after the members read, including a held reply while offline.
+  const reply = {
+    type: 'work_lanes.show.ok', lane: { lane_id: source.lane_id, version: source.version },
+    members: [], members_total: 0,
+  };
+  const reads = {
+    getRead: (id, kind) => id === source.lane_id && kind === 'members' ? { status: 'held', reply } : null,
+  };
+  const control = mountLanesCard(root, { getState: () => ({ inventory, ...state }), reads });
   t.after(() => { control.destroy(); window.close(); });
-  root.querySelector('.next-lanes-parked-toggle')?.click();
   return { root, control, card: () => root.querySelector('.next-lanes-card-wrap') };
 }
 
-test('a lane card says its lifecycle and nothing about the health of a lead', t => {
+test('lane cards and pages say the lifecycle and nothing about the health of a lead', t => {
   const lead = { ...source.lead, status: 'closed', presence: { ...source.lead.presence, online: false } };
-  for (const [patch, word] of [
-    [{ state: 'active', parked: null }, 'In progress'],
-    [{ state: 'paused', parked: null }, 'Paused'],
-    [{ state: 'blocked', parked: null }, 'Blocked'],
-    [{ state: 'paused', parked: { at: '2026-10-07', reason: 'Later' } }, 'Parked'],
+  // A moving goal keeps the full card visible even with no lead. Paused and parked lanes fold.
+  for (const [patch, word, fold] of [
+    [{ state: 'active', parked: null, goal_counts: [1, 0, 0, 0] }, 'In progress'],
+    [{ state: 'paused', parked: null }, 'Paused', 'quiet'],
+    [{ state: 'blocked', parked: null, goal_counts: [1, 0, 0, 0] }, 'Blocked'],
+    [{ state: 'paused', parked: fixture.parked_v1.inventory_frame.lanes[0].parked }, 'Parked', 'parked'],
   ]) for (const seat of [null, lead]) {
     const u = mount(t, { ...patch, lead: seat, state_reason: 'lead_lost', activity: 'waiting_on_you' });
-    assert.equal(u.card().querySelector('.next-lanes-state').textContent, word);
-    assert.doesNotMatch(u.card().textContent, LEAD_HEALTH, word);
-    assert.doesNotMatch(u.card().textContent, /Waiting on you/, 'activity alone asks for nothing');
+    if (fold) u.root.querySelector(`[data-testid="next-lanes-fold-${fold}"]`).click();
+    const row = fold ? u.root.querySelector('.next-lanes-fold-row') : u.card();
+    assert.equal(row.dataset.laneId, source.lane_id);
+    if (!fold) assert.equal(row.querySelector('.next-lanes-card-line').textContent, word);
+    assert.doesNotMatch(row.textContent, LEAD_HEALTH, word);
+    assert.doesNotMatch(row.textContent, /Waiting on you/, 'activity alone asks for nothing');
+    assert.equal(row.querySelector('[aria-label="Needs your answer"]'), null);
+    u.control.openLane(source.lane_id);
+    assert.equal(u.root.querySelector('.next-lanes-crumb-sub').textContent.split(' · ')[0], word);
+    assert.doesNotMatch(u.root.textContent, LEAD_HEALTH, word);
+    assert.doesNotMatch(u.root.textContent, /Waiting on you/);
   }
 });
 

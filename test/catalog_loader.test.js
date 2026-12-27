@@ -260,6 +260,7 @@ test('styles follow the mounted board: reading another version leaves them, moun
 
 test('N to N+1 to N reruns actual fixture library and adapter source without stale globals', async () => {
   const vm = require('node:vm'), os = require('node:os');
+  require('./e2e/lib/daemon_checkout').bind(process.env.WEB_GATE_DAEMON);
   const { buildCatalogFixture } = require('./e2e/lib/dashboard_catalog_fixture');
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'example-catalog-'));
   try {

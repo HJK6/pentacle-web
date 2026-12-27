@@ -7,6 +7,8 @@ import { renderStreamTranscript } from '../renderer/src/shared_transcript_view';
 
 test('guardian records stay out of rendered chat while identical genuine prose and permission questions remain', () => {
   // Drive the provider normalizer into the actual store and transcript DOM.
+  const { bind, daemonPath } = require('./e2e/lib/daemon_checkout');
+  bind(process.env.WEB_GATE_DAEMON);
   const events = JSON.parse(execFileSync(process.env.V2_PYTHON_BIN || 'python3', ['-c', `
 import copy,json,sys
 from pathlib import Path
@@ -20,7 +22,7 @@ primary.append({'type':'response_item','timestamp':'2026-10-12T12:00:03Z','paylo
 events=normalize_codex_rollout_records(rows+primary,host='example',session_name='v2-example')
 for i,e in enumerate(events,1):e['daemon_seq']=i
 print(json.dumps(events))
-`], { encoding: 'utf8' }));
+`], { cwd: daemonPath(), encoding: 'utf8' }));
   const store = new ChatStoreController();
   store.applyFrame({ type: 'snapshot', events: [], drafts: {}, sessions: [{
     stream_id: 'example:v2-example', host: 'example', provider: 'codex',
