@@ -3303,6 +3303,75 @@ for (const refused of [false, true])
     assert.equal(sends.length, 1);
   });
 
+// The real delivery store behind the page. Its answer comes when the test gives it.
+function realSends(t, page) {
+  const built = require('esbuild').buildSync({ entryPoints: [require.resolve('../renderer/src/chat_store_controller.ts')],
+    bundle: true, write: false, platform: 'node', format: 'cjs' }).outputFiles[0].text, loaded = { exports: {} };
+  new Function('module', 'exports', 'require', built)(loaded, loaded.exports, require);
+  const { ChatStoreController } = loaded.exports;
+  const real = new ChatStoreController(), stub = page.window.PentacleChatStore, answers = [];
+  t.after(() => real.dispose());
+  real.applyFrame({ type: 'snapshot', events: [], sessions: page.rows.map(row => ({ provider: 'claude', ...row })) });
+  real.setSendBridge(() => new Promise(resolve => answers.push(resolve)));
+  for (const name of ['sendTurn', 'unsentThreadMessages', 'dropUnsentThreadMessage', 'forgetUnsentThreadMessages']) stub[name] = real[name].bind(real);
+  const { subscribe } = stub;
+  stub.subscribe = look => { const offs = [subscribe(look), real.subscribe(look)]; return () => offs.forEach(off => off()); };
+  return { real, answers, send() { page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); },
+    refuse: index => answers[index]({ ok: false, code: 'thread_chat_stale', error: 'The registered Chat assignment changed' }),
+    rows: () => Object.values(real.getState().optimisticSends || {}).map(row => row.text) };
+}
+
+for (const how of ['refused while closed', 'refused while open', 'its agent is gone', 'plain change of lead'])
+  test(`a message the service refuses after its box is empty comes back into its thread (${how})`, async t => {
+    const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+    if (how === 'refused while open') {
+      const { sendTurn } = page.window.PentacleChatStore, picture = { key: 'a'.repeat(64), mime: 'image/png', width: 2, height: 2, bytes: 8, name: 'image' };
+      page.window.PentacleChatStore.sendTurn = (stream, text, _none, reply) => sendTurn(stream, text, [picture], reply);
+    }
+    await page.open(); await page.write('Send me once'); sends.send();
+    await eventually(() => sends.answers.length); await page.settle();
+    assert.equal(page.box().value, '');
+    await page.leave();
+    if (how === 'plain change of lead') { world.chat = null; world.lead = { stream_id: 'fixture:b', generation: 'generation-b' }; }
+    else world.change('complete');
+    if (how !== 'refused while closed') { await page.open(); await page.write('Next words'); }
+    if (how === 'its agent is gone') sends.real.applyFrame({ type: 'session.inventory', sessions: page.rows.filter(row => row.stream_id !== binding.stream_id) });
+    sends.refuse(0); await page.settle(); page.update(); await page.settle();
+    if (how === 'refused while closed') await page.open();
+    const kept = how === 'refused while closed' ? 'Send me once' : 'Next words\nSend me once';
+    assert.equal(page.box().value, kept);
+    assert.equal(page.shown()[0].querySelectorAll('.next-composer-attachment').length, how === 'refused while open' ? 1 : 0);
+    assert.deepEqual(sends.rows(), []);
+    assert.equal(sends.answers.length, 1);
+    const after = world.page(); await after.open();
+    assert.equal(after.box().value, kept);
+  });
+
+test('a refused message stays a row with its agent while that one leads the thread', async t => {
+  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+  await page.open(); await page.write('Send me once'); sends.send();
+  await eventually(() => sends.answers.length); sends.refuse(0); await page.settle(); page.update(); await page.settle();
+  assert.equal(page.box().value, ''); assert.deepEqual(sends.rows(), ['Send me once']);
+});
+
+test('a refused message comes back only after the next message has left the box', async t => {
+  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page), written = [];
+  await page.open(); await page.write('Send me once'); sends.send();
+  await eventually(() => sends.answers.length); await page.leave();
+  world.change('complete'); await page.open(); await page.write('Second message');
+  const { threadShow } = page.window.cc;
+  let release; const gate = new Promise(resolve => { release = resolve; });
+  page.window.cc.threadShow = async (...args) => { await gate; return threadShow(...args); };
+  page.window.cc.threadAppend = async (_ns, payload) => { written.push(payload.input); throw new Error('lost'); };
+  sends.send(); await page.settle();
+  sends.refuse(0); await page.settle();
+  assert.equal(page.box().value, 'Second message');
+  release(); await eventually(() => written.length); await page.settle();
+  assert.equal(page.box().value, 'Send me once');
+  assert.deepEqual(written, ['Second message']);
+  assert.deepEqual(sends.rows(), []);
+});
+
 for (const place of ['open', 'left', 'led by the thread'])
   test(`signing out removes what the person wrote in this browser (thread ${place})`, async t => {
     const world = draftBrowser(t), first = 'a'.repeat(64), second = 'b'.repeat(64);
