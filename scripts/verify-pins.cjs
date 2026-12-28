@@ -38,7 +38,8 @@ function verify(daemonRoot, upstream) {
   const cases = 'HEAD:test/fixtures/dashboard_catalog/catalog_cases.json';
   const catalog = JSON.parse(git(daemonRoot, 'show', cases));
   assert.deepEqual(JSON.parse(git(root, 'show', cases)), { valid: [catalog.valid[0]] });
-  const design = git(root, 'ls-files', 'lib/design_*').split('\n');
+  // The reader of Design links belongs to Web alone.
+  const design = git(root, 'ls-files', 'lib/design_*').split('\n').filter(file => file !== 'lib/design_routes.cjs');
   assert.ok(design.includes('lib/design_verify_worker.cjs'));
   for (const file of design) assert.equal(git(root, 'rev-parse', 'HEAD:' + file), git(upstream, 'rev-parse', 'HEAD:' + file), file);
   const lock = require('../package-lock.json').packages;

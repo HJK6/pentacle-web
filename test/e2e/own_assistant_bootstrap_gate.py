@@ -22,6 +22,7 @@ import time
 WEB = Path(__file__).resolve().parents[2]
 ROOT = Path(os.environ['WEB_GATE_DAEMON']).resolve()
 BROWSER_HALF = WEB / 'test/e2e/own_assistant_real_page_browser.cjs'
+PROVIDER = WEB / 'test/e2e/lib/own_assistant_provider.py'
 
 
 def tracked(root, *paths):
@@ -31,11 +32,10 @@ def tracked(root, *paths):
 
 def source_bounds():
     """Record both source trees and the built Web bytes before and after the journey."""
-    producer = [ROOT / 'tools/bootstrap_assistant.py', ROOT / 'test/e2e/lib/own_assistant_provider.py',
-                ROOT / 'test/e2e/lib/web_gate_daemon.py']
+    producer = [ROOT / 'tools/bootstrap_assistant.py', ROOT / 'test/e2e/lib/web_gate_daemon.py']
     producer += [p for p in tracked(ROOT, 'services/chat-stream-v2', 'services/_shared', 'services/agent-orch/agent_orch')
                  if p.suffix == '.py' and not {'tests', 'test'}.intersection(p.relative_to(ROOT).parts)]
-    consumer = [Path(__file__).resolve(), BROWSER_HALF, WEB / 'test/e2e/lib/real_page.js',
+    consumer = [Path(__file__).resolve(), BROWSER_HALF, PROVIDER, WEB / 'test/e2e/lib/real_page.js',
                 WEB / 'test/e2e/lib/real_page_own_assistant.js', *tracked(WEB, 'server')]
     consumer += [WEB / 'renderer/dist/web/next' / name for name in ('bundle.js', 'chat_core.bundle.js', 'style.css')]
     return {prefix + str(p.relative_to(base)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -87,7 +87,7 @@ def run(out):
     work.mkdir(mode=0o700)
     projects.mkdir(mode=0o700, parents=True)
     launcher = out / 'provider'
-    launcher.write_text(f'#!{sys.executable}\nimport runpy\nrunpy.run_path({str(ROOT / "test/e2e/lib/own_assistant_provider.py")!r}, run_name="__main__")\n')
+    launcher.write_text(f'#!{sys.executable}\nimport os, runpy\nos.environ["WEB_GATE_DAEMON"] = {str(ROOT)!r}\nrunpy.run_path({str(PROVIDER)!r}, run_name="__main__")\n')
     launcher.chmod(0o700)
     terminal = out / 'tmux'
     terminal.write_text(f'#!/bin/sh\nexec {shlex.quote(tmux)} -S {shlex.quote(socket)} -f /dev/null "$@"\n')
@@ -186,7 +186,7 @@ def run(out):
                   'source_head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                   'bootstrap_sha256': hashlib.sha256((ROOT / 'tools/bootstrap_assistant.py').read_bytes()).hexdigest(),
                   'backend': receipt['backend_stream_id'], 'generation': receipt['backend_generation'],
-                  'dispatch': proof['dispatch'], 'duplicate_event_id': first['event_id'], 'restart_readback': True}
+                  'dispatch': proof['dispatch'], 'contract': proof['contract'], 'duplicate_event_id': first['event_id'], 'restart_readback': True}
         final_source = source_bounds()
         (out / 'source-bounds-end.json').write_text(json.dumps(final_source, indent=2, sort_keys=True))
         failure_class = 'HARNESS_ERROR'

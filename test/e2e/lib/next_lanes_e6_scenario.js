@@ -296,6 +296,7 @@ async function nextLaneLinks(ctx) {
       message: ASSISTANT_TEXT,
       note_type: 'started',
       ref: `lane:${laneId}`,
+      tags: [`lane:${laneId}`],
     }, event => event?.stream_id === COMPOSITE_STREAM && event?.publish_kind === 'prose'
       && event?.text === ASSISTANT_TEXT && event?.message_id === `publication:${proseRequestId}`);
     check(ctx, 'assistant link text is a production stored prose publication',
