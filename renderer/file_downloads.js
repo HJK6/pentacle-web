@@ -1,7 +1,7 @@
 'use strict';
 
 const MAX_BYTES = 25 * 1024 * 1024;
-const FILE_TYPES = new Set(['application/pdf', 'application/zip', 'model/3mf', 'model/stl', 'model/step', 'application/x-openscad']);
+const FILE_TYPES = new Set(['application/pdf', 'application/zip', 'model/3mf', 'model/stl', 'model/step', 'application/x-openscad', 'text/plain', 'text/csv', 'text/markdown']);
 
 // One instance per renderer. URLs are scoped to mounted nodes, never globally
 // reused by hash across conversations or credential changes.
@@ -51,7 +51,7 @@ function createFileDownloads({ fetchBlob, urlApi = globalThis.URL, cryptoApi = g
       const hash = Array.from(new Uint8Array(await cryptoApi.subtle.digest('SHA-256', bytes)), n => n.toString(16).padStart(2, '0')).join('');
       if (hash !== key) throw new Error('digest_mismatch');
       if (record.disposed || !node.isConnected) return;
-      // Download only. No PDF/CAD/archive embedding or active-content preview.
+      // Download only. No PDF/CAD/archive embedding, text rendering or active-content preview.
       record.url = urlApi.createObjectURL(new BlobClass([bytes], { type: 'application/octet-stream' }));
       node.href = record.url;
       node.setAttribute('aria-disabled', 'false');

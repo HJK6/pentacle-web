@@ -1,5 +1,6 @@
 'use strict';
 const { fetchBlobReply } = require('./blob_fetch_reply');
+const operatorDocuments = require('./operator_documents');
 
 // ── Shared `window.cc` handler registration ──────────────────────────────────
 // Handlers use an `(event, ...args)` signature. The web host passes a
@@ -149,6 +150,9 @@ function createCcHandlers({
   buildId = null,
   hostedDashboardAuthMode = 'unknown',
   authorizeLaneShow = () => false,
+  // A host that knows the viewer lets only the operator upload or send a
+  // document. Without one (desktop, token or loopback host) today's rule holds.
+  authorizeOperatorDocuments = null,
   monotonicNow = () => performance.now(),
   wallNow = () => Date.now(),
 }) {
@@ -254,6 +258,16 @@ function createCcHandlers({
       : null;
   }
 
+  // A document upload or send: operator only where the host knows the viewer,
+  // and a daemon refusal reads as a sentence. Anything else is plain `command`.
+  async function documentCommand(document, event, action, passThrough) {
+    if (!document) return command(action, passThrough);
+    if (typeof authorizeOperatorDocuments === 'function' && authorizeOperatorDocuments(event?.sender) !== true) {
+      return resultError(operatorDocuments.OPERATOR_ONLY);
+    }
+    return operatorDocuments.withRefusalText(await command(action, passThrough));
+  }
+
   function register(target) {
     target.handle('get-config', () => publicConfig());
     // The build id of the currently-running host (update-available refresh).
@@ -294,7 +308,7 @@ function createCcHandlers({
       }, ['action_committed']); // a committed start keeps its key, whatever the code
     }
     target.handle('chat-stream:send', (event, host, sessionName, text, requestId, optimisticId, attachments, reply = {}) =>
-      command(async () => {
+      documentCommand(operatorDocuments.sendCarriesDocument(attachments), event, async () => {
         // Operator IPC always uses ordinary intake, including requests from stale tabs.
         // Intentional agent/CLI/wake urgency remains below this producer boundary.
         if (reply?.urgent === true) console.info('[send_now]', {
@@ -411,18 +425,24 @@ function createCcHandlers({
         return { ok: false, error_code: householdErrorCode(error), error: normalizeChatStreamError(error) };
       }
     });
-    target.handle('chat-stream:upload-blob', (_event, payload) => command(() => {
-      const encoded = typeof payload?.dataBase64 === 'string' ? payload.dataBase64 : payload?.data;
-      const maxBytes = 25 * 1024 * 1024;
-      if (typeof encoded === 'string' && (encoded.length > Math.ceil(maxBytes / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))) {
-        throw new Error('Only JPEG or PNG images up to 25 MiB are supported.');
-      }
-      const data = typeof encoded === 'string' ? Buffer.from(encoded, 'base64') : Buffer.isBuffer(encoded) ? encoded : Buffer.from(encoded || []);
-      if (!data.length || data.length > maxBytes || (typeof encoded === 'string' && data.toString('base64') !== encoded)) {
-        throw new Error('Image data is empty, invalid or exceeds 25 MiB.');
-      }
-      return chatStreamClient.uploadBlob({ ...payload, data, sizeHintBytes: data.length });
-    }));
+    target.handle('chat-stream:upload-blob', (event, payload) => {
+      let document;
+      try { document = operatorDocuments.documentUpload(payload); }
+      catch (error) { return Promise.resolve(resultError(error)); }
+      return documentCommand(!!document, event, () => {
+        const encoded = typeof payload?.dataBase64 === 'string' ? payload.dataBase64 : payload?.data;
+        const maxBytes = 25 * 1024 * 1024;
+        if (typeof encoded === 'string' && (encoded.length > Math.ceil(maxBytes / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))) {
+          throw new Error('Only images or supported documents up to 25 MiB are supported.');
+        }
+        const data = typeof encoded === 'string' ? Buffer.from(encoded, 'base64') : Buffer.isBuffer(encoded) ? encoded : Buffer.from(encoded || []);
+        if (!data.length || data.length > maxBytes || (typeof encoded === 'string' && data.toString('base64') !== encoded)) {
+          throw new Error('File data is empty, invalid or exceeds 25 MiB.');
+        }
+        // A document keeps its purpose and name on every path; there is no plain fallback.
+        return chatStreamClient.uploadBlob({ ...payload, data, sizeHintBytes: data.length, ...document });
+      });
+    });
     target.handle('chat-stream:transcribe-blob', async (_event, payload) => {
       try { return { ...(await chatStreamClient.transcribeBlob(payload || {})), ok: true }; }
       catch (error) { return { ok: false, error_code: error?.error_code || error?.code || normalizeChatStreamError(error) }; }

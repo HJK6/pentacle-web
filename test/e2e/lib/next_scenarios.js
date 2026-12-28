@@ -670,6 +670,7 @@ module.exports.lanesQuestions=isolated(lanesQuestions);
 module.exports.visit=visit;
 module.exports.typedQuestions=isolated(ctx => require('./next_typed_questions_scenario').typedQuestions(ctx));
 module.exports.reportReview = isolated(ctx => require('./next_report_review_scenario').reportReview(ctx));
+module.exports.documents = isolated(ctx => require('./next_documents_scenario').documents(ctx));
 module.exports.reportQuestions=isolated(ctx => require('./next_report_questions_scenario').reportQuestions(ctx));
 module.exports.secretQuestions=isolated(ctx => require('./next_secret_questions_scenario').secretQuestions(ctx));
 async function scrollAndFocus(ctx) {

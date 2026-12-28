@@ -1,6 +1,7 @@
 'use strict';
 
 const { createDraftClaim } = require('./draft_claim');
+const { UNSUPPORTED_TYPE, documentType, isDocument } = require('./composer_documents');
 
 const ATTACHMENT_LIMIT = 5;
 const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
@@ -12,16 +13,16 @@ function randomId(env, prefix) {
   return uuid ? `${prefix}-${uuid}` : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-function readFileAsDataBase64(file, env) {
+function readFileAsDataBase64(file, env, noun = 'image') {
   const Reader = env.FileReader || globalThis.FileReader;
-  if (!Reader) return Promise.reject(new Error('Image reading is unavailable in this browser.'));
+  if (!Reader) return Promise.reject(new Error(noun === 'file' ? 'File reading is unavailable in this browser.' : 'Image reading is unavailable in this browser.'));
   return new Promise((resolve, reject) => {
     const reader = new Reader();
     reader.onload = () => {
       const value = String(reader.result || '');
       resolve(value.includes(',') ? value.slice(value.indexOf(',') + 1) : value);
     };
-    reader.onerror = () => reject(reader.error || new Error('Failed to read image.'));
+    reader.onerror = () => reject(reader.error || new Error(`Failed to read ${noun}.`));
     reader.readAsDataURL(file);
   });
 }
@@ -43,11 +44,12 @@ function decodedBase64Length(value) {
 }
 
 // The pictures of one draft. A picture belongs to it from the pick on, whichever
-// box shows the draft, and never counts as an edit of its words.
+// box shows the draft, and never counts as an edit of its words. A document that a
+// direct chat picks (`kind: 'document'`) lies among them and is never decoded as one.
 function createDraftPictures(env) {
   const views = new Set(), urls = () => env.URL || globalThis.URL;
   const limit = Math.min(ATTACHMENT_LIMIT, Math.max(1, Math.floor(Number(env.PentacleChatCore?.MAX_CHAT_ATTACHMENTS) || ATTACHMENT_LIMIT)));
-  let items = [], notice = '';
+  let items = [], notice = '', left = [], tried = false;
   // Without an open box the message waits for the next one.
   function changed(message = '') {
     if (message) notice = message;
@@ -63,18 +65,20 @@ function createDraftPictures(env) {
   }
   async function read(item, file) {
     let timer;
+    const document = isDocument(item), noun = document ? 'file' : 'image', unread = `This ${noun} could not be read.`;
     try {
       const [dataBase64, { width, height }] = await Promise.race([
-        Promise.all([readFileAsDataBase64(file, env), readImageDimensions(item.previewUrl, env)]),
-        new Promise((_, reject) => { timer = globalThis.setTimeout(() => reject(new Error('This image could not be read.')), READ_LIMIT_MS); }),
+        Promise.all([readFileAsDataBase64(file, env, noun), document ? {} : readImageDimensions(item.previewUrl, env)]),
+        new Promise((_, reject) => { timer = globalThis.setTimeout(() => reject(new Error(unread)), READ_LIMIT_MS); }),
       ]);
-      if (!width || !height || decodedBase64Length(dataBase64) !== item.bytes) throw new Error('This JPEG or PNG image could not be decoded.');
+      if ((!document && (!width || !height)) || decodedBase64Length(dataBase64) !== item.bytes)
+        throw new Error(document ? unread : 'This JPEG or PNG image could not be decoded.');
       Object.assign(item, { dataBase64, width, height, reading: false });
       if (items.includes(item)) changed();
     } catch (reason) {
       if (!items.includes(item)) return;
       drop([item]);
-      changed(reason instanceof Error ? reason.message : 'This image could not be read.');
+      changed(reason instanceof Error ? reason.message : unread);
     } finally { globalThis.clearTimeout(timer); }
   }
   return {
@@ -86,6 +90,27 @@ function createDraftPictures(env) {
       return () => views.delete(view);
     },
     takeNotice() { const message = notice; notice = ''; return message; },
+    // Files that did not come along with the words of this draft: `moved` when a thread took the words of a
+    // chat, otherwise lost with the page, `unsure` when their message may have left. Said until the draft is sent or empty, and saved with its words.
+    leaveOut(files = []) {
+      const more = files.filter(({ name, moved }) => !items.some(item => item.name === name)
+        && !left.some(file => file.name === name && !!file.moved === !!moved));
+      if (more.length) { left = [...left, ...more]; changed(); }
+    },
+    get leftOut() {
+      const said = (kind, one, many) => {
+        const names = left.filter(file => (file.moved ? 'moved' : file.unsure ? 'unsure' : 'lost') === kind).map(file => file.name);
+        return names.length ? `${names.join(', ')} ${names.length > 1 ? many : one}` : '';
+      };
+      return [said('moved', 'was not moved. A thread takes pictures only.', 'were not moved. A thread takes pictures only.'),
+        said('lost', 'was not sent. Please attach it again.', 'were not sent. Please attach them again.'),
+        said('unsure', 'may have been sent. Look in the chat before you send it again.', 'may have been sent. Look in the chat before you send them again.')].filter(Boolean).join(' ');
+    },
+    // What a new page would miss: after Send also the files that are only on this page.
+    missing: () => [...left, ...(tried ? items.filter(item => !item.saved).map(item => ({ name: item.name })) : [])],
+    trySend() { tried = true; },
+    forgetLeftOut() { left = []; tried = false; },
+    attachedAgain(files) { left = left.filter(file => file.moved || !files.some(({ name }) => name === file.name)); },
     drop,
     say: changed,
     // Pictures of a draft that continues in this box.
@@ -102,15 +127,23 @@ function createDraftPictures(env) {
       const gone = items.filter(item => item.messages?.some(id => messages.includes(id)));
       if (gone.length) drop(gone);
     },
-    async pick(files) {
+    // `offered`: this box takes documents now. Only a picked file can be one, by its extension whatever
+    // type the browser reports, so a PDF reported as an image is never decoded. A paste stays a picture.
+    async pick(files, { offered = false, picked = false } = {}) {
       const selected = Array.from(files || []), added = [];
-      const accepted = selected.filter(file => file && ATTACHMENT_MIMES.has(String(file.type || '').toLowerCase()));
-      let problem = accepted.length === selected.length ? '' : 'Only JPEG and PNG image attachments are supported.';
+      const typeOf = file => offered && picked ? documentType(file) : null;
+      const accepted = selected.filter(file => file && (typeOf(file) || ATTACHMENT_MIMES.has(String(file.type || '').toLowerCase())));
+      let problem = accepted.length === selected.length ? '' : offered ? UNSUPPORTED_TYPE : 'Only JPEG and PNG image attachments are supported.';
       for (const file of accepted) {
-        if (items.length >= limit) { problem = `At most ${limit} images can be attached.`; break; }
-        const bytes = Number(file.size);
+        if (items.length >= limit) { problem = `At most ${limit} ${offered ? 'files' : 'images'} can be attached.`; break; }
+        const bytes = Number(file.size), type = typeOf(file);
         if (!bytes || !Number.isSafeInteger(bytes) || bytes > ATTACHMENT_MAX_BYTES) {
-          problem = bytes ? 'Each image must be 25 MiB or smaller.' : 'Empty images cannot be attached.';
+          problem = bytes ? `Each ${type ? 'file' : 'image'} must be 25 MiB or smaller.` : `Empty ${type ? 'files' : 'images'} cannot be attached.`;
+          continue;
+        }
+        if (type) {
+          const item = { id: randomId(env, 'att'), kind: 'document', name: file.name, mime: type, bytes, reading: true };
+          items.push(item); added.push([item, file]);
           continue;
         }
         const previewUrl = urls()?.createObjectURL?.(file);
@@ -184,11 +217,16 @@ function createAccountDrafts() {
     set: (key, record) => drafts.set(key, record),
     watch(box) { boxes.add(box); return () => boxes.delete(box); },
     // A draft that goes on in another composer. One that is being sent stays, and one in an open box
-    // unless that box closes for it.
-    take(key, closing = false) {
+    // unless that box closes for it. A saved message with files stays with the box it came from (direct_drafts.js).
+    // `there`: its chat can still be opened.
+    take(key, closing = false, there = true) {
       const record = drafts.get(key);
-      if (!record || record.claim?.held || (record.pictures?.shown() && !closing)) return null;
+      if (!record || record.claim?.held || record.entry || (record.pictures?.shown() && !closing)) return null;
       drafts.delete(key);
+      // No other composer takes documents. They stay in the agent's own chat while there is one, and the new box names them.
+      const files = record.pictures?.items.filter(isDocument) || [];
+      if (files.length && there) drafts.set(key, { text: '', version: 0, pictures: record.pictures });
+      record.leftOut = !there || record.text || record.pictures?.items.length > files.length ? files.map(({ name }) => ({ name, moved: true })) : [];
       for (const box of [...boxes]) box();
       return record;
     },

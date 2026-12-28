@@ -193,3 +193,40 @@ test('ordinary non-restart reconnect does not claim a daemon restart', t => {
   const f=fixture(t); f.drop(1011); f.client._connect(); const next=f.open(); f.ready(next);
   assert.equal(f.frames.filter(frame=>frame.type==='__reconnect').at(-1).daemon_restarted,undefined);
 });
+
+const { createOperatorDocumentsAbility } = require('../renderer/next/composer_documents');
+function browserDocuments(f) {
+  const tracker = createOperatorDocumentsAbility(); let seen = 0;
+  // Every host frame reaches the browser's tracker, as the Web host relays it.
+  return () => { for (; seen < f.frames.length; seen++) tracker.frame(f.frames[seen]); return tracker.present(); };
+}
+
+test('a graceful restart withdraws operator documents at once and a daemon without them keeps them off', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t), documents = browserDocuments(f);
+  f.socket.emit('message', JSON.stringify({ type: 'snapshot', events: [], sessions: [],
+    capabilities: { operator_documents_v1: true, outbound_commit_v1: true } }));
+  assert.equal(documents(), true, 'the connected snapshot offers documents');
+  const before = f.frames.length;
+  f.drop();
+  assert.equal(f.client.snapshot().connected, true, 'the restart hold is unchanged');
+  assert.equal(f.frames.some(frame => frame.connected === false), false, 'no disconnected frame during the hold');
+  assert.equal(f.frames.slice(before).some(frame => Object.hasOwn(frame, 'hostedDashboardPolicy')), false, 'no dashboard policy to clear');
+  assert.deepEqual(f.client.snapshot().capabilities, { outbound_commit_v1: true });
+  assert.deepEqual(f.frames.slice(before).find(frame => frame.type === '__capabilities')?.capabilities, { outbound_commit_v1: true });
+  assert.equal(documents(), false, 'the browser loses documents before the five-second hold ends');
+  f.client._connect(); const next = f.open();
+  next.emit('message', JSON.stringify({ type: 'snapshot', events: [], sessions: [], capabilities: { outbound_commit_v1: true } }));
+  assert.equal(f.client.connected, true);
+  assert.equal(documents(), false, 'a daemon without the ability offers none');
+  t.mock.timers.tick(5000);
+  assert.equal(documents(), false, 'documents stay off after reconnect');
+  assert.equal(f.client.snapshot().capabilities.operator_documents_v1, undefined);
+});
+
+test('a graceful restart without operator documents publishes no capability frame', t => {
+  const f = fixture(t);
+  f.drop();
+  assert.equal(f.frames.some(frame => frame.type === '__capabilities'), false);
+  assert.equal(f.frames.some(frame => frame.connected === false), false);
+});

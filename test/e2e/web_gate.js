@@ -357,6 +357,18 @@ function fixtureDaemonEnv(extra, scratch = null) {
   return env;
 }
 
+// Bind-first bootstrap can serve a snapshot before error-alerts/finisher setup.
+// The startup line follows configure_error_alerts; the byte offset prevents a
+// previous owned process's log from satisfying readiness.
+async function waitForOutboundReady(logPath, offset, timeoutMs, isDead) {
+  const deadline = Date.now() + timeoutMs;
+  while (!fs.readFileSync(logPath).subarray(offset).includes(Buffer.from('awaiter-resolution: every'))) {
+    if (isDead()) throw new Error('owned daemon exited before outbound setup');
+    if (Date.now() >= deadline) throw new Error('owned daemon outbound setup timed out');
+    await cdp.sleep(50);
+  }
+}
+
 async function startDaemon(args, scratch, runtime, fixtures = [
   FIXTURE,
   { host: 'local', sessionName: 'web-gate-survivor', streamId: 'local:web-gate-survivor' },
@@ -418,17 +430,8 @@ async function startDaemon(args, scratch, runtime, fixtures = [
       const startupBound = daemonStartupTimeoutMs(args.timeoutMs);
       await waitForListen(port, startupBound, () => dead);
       const listenMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
-      // Bind-first bootstrap can serve a snapshot before error-alerts/finisher
-      // setup. This fixture needs the committed path, not the legacy fallback.
-      // The existing startup line follows configure_error_alerts; the byte
-      // offset prevents a previous owned process's log from satisfying readiness.
-      const readyDeadline = Date.now() + startupBound;
-      while (!fs.readFileSync(path.join(scratch, 'daemon.log')).subarray(startupLogOffset)
-        .includes(Buffer.from('awaiter-resolution: every'))) {
-        if (dead) throw new Error('owned daemon exited before outbound setup');
-        if (Date.now() >= readyDeadline) throw new Error('owned daemon outbound setup timed out');
-        await cdp.sleep(50);
-      }
+      // This fixture needs the committed path, not the legacy fallback.
+      await waitForOutboundReady(path.join(scratch, 'daemon.log'), startupLogOffset, startupBound, () => dead);
       const readyMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
       fs.closeSync(daemonLog);
       return { proc, port, seed: seed.trim(), listenMs: Math.round(listenMs), readyMs: Math.round(readyMs), startupBound };
@@ -516,6 +519,9 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
         }
       } catch (error) { tmuxError = error; }
     }
+    // Backstop for an interrupted next-documents run: its own private tmux server only.
+    try { if (runtime.privateTmux) require('./lib/next_documents_scenario').closePrivateTmux(runtime.privateTmux); }
+    catch (error) { tmuxError ||= error; }
     let hostCleanupError;
     try { if (host) await host.close(); } catch (error) { hostCleanupError = error; }
     let cosmoCleanupError = null;
@@ -759,12 +765,15 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
       await onceExit(proc);
       runtime.daemonProc = null;
     } : null;
-    const startDaemonSamePort = daemon ? async () => {
+    // Options are opt-in; with none the restart is exactly the ordinary one.
+    // env and args add to it, and ready also awaits outbound setup.
+    const startDaemonSamePort = daemon ? async ({ env = {}, args: extraArgs = [], ready = false } = {}) => {
       const db = path.join(scratch, 'sessions.db');
       let lastErr;
       for (let i = 0; i < 40; i++) {
         assertNotStopping(runtime);
         const dlog = fs.openSync(path.join(scratch, 'daemon.log'), 'a');
+        const readyOffset = fs.fstatSync(dlog).size;
         const proc = spawn(args.python, [DAEMON, scratch,
           '--host', '127.0.0.1', '--port', String(daemon.port), '--local-host', 'local',
           '--db', db,
@@ -774,15 +783,18 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
           '--projects-root', scratch, '--disable-hosts', '--disable-mirror', '--disable-nudges',
           '--disable-outbound-notices', '--disable-remote-presence',
           // Fixture sessions have no pane; the 60 s reconciler would close them mid-gate.
-          '--disable-reconciler',
+          '--disable-reconciler', ...extraArgs,
         ], { cwd: daemonPath(), stdio: ['ignore', dlog, dlog],
-          env: fixtureDaemonEnv({ PENTACLE_INGEST_INTERVAL_S: '.1', PENTACLE_ADMIT_DURABLE: '1', ...runtime.modelerFixture?.policyEnv, PENTACLE_WEB_GATE_COSMO_URL: runtime.fakeCosmo?.url || '' }, scratch) });
+          env: fixtureDaemonEnv({ PENTACLE_INGEST_INTERVAL_S: '.1', PENTACLE_ADMIT_DURABLE: '1', ...runtime.modelerFixture?.policyEnv, PENTACLE_WEB_GATE_COSMO_URL: runtime.fakeCosmo?.url || '', ...env }, scratch) });
         fs.closeSync(dlog);
         runtime.daemonProc = proc;
         let dead = false;
         proc.once('exit', () => { dead = true; });
-        try { await waitForListen(daemon.port, 8000, () => dead); return daemon.port; }
-        catch (e) { lastErr = e; try { proc.kill('SIGKILL'); } catch {} await onceExit(proc); runtime.daemonProc = null; await cdp.sleep(150); }
+        try { await waitForListen(daemon.port, 8000, () => dead); }
+        catch (e) { lastErr = e; try { proc.kill('SIGKILL'); } catch {} await onceExit(proc); runtime.daemonProc = null; await cdp.sleep(150); continue; }
+        // A readiness failure leaves the process in runtime.daemonProc for teardown.
+        if (ready) await waitForOutboundReady(path.join(scratch, 'daemon.log'), readyOffset, daemonStartupTimeoutMs(args.timeoutMs), () => dead);
+        return daemon.port;
       }
       throw lastErr || new Error(`daemon did not re-listen on ${daemon.port}`);
     } : null;
@@ -928,6 +940,7 @@ async function main() {
       execFileSync(process.execPath, ['--test', '--test-concurrency=1',
         ...['web_gate_contract.test.js', 'web_gate_fixture_env.test.js', 'next_lanes_slices_wire.test.js', 'next_lanes_updates_wire.test.js',
           'cleanup_artifact.test.js', 'web_smoke_isolation.test.js', 'web_voice_reload_diagnostics.test.js', 'dashboards_scenario.test.js',
+          'next_documents_scenario.test.js',
           'web_gate_interrupt.test.js'].map(file => path.join(__dirname, file))], { stdio: 'inherit', env: testEnv });
     } catch { code = 1; }
   }

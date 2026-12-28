@@ -74,6 +74,7 @@ next-chat-card
 next-attachment-thumbnail
 next-lanes-fixed-width
 next-composer
+next-documents
 next-voice
 next-terminal-status
 next-new-chat

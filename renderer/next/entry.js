@@ -17,6 +17,7 @@ const { initialDesignRoute, replaceDesignAddress } = require('./design_location'
 const { hydrateDesignPreviews, markDashboardLinks, markDesignLinks } = require('./design_links');
 const { createImageAttachments } = require('./image_attachments');
 const { parseDesignRoute } = require('../../lib/design_routes.cjs');
+const { operatorDocuments } = require('./composer_documents');
 const { setChatFullScreen } = require('./chat_frame');
 const { mountChatCard, NEW_CHAT } = require('./chat_card');
 const { mountStageLayout } = require('./stage_layout');
@@ -47,6 +48,7 @@ const { createChatWindow, chatFor, renderLedgerHistory, setDashboardBoards, pane
 const { createChatHistory } = require('./chat_history');
 const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
 const { registeredSendGuard } = require('./thread_chat');
+const { createDirectDrafts } = require('./direct_drafts');
 const { createAccountDrafts, draftRecord, isThreadDraft, threadDraftKey } = require('./draft_records');
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const store = window.PentacleChatStore;
@@ -60,6 +62,7 @@ const config = window.__PENTACLE_CONFIG__ || {};
 const catalogLoader = createSpawnCatalogLoader(() => cc.chatSpawnCatalog());
 const root = document.getElementById('app');
 const drafts = createAccountDrafts();
+const directDrafts = createDirectDrafts({ cc, env: window, drafts, chatStore: store });
 let laneInventory = core.emptyWorkLanesInventory();
 let laneInventoryCurrent = false;
 let pendingLaneLink = new URLSearchParams(location.search).get('lane');
@@ -284,7 +287,7 @@ const replaceView = {
   },
 };
 const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, mountChatCard(stage, {
-  key, slot, icons, node, button, sessions, store, cc, config, drafts, history: chatHistory,
+  key, slot, icons, node, button, sessions, store, cc, config, drafts, directDrafts, history: chatHistory,
   paintTranscript, attachTranscript, transcriptPlace: element => transcriptPlace(element, true), catalogLoader, hostPresentation,
   loadTerminal: terminalLibrary.load,
   onClose: closeCard, onFullScreen: toggleChatFullScreen, onStarted: admitChat, onUse: usePane,
@@ -493,7 +496,7 @@ const threadDrafts = {
     drafts.name(namespace);
     const open = new Set(sessions().filter(row => !isClosed(row) && !row.closed_at).map(row => row.stream_id));
     return [lead, ...former.filter(stream => !open.has(stream))]
-      .map(stream => drafts.take(stream, inChat && stream === lead && stream !== assistantComposerStream)).filter(Boolean);
+      .map(stream => drafts.take(stream, inChat && stream === lead && stream !== assistantComposerStream, open.has(stream))).filter(Boolean);
   },
   // Settles when the message that is leaving the agent's chat has gone or was refused.
   sending(namespace, id) {
@@ -860,7 +863,7 @@ function mountAssistantComposer(id) {
   assistantComposerControl?.dispose();
   assistantComposerStream = id;
   assistantComposerControl = chatFor(assistantInner).compose({ host: assistantComposer, transcript: assistantVoice, streamId: id,
-    drafts, cc, chatStore: store, env: window, recorderOptions: microphone.recorderOptions,
+    drafts, directDrafts, cc, chatStore: store, env: window, recorderOptions: microphone.recorderOptions,
     replyTarget: () => addressedThread?.messageId ? addressedThread : null,
     onSent(sent, clear, reply) { showAddressNotice(); dismissReplies();
       if (reply?.refused) { reply.sent = sent; closeLockedAddress(); }
@@ -2024,6 +2027,7 @@ mountThreadPopover.subscribeBrowse?.(assistantLabels.browseChanged);
 laneReads.subscribe(() => render());
 let recoveryEpoch = null; let recoveryPending = false; let readySignals = 0;
 cc.onChatStreamFrame(frame => {
+  operatorDocuments.frame(frame);
   if (frame?.threadOriginsDenied) historyReads.loseOrigins();
   else if (frame?.type === '__reconnect' || frame?.connected === false) assistantLabels.suspend();
   if (frame?.type !== 'chat.event' || !historyReads.applyLive(frame)) applyStoreFrame(frame);
@@ -2049,7 +2053,7 @@ cc.onChatStreamFrame(frame => {
   if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); }
   if (state.popover === 'limits') renderPopover();
   if (frame?.connected === true || reconnected) {
-    readySignals++;
+    readySignals++; directDrafts.again();
     if (recoveryEpoch !== null) void loadSnapshot().catch(() => {});
   }
 });
@@ -2064,12 +2068,14 @@ async function loadSnapshot() {
     const current = cc.webConnectionState?.(); if (connection && (!current?.open || current.epoch !== connection.epoch)) return;
     state.connected = !!snapshot?.connected; state.hosts = snapshot?.hosts_stats || {};
     const snapshotFrame = { type: 'snapshot', ...(snapshot || {}) };
+    operatorDocuments.frame(snapshotFrame);
     applyDashboardVisibility(snapshotFrame);
     // A push that overtook this read already supplied newer session membership.
     if (sessionVersion === sessionUpdates) applyStoreFrame(snapshotFrame, snapshot?.sessions_from_inventory === true);
     else store.applyFrame({ ...snapshotFrame, sessions: sessions() });
     applyLaneFrame(snapshotFrame); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
     void questionNotifications.refreshIdentities();
+    if (snapshot?.connected) directDrafts.again();
     if (typeof cc.notificationList === 'function') {
       const startedAt = questionNotifications.readVersion();
       void cc.notificationList({ states: ['open'] }).then(reply => {
@@ -2109,6 +2115,7 @@ async function restoreThread({ id, namespace, layout: place }, epoch) {
   }
 }
 cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
+  operatorDocuments.disconnected();
   // A browser can miss the daemon reconnect. Revisions belong to the old connection.
   applyDashboardVisibility({ connected: false });
   chatWindow.clearMarkers();
