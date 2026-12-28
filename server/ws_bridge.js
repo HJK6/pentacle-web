@@ -24,6 +24,11 @@ const { isCurrentCommandTimeout } = require('../main/command_timeout');
 const { WEB_LOCAL, WEB_UNSUPPORTED } = require('../main/cc_handlers');
 const { createSessionListEncoder } = require('../main/session_list_changes');
 
+// Reads of an open thread. Only a refusal by the daemon may empty what a reader sees; any other
+// failure, known or not, is an interruption and is read again.
+const THREAD_READS = new Set(['list', 'show', 'timeline', 'threadSummary', 'threadSource', 'threadQuestion'].map(name => 'thread-ledger:' + name));
+const refused = error => /(_unauthorized|_not_found|_disabled|_audience_unavailable|^thread_unavailable)$/.test(error?.error_code ?? error?.code ?? '');
+
 function errorPayload(id, code, message) {
   return { id, ok: false, error: { code, message } };
 }
@@ -206,17 +211,14 @@ function createWsBridge({ table, logger = console, authorizeScopedResponse, auth
       } catch (error) {
         if (method === 'thread-scope:get' || method.startsWith('thread-ledger:')) {
           if (connections.get(socket) !== connection || !authorizedSenders.has(connection.sender)) return undefined;
-          if (method === 'thread-ledger:show' && args[3] === 'refresh'
-            && ['thread_ledger_source_unavailable', 'server_overloaded'].includes(error?.error_code ?? error?.code)
-            && authorizeScopedResponse?.(connection.sender, method, args, null) === true)
-            return rawSend(socket, errorPayload(id, 'thread_read_interrupted', 'Thread read interrupted'));
-          if (method === 'thread-ledger:show' && args[3] === 'refresh'
-            && ['Stream disconnected', 'Chat stream is not connected'].includes(error?.error)
-            && authorizeScopedResponse?.(connection.sender, method, args, null) === true)
-            return rawSend(socket, errorPayload(id, 'disconnected', 'Thread read interrupted'));
-          if ((['thread-ledger:show', 'thread-ledger:timeline', 'thread-ledger:threadSummary', 'thread-ledger:threadSource', 'thread-ledger:threadQuestion'].includes(method))
-            && isCurrentCommandTimeout(error) && authorizeScopedResponse?.(connection.sender, method, args, null) === true)
-            return rawSend(socket, errorPayload(id, 'thread_read_timeout', 'Thread read timed out'));
+          if (THREAD_READS.has(method) && !refused(error)
+            && authorizeScopedResponse?.(connection.sender, method, args, null) === true) {
+            if (method === 'thread-ledger:show' && args[3] === 'refresh'
+              && ['Stream disconnected', 'Chat stream is not connected'].includes(error?.error))
+              return rawSend(socket, errorPayload(id, 'disconnected', 'Thread read interrupted'));
+            return rawSend(socket, isCurrentCommandTimeout(error) ? errorPayload(id, 'thread_read_timeout', 'Thread read timed out')
+              : errorPayload(id, 'thread_read_interrupted', 'Thread read interrupted'));
+          }
           return rawSend(socket, errorPayload(id, 'thread_unavailable', 'Thread unavailable'));
         }
         if (entry.mode === 'send') return undefined;

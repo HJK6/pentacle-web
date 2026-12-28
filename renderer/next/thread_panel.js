@@ -9,7 +9,7 @@ const { createThreadSummarySession } = require('./thread_summary_session');
 const { decodeThreadSource, sourceKey } = require('../../pentacle-chat-core/src/services/threadSummary.ts');
 const { readRolling, createReviewActions } = require('./thread_review');
 const { mountThreads } = require('./threads');
-const { createFixtureReadAdapter, homeEntry } = require('./thread_read_session');
+const { createFixtureReadAdapter, homeEntry, readDenied, scopeLost, retryPause } = require('./thread_read_session');
 const { threadMarks } = require('../../pentacle-chat-core/src/services/threadMarks.ts');
 const { openThreadIndexedStore } = require('./thread_indexed_store');
 const { createThreadOutbox } = require('./thread_outbox');
@@ -23,11 +23,6 @@ const { threadOpeningView } = require('./thread_opening');
 const { replyRoute } = require('./assistant_thread_labels');
 const { renderLedgerDelivery } = require('./chat');
 
-// The web bridge deliberately collapses rejected scoped RPCs to
-// thread_unavailable. This includes denials whose daemon detail is private.
-const readDenied = value => ['thread_unavailable', 'thread_ledger_unauthorized', 'thread_not_found', 'thread_disabled',
-  'thread_public_read_unauthorized', 'thread_direct_unauthorized']
-  .includes(value?.code ?? value?.error_code);
 const bindingPair = value => [value?.stream_id, value?.generation];
 const filingBindingKey = show => show && JSON.stringify([show.state, bindingPair(show.lead), bindingPair(show.chat),
   bindingPair(show.append_target ?? show.lead), show.lead_qualifies]);
@@ -65,6 +60,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   getInventory = () => ({}), subscribeInventory = () => () => {}, recorderOptions, addressedRoute, addressedVoice, addressedScope, addressedConversation, onDelivery, onDeliveryStates = () => {}, cacheFor, ownsCache, readList, markLinks = () => {} } = {}) {
   if (!cc || !boundary || !(await boundary.open())) throw new Error('Threads unavailable');
   const initial = boundary.current(), namespace = initial.scope;
+  const scope = { namespace, connectionGeneration: initial.connectionGeneration };
   if (!namespace || (addressedScope && (namespace !== addressedScope.namespace
     || initial.connectionGeneration !== addressedScope.connectionGeneration))) throw new Error('Threads unavailable');
   const store = await openStore({ indexedDB: env.indexedDB, name: 'pentacle-thread-drafts-v1' });
@@ -72,7 +68,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     store.close(); throw new Error('Threads unavailable');
   }
   let disposed = false, view, session, lastShow = null, selectedReady = Promise.resolve(), activeComposer = null, addressedDelivery = null;
-  let factsShowEpoch = 0, factsAcceptedShow = null, scopeLost = false;
+  let factsShowEpoch = 0, factsAcceptedShow = null, ended = false;
   let filingShowEpoch = 0, filingBindingTicket = 0, filingBinding = null;
   let sends = new Map();
   let questionRows = [], questionShow = null, questionEpoch = 0, questionReadKey = null, catalog = null, catalogEpoch = 0, hiddenDesigns = new Set();
@@ -131,7 +127,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       isCompactSource: source => compactSources.has(JSON.stringify(sourceKey(source))),
       isChatSource: source => chatStream !== null && source.subject_stream === chatStream,
       ...(native && { exchanges, homeStream: lastShow?.stream_id }),
-      timelineStarted: state.started, timelineComplete: state.timelineComplete, timelineLoading: state.loading, timelineError: !!state.error,
+      timelineStarted: state.started, timelineComplete: state.timelineComplete, timelineLoading: state.loading, timelineError: !!state.error || (state.stale && !state.started),
       waiting: overview?.waiting === true || ids.length > 0,
       questions: questionRows.filter(row => (!state.historyHidden || row.origin_thread_id === state.selected)
         && ids.includes(row.question_id) && questionRows.filter(q => q.question_id === row.question_id).length === 1)
@@ -196,7 +192,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   async function checkTapAccess(id, valid) {
     if (!valid()) return false;
     try { await checkScope(); }
-    catch (_) { if (valid()) loseScope(); return false; }
+    catch (_) { return false; } // A lost scope has ended the thread already.
     if (!valid()) return false;
     try { await session.readShow(id, true); }
     catch (_) { return valid(); } // The existing show path revokes actual refusal.
@@ -288,7 +284,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     onMore: decisions => summarySession.load({ decisions, more: true }),
     onOlder: () => session.loadOlder(),
     coverNative: since => session.coverNative(since),
-    clearExchanges: () => session.clearExchanges(),
+    clearExchanges: reason => session.clearExchanges(reason),
     refreshExchanges: () => session.refreshLatest({ refreshShow: true }),
     paintExchangeMedia(row) { hydrateDesignPreviews(row, fetchBlob); images.hydrate(row); },
     exchangePicture: button => images.source(button),
@@ -400,19 +396,30 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     const epoch = refreshEpoch;
     refreshTimer = env.setTimeout(() => refreshBrowse(epoch), 5000);
   }
+  let failures = 0;
+  async function retryOpening(threadId, epoch) {
+    let failed;
+    try { failed = !await cc.threadShow(namespace, threadId, 'composite_v2', 'refresh'); }
+    catch (error) { failed = !readDenied(error); }
+    // An answer, also a refusal, opens the thread the ordinary way.
+    if (!failed && !disposed && epoch === refreshEpoch && boundary.current().threadId === threadId) view.openChecked(threadId, true);
+  }
   function scheduleRefresh(threadId, epoch) {
     if (disposed || epoch !== refreshEpoch || boundary.current().threadId !== threadId) return;
+    failures = session.snapshot().stale ? failures + 1 : 0;
     refreshTimer = env.setTimeout(async () => {
       refreshTimer = null;
       if (disposed || epoch !== refreshEpoch || boundary.current().threadId !== threadId) return;
       try {
+        const { stale, context } = session.snapshot();
+        if (stale && !context) { await retryOpening(threadId, epoch); return; }
         // The manual-change composer already rechecks show in its serialized
         // status refresh. Reuse that reading while it still owns the route.
         const refreshed = await session.refreshLatest({ refreshShow: native, refreshFiling: !change || selectionLocked });
         if (disposed || epoch !== refreshEpoch || refreshed === false) return;
         await activeComposer?.refreshStatuses?.();
       } catch (_) {} finally { scheduleRefresh(threadId, epoch); }
-    }, 5000);
+    }, retryPause(failures));
   }
   // The combined source keeps its selection, but no longer owns a history or
   // composer. Passive shows cannot grant a send or replace a different route.
@@ -423,12 +430,12 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       && typeof row.revision === 'string' && !!row.revision.trim();
   }
   async function checkCombined(id, first, tapped) {
-    if (disposed || scopeLost || (tapped && tapped !== combinedLink)) return;
+    if (disposed || ended || (tapped && tapped !== combinedLink)) return;
     const hadLink = !!combinedLink, priorTarget = first?.merged_into || combinedTarget;
     stopRefresh();
     const epoch = refreshEpoch;
     const current = () => {
-      if (disposed || scopeLost || epoch !== refreshEpoch) return false;
+      if (disposed || ended || epoch !== refreshEpoch) return false;
       const state = session.snapshot();
       return state.selected === id && state.denied;
     };
@@ -474,30 +481,25 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       if (current()) refreshTimer = env.setTimeout(() => void checkCombined(id), 5000);
     }
   }
-  function revokeHistory(threadId) {
+  // The only way this panel ends its open thread. Without a thread it ends the panel too.
+  function endThread(reason, threadId) {
+    if (!threadId && (disposed || ended)) return;
     clearSummary();
     stopRefresh(); selectionLocked = true; lastShow = null; sends = new Map();
     factsShowEpoch++; factsAcceptedShow = null;
+    if (!threadId) { ended = true; boundary.invalidate(); session?.clear(); onScopeLost(); return; }
     boundary.select(null);
     if (native) onBinding?.(threadId, null);
-    session.denySelection(threadId);
+    session.denySelection(threadId, reason);
     onRevoke?.(threadId);
-  }
-  function loseScope() {
-    if (disposed || scopeLost) return;
-    scopeLost = true;
-    clearSummary();
-    stopRefresh(); selectionLocked = true; lastShow = null; sends = new Map();
-    factsShowEpoch++; factsAcceptedShow = null;
-    boundary.invalidate();
-    session?.clear();
-    onScopeLost();
   }
   async function checkScope(detached = false) {
     const value = await cc.threadScopeGet();
-    if ((!detached && disposed) || !value || value.namespace !== namespace || value.connectionGeneration !== initial.connectionGeneration
+    // An answer that did not come in time says nothing about the account.
+    if (value === undefined) throw Object.assign(new Error('Thread read interrupted'), { code: 'thread_read_interrupted' });
+    if ((!detached && disposed) || scopeLost(value, scope)
       || (!detached && (boundary.current().scope !== namespace || boundary.current().connectionGeneration !== initial.connectionGeneration))) {
-      loseScope();
+      endThread('scope');
       throw new Error('Thread scope unavailable');
     }
   }
@@ -545,7 +547,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     const connection = cc.webConnectionState?.();
     if (disposed || boundary.current().scope !== namespace || boundary.current().connectionGeneration !== initial.connectionGeneration
       || (connection && (!connection.open || String(connection.epoch) !== initial.connectionGeneration))) {
-      loseScope(); throw new Error('Thread scope unavailable');
+      endThread('scope'); throw new Error('Thread scope unavailable');
     }
   }
   const request = async (payload, passive = false, filingOnly = false, listTicket = null) => {
@@ -567,14 +569,14 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
         const now = boundary.current();
         const selected = now.threadId === payload.thread_id && now.selectionGeneration === selection.selectionGeneration;
         if (!disposed && !addressedRoute && selected && filingTicket >= filingBindingTicket && decoded?.merged_into) {
-          revokeHistory(payload.thread_id);
+          endThread('withdrawn', payload.thread_id);
           void checkCombined(payload.thread_id, decoded);
           return result;
         }
         if (!disposed && selectionObserved && selected && filingTicket >= filingBindingTicket
           && ((result?.type === 'thread_ledger.thread.show.ok' && result.thread_id === payload.thread_id && result.state === 'unregistered')
             || decoded?.merged_into || (decoded && decoded.canonical_thread_id !== payload.thread_id))) {
-          revokeHistory(payload.thread_id);
+          endThread('withdrawn', payload.thread_id);
           return result;
         }
         const signature = filingBindingKey(decoded);
@@ -582,7 +584,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
           if (filingTicket < filingBindingTicket && signature !== filingBinding) throw new Error('Thread binding changed');
           if (filingTicket >= filingBindingTicket) {
             if (filingBinding !== null && signature !== filingBinding) {
-              if (native) session.clearExchanges();
+              if (native) session.clearExchanges('withdrawn');
               session.invalidateFiling(payload.thread_id); clearSummary(payload.thread_id);
             }
             filingBinding = signature; filingBindingTicket = filingTicket;
@@ -688,11 +690,10 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
           factsAcceptedShow = null; session.invalidateDetailFacts();
         }
         if (readDenied(error) && now.threadId && (payload.thread_id ?? payload.thread) === now.threadId)
-          revokeHistory(now.threadId);
-        let currentScope = null;
-        try { currentScope = await cc.threadScopeGet(); } catch (_) {}
-        if (!currentScope || currentScope.namespace !== namespace
-          || currentScope.connectionGeneration !== initial.connectionGeneration) loseScope();
+          endThread('refused', now.threadId);
+        let answer;
+        try { answer = await cc.threadScopeGet(); } catch (_) {}
+        if (scopeLost(answer, scope)) endThread('scope');
       }
       throw error;
     }
@@ -733,7 +734,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       canLink: state.context && selectionRecord && opening.canLink(),
       history: native ? state.history.filter(row => !homeEntry(row, lastShow?.stream_id)) : state.history,
       sends, latestAccepted: state.latestAccepted,
-      historyError: !!state.error && !combined,
+      historyError: !!state.error && !combined, stale: state.stale,
       historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
     }), { filingOnly });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
@@ -749,7 +750,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       questionRows = questionRows.filter(question => question.origin_thread_id !== id);
       if (reread) void refreshQuestions(true);
     },
-    onScopeLost: loseScope, onSelectionLost(id) { if (boundary.current().threadId === id) revokeHistory(id); },
+    onScopeLost: () => endThread('scope'), onSelectionLost(id, reason) { if (boundary.current().threadId === id) endThread(reason, id); },
     requestList: readList && ((ticket, passive) => request({ type: 'thread_ledger.thread.list', view: 'open_attention' }, passive, false, ticket)),
     factsCurrent(reply, threadId) {
     const current = boundary.current();
@@ -860,7 +861,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   }
   const markers = promiseMarkers(cc, env);
   function selectThread(id) {
-      stopRefresh(); markers.clear(); sends = new Map(); native = false; change = null;
+      stopRefresh(); markers.clear(); sends = new Map(); native = false; change = null; failures = 0;
       selectionLead = null; selectionRecord = false; selectionObserved = false; selectionLocked = false; preparationTail = Promise.resolve();
       factsShowEpoch++; factsAcceptedShow = null;
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
@@ -939,7 +940,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     const connection = cc.webConnectionState?.();
     if (current.scope !== namespace || current.connectionGeneration !== initial.connectionGeneration
       || (connection && (!connection.open || String(connection.epoch) !== initial.connectionGeneration))) {
-      loseScope(); return;
+      endThread('scope'); return;
     }
     session.refreshInventory({ invalidateFacts: !getInventory().inventoryCurrent });
   });

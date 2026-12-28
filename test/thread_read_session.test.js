@@ -55,18 +55,22 @@ test('unchanged selected thread accepts its own late page after a valid list ref
   assert.deepEqual(adapter.snapshot().nextKey, page.next_key);
 });
 
-test('a failed list refresh clears the selected data instead of retaining stale authorization', async () => {
-  let unavailable = false;
+test('a refused list clears the selected data, and a list that cannot be read keeps it', async () => {
+  let unavailable = null;
   const adapter = createFixtureReadAdapter({ request: async payload => {
     if (payload.type === 'thread_ledger.thread.list') {
-      if (unavailable) throw new Error('unavailable');
+      if (unavailable) throw unavailable;
       return list([row]);
     }
     if (payload.type === 'thread_ledger.thread.show') return { type: 'thread_ledger.thread.show.ok', ...row };
     if (payload.type === 'thread_ledger.timeline') return page;
     throw new Error('Unexpected fixture request');
   } });
-  await adapter.loadList(); await adapter.select('a'); unavailable = true; await adapter.loadList();
+  await adapter.loadList(); await adapter.select('a');
+  unavailable = new Error('unavailable'); await adapter.loadList();
+  assert.equal(adapter.snapshot().selected, 'a'); assert.equal(adapter.snapshot().list.length, 1);
+  assert.equal(adapter.snapshot().history.length, 1); assert.equal(adapter.snapshot().error, '');
+  unavailable = { code: 'thread_ledger_unauthorized' }; await adapter.loadList();
   assert.equal(adapter.snapshot().selected, null); assert.equal(adapter.snapshot().context, null);
   assert.deepEqual(adapter.snapshot().history, []); assert.equal(adapter.snapshot().error, 'List unavailable');
 });
@@ -115,7 +119,7 @@ test('open_attention refresh revalidates a filtered selection by ID without losi
       return { type: 'thread_ledger.thread.show.ok', ...row, state: visible ? 'open' : 'finished' };
     }
     if (payload.type === 'thread_ledger.timeline') return page;
-    throw new Error('Revoked');
+    throw { code: 'thread_not_found' };
   } });
   await adapter.loadList();
   assert.equal(adapter.snapshot().list.length, 1);
@@ -225,6 +229,12 @@ test('superseded contextual replies cannot replace or clear newer selection fact
   await first;
   assert.equal(adapter.snapshot().context.detailFacts.threadId, 'b');
   assert.deepEqual(adapter.snapshot().context.detailFacts.linkedOpenQuestionIds, ['new']);
+  const shown = adapter.snapshot();
+  for (const reason of ['timeout', 'thread_read_interrupted', undefined]) {
+    if (reason) adapter.denySelection('b', reason);
+    adapter.clearExchanges(reason);
+    assert.deepEqual(adapter.snapshot(), shown, 'only a listed reason ends an open thread');
+  }
   adapter.denySelection('b');
   assert.equal(adapter.snapshot().context, null);
 });
@@ -284,7 +294,7 @@ test('a newer list without a progress preview retires its old preview and a dela
     if (++reads === 1) return list([{ ...row, status_preview: 'Visible old progress' }]);
     if (reads === 2) return new Promise(resolve => { release = resolve; });
     if (reads === 3) return list([row]);
-    throw new Error('scope denied');
+    throw { code: 'thread_ledger_unauthorized' };
   } });
   await adapter.loadList();
   assert.equal(adapter.snapshot().list[0].preview, 'Visible old progress');

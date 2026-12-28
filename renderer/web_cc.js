@@ -512,16 +512,20 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
         const state = transport.connectionState;
         return state?.open && state.epoch === epoch;
       };
-      let result;
+      let result, pairing = false;
       try {
         result = await call('thread-scope:get');
         if (result === null && current()) {
+          pairing = true;
           if (!(await pair(epoch, opening)) || !current()) return null;
+          pairing = false;
           localScope = { epoch };
           result = await call('thread-scope:get');
         }
       } catch (error) {
-        return error?.code === 'thread_read_timeout' || !current() ? undefined : null;
+        // Only a refusal, or a proof that cannot be given, is an answer about the account.
+        const refused = pairing ? error?.code !== 'thread_read_timeout' : error?.code === 'thread_unavailable';
+        return refused && current() ? null : undefined;
       }
       if (!current() || !result || typeof result !== 'object' || Array.isArray(result)
         || Object.keys(result).length !== 1 || typeof result.namespace !== 'string'

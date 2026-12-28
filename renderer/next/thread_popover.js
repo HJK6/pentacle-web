@@ -3,7 +3,7 @@
 const { createThreadShellBoundary } = require('./thread_shell_boundary');
 const { mountThreadPanel } = require('./thread_panel');
 const { createFilingFreshness } = require('./thread_filing');
-const { createFixtureReadAdapter, createThreadReadCache } = require('./thread_read_session');
+const { createFixtureReadAdapter, createThreadReadCache, retryPause } = require('./thread_read_session');
 const { discardThreadDrafts } = require('./thread_draft_queue');
 const { discardPagePictures } = require('./draft_records');
 
@@ -35,13 +35,15 @@ function createThreadPopover(cc) {
   async function readScope(current = () => true, opening) {
     const ticket = ++scopeTicket;
     let scope;
-    try { scope = await cc.threadScopeGet?.(opening); } catch (_) { scope = null; }
+    try { scope = await cc.threadScopeGet?.(opening); } catch (_) {}
     if (!current()) return null;
     const connection = cc.webConnectionState?.();
+    // No answer on an open connection says nothing about the account. Open threads stay.
+    if (scope === undefined && connection?.open !== false) return undefined;
     if (!scope || typeof scope.namespace !== 'string' || !/^[0-9a-f]{64}$/.test(scope.namespace) || typeof scope.connectionGeneration !== 'string'
       || !scope.connectionGeneration || (namespace && namespace !== scope.namespace)
       || (connection && (!connection.open || String(connection.epoch) !== scope.connectionGeneration))) {
-      if (ticket === scopeTicket) retireCache(scope === undefined || connection?.open === false ? 'reset' : 'scope');
+      if (ticket === scopeTicket) retireCache(connection?.open === false ? 'reset' : 'scope');
       return null;
     }
     if (connectionGeneration && connectionGeneration !== scope.connectionGeneration) retireCache('reconnect');
@@ -76,7 +78,15 @@ function createThreadPopover(cc) {
     let pairId;
     const opening = options.allowPairing !== false && !options.initialThreadId && !options.switchFrom && !options.addressedScope
       ? { current, onPair(id) { pairId = id; } } : undefined;
-    const boundary = createThreadShellBoundary({ readScope: () => readScope(current, opening) });
+    const boundary = createThreadShellBoundary({ readScope: async () => {
+      for (let failures = 1; ; failures++) {
+        const scope = await readScope(current, opening);
+        if (scope !== undefined || !cc.threadScopeGet) return scope;
+        if (current()) root.replaceChildren(message('Connection is slow. Trying again…'));
+        await new Promise(resolve => env.setTimeout(resolve, retryPause(failures)));
+        if (!current()) return null;
+      }
+    } });
     function message(text) {
       const line = doc.createElement('p');
       line.className = 'threads-empty';
