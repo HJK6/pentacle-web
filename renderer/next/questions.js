@@ -12,6 +12,8 @@ const { mountTypedForm } = require('./question_typed');
 const { createQuestionReports } = require('./question_reports');
 const { createQuestionRecordings } = require('./question_voice');
 const { mountAnswerBar } = require('./question_answer_bar');
+const { createQuestionPlans } = require('./question_plans');
+const { mountPlanReader } = require('./question_plan_reader');
 const cardModel = require('./question_card_model');
 const { icon } = require('./question_blocks');
 const { renderLaneIcon } = require('./lane_glyph');
@@ -19,6 +21,10 @@ const { renderLaneIcon } = require('./lane_glyph');
 const RECEIPT_MS = 2600;
 const ANSWERED_STATES = new Set(['answered', 'consumed']);
 const BLOCKED_PHASES = ['sending', 'checking', 'sent', 'answered', 'closed', 'check_failed'];
+// A pending list or thread that is drawn again checks its question first. An open plan waits this long for it.
+const PLAN_PLACE_GRACE = 10_000;
+const QUESTION_MOVED = 'Question no longer available in this thread.';
+const PLAN_REFUSED = new Set(['plan_stale', 'plan_revision_required']);
 const SNOOZED_PRESENTATION_KEY = 'pentacle.next.questions.observedSnoozes';
 // What a secret card says when Save does not go through: fixed words per daemon rule, never a reply's text.
 const SECRET_ERRORS = {
@@ -656,7 +662,9 @@ function createQuestions(options = {}) {
     prompt.textContent = text(model.prompt) || text(item.notification?.body);
     if (prompt.textContent) form.appendChild(prompt);
 
-    if (model._unavailable) {
+    // A plan this build cannot read must not become a question without one.
+    if (model._unavailable || item.notification?.question?.card?.plan !== undefined) {
+      if (!model._unavailable) element('p', 'next-question-not-sent', form, 'Update Pentacle to read this plan and answer.');
       parent.appendChild(form);
       return;
     }
@@ -882,6 +890,8 @@ function createQuestions(options = {}) {
     const current = stateFor(item.id);
     if (BLOCKED_PHASES.includes(current.phase)) return;
     if (!skip && !prepared && !hasAnswer(item.model, current.draft)) return;
+    const asksPlan = plans.carries(item);
+    if (asksPlan && planState(item).phase !== 'ready') return;
     const notificationId = durableQuestionNotificationId(item.notification);
     if (!notificationId || (!item.proposal && typeof cc.notificationResolve !== 'function')) {
       current.phase = 'not_sent';
@@ -889,9 +899,11 @@ function createQuestions(options = {}) {
       renderAll(); emit();
       return;
     }
-    const payload = skip ? { [item.model.response_mode === 'free_text' ? 'text' : 'custom_text']: QUESTION_SKIP_TEXT, submit: true }
+    const answer = skip ? { [item.model.response_mode === 'free_text' ? 'text' : 'custom_text']: QUESTION_SKIP_TEXT, submit: true }
       : prepared ? prepared.payload : answerPayload(item);
-    if (!payload) return;
+    if (!answer) return;
+    // An answer to a plan is pinned to the revision on this card, also if it is sent again.
+    const payload = asksPlan ? { ...answer, plan_revision: item.card.plan.revision } : answer;
     const receiptText = skip ? 'Skipped' : prepared ? prepared.label : answerLabel(item);
     current.receiptLabel = !skip && prepared?.receiptLabel ? prepared.receiptLabel : '';
     const hasNote = !skip && (prepared ? !!prepared.hasNote : current.draft.values.length > 0 && !!current.draft.text.trim());
@@ -919,13 +931,34 @@ function createQuestions(options = {}) {
       try { valid = await item.threadGuard(item); } catch (_) {}
       if (!valid) {
         current.phase = 'not_sent';
-        current.retryMessage = 'Question no longer available in this thread.';
+        current.retryMessage = QUESTION_MOVED;
+        renderAll(); emit();
+        // The plan open here may have moved with it, also since the last read began.
+        if (asksPlan) void plans.read(item, { keep: true });
+        return;
+      }
+    }
+    // Read once more right before it leaves. A refused read or a question replaced meanwhile sends nothing.
+    if (asksPlan) {
+      const plan = await plans.read(item, { keep: true });
+      if (!plan || !planStands(item) || !planHere(item, plan)) {
+        // A refused plan says so on its card. Anything else that stopped the answer is said here.
+        const told = !planStands(item) || planState(item).phase === 'failed';
+        current.phase = told ? 'open' : 'not_sent';
+        current.retryMessage = told ? '' : plan ? QUESTION_MOVED : 'The connection changed. Send your answer again.';
         renderAll(); emit();
         return;
       }
     }
     try {
       const result = await cc.notificationResolve(notificationId, questionActionKind(item.notification), payload);
+      if (asksPlan && PLAN_REFUSED.has(result?.error_code)) {
+        current.phase = 'open';
+        plans.refuse(item, 'This plan changed. Your answer was not sent.');
+        renderAll(); emit();
+        void options.retryQuestionIdentity?.();
+        return;
+      }
       if (!result || result.ok === false) throw new Error(result?.error || 'Question answer failed.');
       markSent(item, receiptText, result.question || result.notification?.question || null, false, skip, hasNote);
     } catch (_) {
@@ -1077,6 +1110,7 @@ function createQuestions(options = {}) {
     if (designPick && (!onlyId || designPick.id === onlyId)) designPick = null;
     forgetSecret(onlyId);
     if (!keepDesign) releaseDesign(onlyId);
+    closePlan(onlyId);
     reports.release(onlyId);
     recordings.leave(onlyId);
   }
@@ -1236,8 +1270,116 @@ function createQuestions(options = {}) {
     return dictation;
   }
 
+  // ---- the plan behind a decision: its proof, and its reader over the place the card was opened from
+  const plans = createQuestionPlans({ cc, env: doc?.defaultView, changed: id => { syncForms(id); settlePlan(); } });
+  const planTops = new Map();
+  let planReader = null;
+  let planOpening = null;
+
+  // The question still waits with this same plan, in the list or in Later.
+  function planStands(item) {
+    const snapshot = getSnapshot();
+    return !answeredIds.has(item.id) && [...snapshot.list, ...snapshot.snoozed].some(candidate => candidate.id === item.id
+      && durableQuestionNotificationId(candidate.notification) === durableQuestionNotificationId(item.notification)
+      && candidate.card?.plan?.revision === item.card.plan.revision);
+  }
+
+  // A card in a thread shows and answers its plan only while the last read names that thread.
+  const planMoved = (item, plan) => !!item.threadPin && plan.threadId !== item.threadPin.scope?.context?.threadId;
+  const planHere = (item, plan) => !planMoved(item, plan) && (!item.threadPin || threadPinCurrent(item.threadPin, item));
+
+  // The proof as it counts in the place of this card.
+  function planState(item) {
+    const state = plans.state(item);
+    return state.phase === 'ready' && planMoved(item, state.plan) ? { ...state, phase: 'failed', message: QUESTION_MOVED } : state;
+  }
+
+  function wantPlan(item) {
+    plans.want(item);
+    // Another place proved it for its own thread. This one asks for itself.
+    if (planState(item).message === QUESTION_MOVED) plans.look(item);
+  }
+
+  // The question as the place under the reader has it now, with that place's own guard; null while it is drawn again
+  // or when that place shows another question.
+  function planOrigin({ item, frame, scope }) {
+    for (const mount of mounts.values()) {
+      if (mount.kind === 'plan' || !mount.formIds.has(item.id) || editorScope(mount) !== scope || !frame.contains(mount.container)) continue;
+      if (mount.kind !== 'cards') return latestItem(item);
+      const found = itemsForContext(getSnapshot(), mount.context).find(candidate => candidate.id === item.id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  async function openPlan(item, mount) {
+    const frame = mount.container.closest('.thread-card,.lanes-card') || mount.container.parentElement;
+    const place = { item, frame, scope: editorScope(mount), key: `${editorScope(mount)}:${item.id}` };
+    planOpening = place;
+    const plan = await plans.read(item, { keep: true });
+    // Leaving the place or a newer tap ends this one.
+    if (planOpening !== place) return;
+    planOpening = null;
+    if (disposed || !plan || planReader || !frame?.isConnected || mount.container.closest('[hidden]') || !planStands(item) || !planHere(item, plan) || !planOrigin(place)) return;
+    const target = { ...place, slot: null, timer: null, close: null };
+    planReader = target;
+    target.close = mountPlanReader({ document: doc, frame, title: item.title, plan, top: planTops.get(place.key),
+      mountCard(slot) {
+        target.slot = slot;
+        return registerMount(slot, { kind: 'plan', container: slot, target, formIds: new Set(), formRefs: new Map() });
+      },
+      onAnswer() {
+        const choice = target.slot.querySelector('.next-question-option:not(:disabled)');
+        if (!choice) return;
+        choice.focus({ preventScroll: true });
+        const view = target.slot.parentElement;
+        view.scrollTop += Math.max(0, choice.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom);
+      },
+      onClose() { closePlan(); plans.look(item); } });
+  }
+
+  function closePlan(onlyId) {
+    if (!onlyId || planOpening?.item.id === onlyId) planOpening = null;
+    const target = planReader;
+    if (!target?.close || (onlyId && target.item.id !== onlyId)) return;
+    planReader = null;
+    clearTimeout(target.timer);
+    planTops.set(target.key, target.close());
+  }
+
+  // Atlas and Questions share one frame. The one that leaves takes its plan along.
+  function leavePlan(frame) {
+    if (planOpening?.frame === frame) planOpening = null;
+    if (planReader?.frame === frame) closePlan();
+  }
+
+  // After every change: the reader leaves with its question, its proof or its place.
+  function settlePlan() {
+    const target = planReader;
+    if (!target?.close) return;
+    const { item } = target;
+    if (!target.slot.isConnected || !planStands(item) || planState(item).phase === 'failed') { closePlan(); return; }
+    const origin = planOrigin(target);
+    if (origin) {
+      clearTimeout(target.timer);
+      target.timer = null;
+      if (origin.threadPin?.scope === item.threadPin?.scope) return;
+      // The place was drawn again. Its new guard is the one that decides about an answer.
+      target.item = origin;
+      renderMount(mounts.get(target.slot));
+      return;
+    }
+    if (target.timer) return;
+    target.timer = setTimeout(() => closePlan(), PLAN_PLACE_GRACE);
+    plans.look(item);
+  }
+
   const typedApi = {
     doc,
+    plans,
+    planState,
+    wantPlan,
+    openPlan,
     pictures,
     later,
     stateFor,
@@ -1679,6 +1821,12 @@ function createQuestions(options = {}) {
     mount.container.replaceChildren();
     const snapshot = getSnapshot();
     if (mount.kind === 'card') { renderQuestionsCard(mount, snapshot); return; }
+    if (mount.kind === 'plan') {
+      const item = planOrigin(mount.target) || mount.target.item;
+      const isLater = snapshot.snoozed.some(candidate => candidate.id === item.id);
+      if (!renderReceipt(mount.container, item, true)) mountForm(mount.container, mount, item, isLater, { inReader: true });
+      return;
+    }
     if (mount.kind === 'list') {
       mount.container.classList.add('next-questions-list');
       if (options.questionReadFailed?.()) {
@@ -1737,6 +1885,8 @@ function createQuestions(options = {}) {
       }
       renderMount(mount);
     }
+    plans.forget(new Set([...projection.questions, ...projection.snoozed].map(item => item.id)));
+    settlePlan();
   }
 
   // A redraw replaces the form. Restore the active field and selection within the same question and mount.
@@ -1799,6 +1949,7 @@ function createQuestions(options = {}) {
     if (prior) { if (prior.context?.threadScope) { prior.context.threadScope.active = false; retireThreadReviews(prior.context.threadScope); } releaseMountForms(prior); }
     mounts.set(container, mount);
     renderMount(mount);
+    if (mount.kind !== 'plan') settlePlan();
     return () => {
       const current = mounts.get(container);
       if (current !== mount) return;
@@ -1806,6 +1957,7 @@ function createQuestions(options = {}) {
       releaseMountForms(mount);
       mounts.delete(container);
       container.replaceChildren();
+      if (mount.kind !== 'plan') settlePlan();
     };
   }
 
@@ -1817,7 +1969,7 @@ function createQuestions(options = {}) {
     const mount = { kind: 'cards', container, context: { ...context }, formIds: new Set(), formRefs: new Map() };
     const unmount = registerMount(container, mount);
     if (context.threadScope) unmount.update = next => {
-      mount.context = { ...next }; retireThreadReviews(next.threadScope); renderMount(mount);
+      mount.context = { ...next }; retireThreadReviews(next.threadScope); renderMount(mount); settlePlan();
     };
     return unmount;
   }
@@ -1884,11 +2036,20 @@ function createQuestions(options = {}) {
 
   // The daemon's asset frames reach an open report and the count on its card; the seat says when it
   // closed the report by itself.
-  const assetFrame = frame => reports.frame(frame);
+  // A renewed connection proves every shown plan again.
+  function assetFrame(frame) {
+    reports.frame(frame);
+    if (frame?.type !== '__reconnect') return;
+    plans.expire();
+    for (const forms of [...formsById.values()]) {
+      const item = [...forms][0]?.__questionItem;
+      if (plans.carries(item)) void plans.read(item);
+    }
+  }
   const reportClosed = () => { reports.closed(); for (const id of reportCards.keys()) syncForms(id); };
 
   return {
-    update, getSnapshot, mountList, mountCards, selectContextQuestion, mountCard, mountYouSaid, openCard, leaveCard, showQuestion, retryForQuestion, subscribe, dispose,
+    update, getSnapshot, mountList, mountCards, selectContextQuestion, mountCard, mountYouSaid, openCard, leaveCard, leavePlan, showQuestion, retryForQuestion, subscribe, dispose,
     designReviews, mountDesignAnswer, picture: (blob, title, className) => pictures.frame(blob, title, className),
     assetFrame, reportClosed, captureFocus: captureEditableFocus, restoreFocus: restoreEditableFocus,
   };

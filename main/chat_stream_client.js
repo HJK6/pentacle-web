@@ -1419,6 +1419,7 @@ try {
     if (a.note !== undefined) payload.note = a.note;
     if (a.submit !== undefined) payload.submit = a.submit;
     if (a.spawn !== undefined && a.spawn !== null) payload.spawn = a.spawn;
+    if (a.plan_revision !== undefined) payload.plan_revision = a.plan_revision;
     return this.sendCommand(payload, 'notification');
   }
 

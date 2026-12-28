@@ -217,6 +217,8 @@ const SCENARIOS = [
   ['next-report-review', require('./next_scenarios').reportReview],
   ['next-secret-questions', require('./next_scenarios').secretQuestions],
   ['next-typed-questions-daemon', require('./next_lanes_scenarios').nextTypedQuestionsDaemon],
+  ['next-plan-questions', require('./next_lanes_scenarios').nextPlanQuestions],
+  ['next-plan-questions-daemon', require('./next_lanes_scenarios').nextPlanQuestionsDaemon],
   ['next-lanes-root', require('./next_lanes_scenarios').nextLanesRoot],
   ['next-lanes-projects', require('./next_lanes_scenarios').nextLanesProjects],
   ['next-lanes-slices', require('./next_lanes_scenarios').nextLanesSlices],

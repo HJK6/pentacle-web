@@ -347,7 +347,7 @@ function writeProfile(scratch, daemonPort, modelerFixtureUrl = null, catalog = n
 
 function fixtureDaemonEnv(extra, scratch = null) {
   const env = { ...process.env, ...extra,
-    ...(scratch ? { PENTACLE_MEMORY_ROOT: path.join(scratch, 'memory'), WORK_INDEX_SWEEP_S: '1' } : {}) };
+    ...(scratch ? { PENTACLE_MEMORY_ROOT: path.join(scratch, 'memory'), WORK_INDEX_SWEEP_S: '1', PENTACLE_PLAN_CARDS: '1' } : {}) };
   for (const key of [
     'PENTACLE_DAEMON_PROGRESS_PATH', 'PENTACLE_DAEMON_INSTANCE_ID',
     'PENTACLE_DAEMON_STDOUT_PATH', 'PENTACLE_DAEMON_STDERR_PATH',

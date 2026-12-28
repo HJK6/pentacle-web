@@ -570,6 +570,7 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
       submit: options?.submit,
       by: options?.by || 'operator',
       spawn: options?.spawn,
+      plan_revision: options?.plan_revision,
     }),
     notificationCreate: (args) => call('chat-stream:notification-create', args || {}),
     assetList: (args) => call('chat-stream:asset-list', args || null),
