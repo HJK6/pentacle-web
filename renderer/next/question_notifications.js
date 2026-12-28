@@ -124,12 +124,13 @@ function createQuestionNotifications(onChange = () => {}, options = {}) {
     const state = record?.state || record?.question?.state;
     if ((!state || state === 'open') && retiredQuestions.has(questionId(record))) return false;
     const merged = mergeDurableQuestionNotification(previous, record);
-    if (!merged) return false;
-    if (state && state !== 'open') {
+    // A terminal frame may arrive before its question. Only a frame for a different view request is ignored.
+    if (state && state !== 'open' && (merged || !previous)) {
       terminalNotifications.add(id);
       const qid = questionId(record) || questionId(previous);
       if (qid) terminalQuestions.add(qid);
     }
+    if (!merged) return false;
     records.set(id, applySnooze(merged, record.question));
     const card = merged.question?.card;
     if (card && (card.subkind === 'secret_view' || Object.hasOwn(card, 'secret_view'))) {
