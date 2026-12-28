@@ -13,6 +13,10 @@ const REASONS = {
   thread_revision_conflict: 'This thread just changed. Check it, then try again.',
   thread_lead_handoff_in_flight: 'This thread is changing its agent. Try again when that is done.',
   thread_accountable_lane_open: 'This thread still has open work. Finish that first.',
+  thread_close_unsettled: 'The assistant still has points of this thread to settle. Delete the thread after that is done.',
+  thread_show_first: 'The assistant wants to show you the result of this thread first.',
+  thread_feedback_pending: 'Your feedback here is not settled yet. Delete the thread after that is done.',
+  thread_report_pending: 'A report here still waits for your review.',
   thread_title_invalid: 'Use a name on one line.',
 };
 

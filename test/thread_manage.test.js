@@ -110,7 +110,7 @@ test('a refused Delete says why, keeps the thread and its draft, and a new try i
   const s = await open(t);
   const input = s.host.querySelector('[data-next-message]');
   input.value = 'Draft stays'; input.dispatchEvent(new s.env.Event('input', { bubbles: true }));
-  s.answers.push('thread_pending_reply', 'thread_accountable_lane_open');
+  s.answers.push('thread_pending_reply', 'thread_accountable_lane_open', 'thread_close_unsettled');
   await s.remove();
   assert.match(s.notice(), /still waits for its answer/);
   assert.equal(s.host.querySelector('[data-next-message]').value, 'Draft stays');
@@ -119,6 +119,8 @@ test('a refused Delete says why, keeps the thread and its draft, and a new try i
   await s.remove();
   assert.match(s.notice(), /open work/);
   assert.notEqual(s.sent[0].request_id, s.sent[1].request_id);
+  await s.remove();
+  assert.match(s.notice(), /points of this thread to settle/);
   assert.equal(s.closed(), 0);
 });
 
