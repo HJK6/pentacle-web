@@ -2,6 +2,7 @@
 
 const { mountChat, threadMarkSvg } = require('./chat');
 const { mountHeadActions } = require('./head_actions');
+const { mountReplaceView } = require('./replace_view');
 const { mountAllPending } = require('./thread_review_view');
 const { pendingDecisions } = require('./thread_review');
 const { mountThreadStatus } = require('./thread_summary_view');
@@ -12,7 +13,7 @@ const setLaneHue = typeof module !== 'undefined' ? require('./thread_filing').se
 
 // This view consumes already-authorized thread data supplied by its owner. It
 // deliberately has no transport: list/show do not establish a writable route.
-function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, composerNote, opening, onLink, summaryActions = {}, browseState = {}, onHistoryPosition } = {}) {
+function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, composerNote, opening, onLink, summaryActions = {}, browseState = {}, onHistoryPosition, replaceView } = {}) {
   const doc = root.ownerDocument;
   const hostClass = root.className || '';
   const rowIds = new WeakMap(), groupKeys = new WeakMap();
@@ -24,7 +25,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   let listBody = null, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
-  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, staleNote = null, headActions = null;
+  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, staleNote = null, headActions = null, replacement = null;
   const el = (tag, cls, text) => {
     const n = doc.createElement(tag);
     n.className = cls;
@@ -284,6 +285,10 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     summaryView = mountThreadStatus(root, { head: frame.head, body: historyHost, ...summaryActions, onOlder: () => onOlder(thread.id) });
     summaryView.update(thread);
     summaryView.setEnabled(!thread.historyRevoked);
+    if (replaceView) {
+      replacement = mountReplaceView({ ...replaceView, card: root, head: frame.head, composer: compose });
+      replacement.update(thread.replace);
+    }
     if (thread.historyRevoked) { compose.hidden = true; return; }
     if (typeof mountDraftComposer === 'function') {
       composer = mountDraftComposer(compose, thread, composerDrafts, historyChat);
@@ -302,6 +307,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     historyChat?.destroy(); historyChat = null; historyThreadId = null;
     detailMark = null; detailTitle = null; detailSubtitle = null; summaryView?.destroy(); summaryView = null;
     headActions?.reset(); headActions?.destroy(); headActions = null; manage = null;
+    replacement?.destroy(); replacement = null;
     root.replaceChildren();
     if (showPending) {
       root.className = (hostClass + ' threads-view threads-pending').trim();
@@ -323,7 +329,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       if (pending) pending.update(decisions(), notice);
       else if (listBody) paintList();
     },
-    updateSummary(model) { manage = model.manage; headActions?.update(); summaryView?.update(model); historyChat?.updateSummary(model.summary, model.hue); historyChat?.setQuestions(questionController?.(), { threadId: selected, questions: model.questions, review: model.review, verify: summaryActions.verifyQuestion }); },
+    updateSummary(model) { manage = model.manage; headActions?.update(); replacement?.update(model.replace); summaryView?.update(model); historyChat?.updateSummary(model.summary, model.hue); historyChat?.setQuestions(questionController?.(), { threadId: selected, questions: model.questions, review: model.review, verify: summaryActions.verifyQuestion }); },
     jumpSource(source, control, valid) { const id = selected; if (valid()) historyChat?.prepare(); return control.jump(() => historyChat?.findSource(source), () => !!id && selected === id && valid()); },
     jumpQuestion(id, control, valid) {
       if (!historyChat?.openQuestion(id)) return false;
@@ -338,6 +344,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       }
       select(id);
     },
+    // The same thread again, with the composer that now fits it.
+    reopen(id) { if (selected === id) select(id); },
     open(id) {
       if (threads.some(row => row.id === id)) select(id);
     },
@@ -357,6 +365,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
         if (filingOnly) return;
         staleNote.hidden = !current.stale;
         manage = current.manage; headActions?.update();
+        manage = current.manage; headActions?.update(); replacement?.update(current.replace);
         summaryView?.setEnabled(!current.historyRevoked);
         summaryView?.update(current);
         showLinks(current);
@@ -375,6 +384,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       pending?.destroy();
       summaryView?.destroy();
       headActions?.destroy();
+      replacement?.destroy();
       historyChat?.destroy();
       const cleanup = composer?.dispose?.();
       composerDrafts.clear(); threads = []; selected = null; root.replaceChildren();

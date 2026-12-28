@@ -47,7 +47,7 @@ const { createChatWindow, chatFor, renderLedgerHistory, setDashboardBoards, pane
 const { createChatHistory } = require('./chat_history');
 const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
 const { registeredSendGuard } = require('./thread_chat');
-const { createAccountDrafts } = require('./draft_records');
+const { createAccountDrafts, draftRecord } = require('./draft_records');
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const store = window.PentacleChatStore;
 const view = window.PentacleChatView;
@@ -267,6 +267,22 @@ const chatWindow = createChatWindow({
 });
 // A build that no longer has this page's terminal files is a newer one: offer it at once.
 const terminalLibrary = createTerminalLibrary(window, { onFailure: () => checkForUpdate() });
+// Swap model offers what New thread offers. The leading agent is described by its own session.
+const replaceView = {
+  prompts: new Map(),
+  async choices() {
+    const response = await catalogLoader.load({ refresh: true });
+    if (!response?.ok) throw new Error(response?.error || 'Unable to load models');
+    const hosts = config.hostIds?.length ? config.hostIds : ['local'];
+    return { catalog: response.catalog, machineOptions: hosts.map(id => ({ id, label: hostPresentation.hostLabel(config, id) })),
+      localHostId: config.chatStream?.localHost || config.localHostId || 'local', accountLabels: config.chatStream?.accountLabels || {} };
+  },
+  agent(lead) {
+    const row = lead && sessions().find(s => s.stream_id === lead.stream_id && s.session_generation === lead.generation);
+    return row ? { model: row.effective_model || row.model, effort: row.effective_effort || row.effort, host: row.host,
+      alive: !isClosed(row) && !row.closed_at } : null;
+  },
+};
 const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, mountChatCard(stage, {
   key, slot, icons, node, button, sessions, store, cc, config, drafts, history: chatHistory,
   paintTranscript, attachTranscript, transcriptPlace: element => transcriptPlace(element, true), catalogLoader, hostPresentation,
@@ -276,6 +292,7 @@ const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, moun
   onRename: renameChat, onDelete: deleteChat, canEdit: s => !isProtected(s) && visibleChats().some(row => row.stream_id === s.stream_id),
   isPending: id => pendingNames.has(id) || pendingDeletes.has(id),
   knownHosts: () => [...visibleChats().filter(s => !isProtected(s)).map(s => s.host || (String(s.stream_id || '').includes(':') ? s.stream_id.split(':')[0] : '')), ...Object.keys(state.hosts || {})],
+  replaceView,
   onSwitch: seat => seat === threadSeat() ? openThreadSwitch(threadContext.id, cards[seat].title) : openChatSwitch(seat),
   nameFor: chatName, recorderOptions: microphone.recorderOptions, onMode: () => paintWorking(),
 })]));
@@ -478,6 +495,26 @@ function leadChange(id, { prior, lead }) {
   const text = edit?.id === id && edit.generation === prior.generation && edit.version === draft.version ? draft.text : '';
   return { name: name && name !== lead.stream_id ? name : 'A new agent', text };
 }
+// A draft goes with its thread when another composer takes its place. Only what was written in that thread moves.
+const carryDraft = {
+  fromChat(id, chat, pictures) {
+    const draft = drafts.get(chat.stream_id), edit = threadEdits.get(draft);
+    if (!draft) return '';
+    if (draft.pictures?.items.length) { const { items } = draft.pictures; pictures.adopt(items); draft.pictures.drop(items, true); }
+    if (edit?.id !== id || edit.generation !== chat.generation || edit.version !== draft.version) return '';
+    const { text } = draft;
+    draft.text = ''; draft.version++;
+    return text;
+  },
+  toChat(id, chat, text, pictures) {
+    if (!text && !pictures.items.length) return false;
+    const draft = draftRecord(drafts, chat.stream_id, window), { items } = pictures;
+    draft.text = [draft.text, text].filter(Boolean).join('\n'); draft.version++;
+    draft.pictures.adopt(items); pictures.drop(items, true);
+    threadEdits.set(draft, { id, generation: chat.generation, version: draft.version });
+    return true;
+  },
+};
 function bindThread(control, id, chat, receipts) {
   if (control !== activeThread || id !== threadContext?.id) return;
   const prior = threadContext.receipts;
@@ -1198,7 +1235,7 @@ function renderPopover() {
         const chat = chatFor(cards[seat].transcript);
         if (!chat.openQuestion(id)) return false;
         return control.jump(() => chat.findQuestion(id), () => valid() && threadContext === context && cards[seat].id === stream);
-      }, onFiling: colorThreadMark, leadChange, onRevoke: revokeThreadPicture, onSwitch: openThreadSwitch, switchFrom: threadSwitch?.id, attachTranscriptScroll, onFullScreen: () => toggleChatFullScreen(threadSeat()), icons,
+      }, onFiling: colorThreadMark, leadChange, carryDraft, replaceView, onRevoke: revokeThreadPicture, onSwitch: openThreadSwitch, switchFrom: threadSwitch?.id, attachTranscriptScroll, onFullScreen: () => toggleChatFullScreen(threadSeat()), icons,
       getInventory: () => ({ inventory: laneInventory, inventoryCurrent: laneInventoryCurrent }),
       subscribeInventory: listener => { laneListeners.add(listener); return () => laneListeners.delete(listener); },
     });

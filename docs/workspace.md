@@ -85,6 +85,15 @@ the daemon does not advertise `archive_protocol: "thread_archive_v1"`. After a l
 answer, Delete repeats the same request while the thread is unchanged. A thread that was
 reopened since gets a new one.
 
+Swap model, beside Status, gives an open thread another agent: another model,
+account, effort or machine, with an optional typed or spoken prompt. It sends one
+`thread.replace.v1` request and then only shows what `thread.show` reports. While the
+change runs, the row above the composer counts from the daemon's start time, and a
+message is saved on the thread for whichever agent leads it afterwards. The draft
+follows the composer between the agent's chat and the thread. If the new agent cannot
+start, the row offers Try again and ×. The button needs
+`replacement_protocol: "thread_replace_v1"`.
+
 A chat closed anywhere else (another client, the agent itself, or the daemon)
 leaves the screen too. Its card closes when the daemon's open inventory marks the
 chat closed, or when the chat drops out between two inventories on the same

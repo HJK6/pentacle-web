@@ -3134,6 +3134,55 @@ test('Rename and Delete in a registered thread act on the thread and never on it
   assert.equal(s.$('.popover [aria-label="Open Garden plan"]'), null);
 });
 
+test('Swap model moves a registered thread to its own composer and back after a failure, with the draft', async t => {
+  const s = boundShell(t), sent = [];
+  s.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  s.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  Object.assign(s.rows[1], { model: 'claude-fable-5', effort: 'high' });
+  const service = { state: 'open', replacement_protocol: 'thread_replace_v1', pending_protocol: 'composite_v2' };
+  let chat = binding, lead = binding;
+  s.window.cc.threadShow = async () => ({ ...threadWire.show, ...service, lead, lead_qualifies: true, append_protocol: 'composite_v2', append_target: null,
+    ...(chat && { chat }) });
+  s.window.cc.threadPending = async (_ns, thread_id, request_id) => ({ type: 'thread_ledger.thread.pending.v2.ok', thread_id, request_id, pending: [], next_key: null });
+  const run = state => { service.replacement = { operation_id: 'op', state, started_at: '2026-01-01T00:00:00Z', elapsed_ms: 1000, target: { model: 'gpt-6.3-astra' } }; };
+  s.window.cc.threadChange = async (_ns, frame) => {
+    sent.push(frame); run('starting'); chat = null;
+    return { type: frame.type + '.ok', thread_id: frame.thread_id, request_id: frame.request_id };
+  };
+  const again = async () => { s.window.dispatchEvent(new s.window.Event('focus')); await flush(); await flush(); };
+  await flush(); s.$('[aria-label=Threads]').click();
+  (await eventually(() => s.$('.popover .threads-row'))).click();
+  const card = await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]')?.closest('.chat-card'));
+  draft(s, '.chat-card:not([hidden])', 'Written before');
+  const swap = await eventually(() => card.querySelector('.thread-replace-button:not([hidden]):not(:disabled)'));
+  assert.equal(swap.nextElementSibling, card.querySelector('.thread-status-chip'));
+  swap.click();
+  (await eventually(() => card.querySelector('dialog [data-set=provider]'))).click();
+  card.querySelector('dialog [data-set=model]').click();
+  assert.match(card.querySelector('dialog').textContent, /From Fable 5 · High/);
+  card.querySelector('dialog .start').click();
+  const own = await eventually(() => s.$('.thread-card:not([hidden]) [data-next-message]'));
+  assert.deepEqual(sent[0].expected_lead, binding);
+  assert.equal(s.$('dialog'), null);
+  await eventually(() => s.$('.thread-card [data-next-message]').value === 'Written before');
+  assert.match(s.$('.thread-card .thread-replace').textContent, /Starting Astra/);
+  assert.ok(own);
+  draft(s, '.thread-card:not([hidden])', 'Written before and after');
+  await flush(); await flush();
+  run('failed'); chat = binding;
+  await again();
+  const back = await eventually(() => s.$('.chat-card:not(.thread-card):not([hidden]) [data-next-message]'));
+  assert.equal(back.value, 'Written before and after');
+  assert.match(s.$('.chat-card:not(.thread-card):not([hidden]) .thread-replace:not([hidden])').textContent, /Astra couldn’t start\. Fable 5 is still here\./);
+  assert.equal(s.calls.some(([name]) => name === 'close'), false);
+  // The next change succeeds: the thread keeps its own composer, now for the new agent.
+  run('complete'); chat = null; lead = { stream_id: 'fixture:next', generation: 'next' };
+  await again();
+  await eventually(() => s.$('.thread-card:not([hidden]) [data-next-message]')?.value === 'Written before and after');
+  assert.equal(s.$('.thread-card .thread-replace').hidden, true);
+  assert.doesNotMatch(s.$('.thread-card').textContent, /is now leading|Restore draft/);
+});
+
 for (const heldReader of [false,true]) test(heldReader ? 'QA held reader revocation clears labels' : 'Assistant mounted reply labels use the real history fixture, exact older source and addressed native composer', async t => {
   const bundledCore = require('esbuild').buildSync({ entryPoints:[require.resolve('../pentacle-chat-core/src/index.ts')],
     bundle:true, format:'iife', globalName:'fixtureCore', platform:'node', write:false }).outputFiles[0].text;

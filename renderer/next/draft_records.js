@@ -85,6 +85,8 @@ function createDraftPictures(env) {
     takeNotice() { const message = notice; notice = ''; return message; },
     drop,
     say: changed,
+    // Pictures of a draft that continues in this box.
+    adopt(more) { items = [...items, ...more.filter(item => !items.includes(item))]; changed(); },
     // A message names the pictures it takes before it is stored. Once it is found
     // in the store they have left the draft, whichever box looks.
     carry(taken, message) {
