@@ -46,6 +46,7 @@ function registerNotificationIpcHandlers(ipcMain, chatStreamClient, normalizeErr
         submit: a.submit,
         by: a.by || 'operator',
         spawn: a.spawn,
+        plan_revision: a.plan_revision,
       };
       if (a.action_id !== undefined) payload.action_id = a.action_id;
       else if (a.actionId !== undefined) payload.action_id = a.actionId;
@@ -53,7 +54,7 @@ function registerNotificationIpcHandlers(ipcMain, chatStreamClient, normalizeErr
       // reply carries `notification` (the updated record).
       return { ok: true, ...reply };
     } catch (error) {
-      return { ok: false, error: normalizeError(error) };
+      return { ok: false, error: normalizeError(error), ...(error?.error_code ? { error_code: error.error_code } : {}) };
     }
   });
   // Save on a secret entry card. A refusal returns only the daemon's rule name, never a message: no

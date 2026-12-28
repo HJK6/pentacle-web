@@ -113,6 +113,14 @@ test('web newSession preserves omission arity and explicit accounts', async () =
   }
 });
 
+test('an answer reaches the host with the revision of its plan', () => {
+  const t = fakeTransport();
+  const cc = buildCc(t, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  cc.notificationResolve('n-1', 'yes_no', { selections: ['approve'], plan_revision: 'a'.repeat(64) });
+  assert.equal(t.calls[0].method, 'chat-stream:notification-resolve');
+  assert.equal(t.calls[0].args[0].plan_revision, 'a'.repeat(64));
+});
+
 test('chat send/spawn reach the bridge with the right method and host mapping', () => {
   // The web CDP gate does not exercise a live send-turn (no public spawn/ingest
   // fixture — see spec_pentacle__web_mode_e2e_gate_2026_09 § Findings), so the

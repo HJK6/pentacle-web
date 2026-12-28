@@ -5,6 +5,7 @@ const model = require('./question_card_model');
 const { mountReview } = require('./question_review');
 const { mountReport } = require('./question_report');
 const { mountSecret } = require('./question_secret');
+const { mountPlanRow } = require('./question_plans');
 
 // The typed form: one question drawn as its card. It is built once per mount and painted in place
 // when its draft changes, so a note typed in one place appears in every other place that draws it.
@@ -24,6 +25,8 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
   const plainAction = kind === 'action' && !card.input;
   const noOwn = kind === 'review' || secretCard;
   const hasInput = () => !!card.input && !!draft.value.trim();
+  // Without the plan this card asks about, nothing on it answers. Later stays.
+  const planClosed = () => !!card.plan && api.planState(item).phase !== 'ready';
   const inputDisabled = () => draft.values.length > 0 || (codeCard && !!draft.text.trim());
 
   if (!draft.seeded) {
@@ -57,8 +60,13 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
   const report = reportCard ? mountReport(api, form, item, card, current) : null;
   const secret = secretCard ? mountSecret(api, form, item, card) : null;
 
+  if (card.plan && !opts.inReader) {
+    painters.push(mountPlanRow({ make, icon, doc, parent: form, state: () => api.planState(item),
+      onOpen: () => void api.openPlan(item, mount), onRetry: () => void api.plans.read(item) }));
+  }
+
   const select = value => {
-    if (hasInput() || api.isBlocked(item)) return;
+    if (hasInput() || api.isBlocked(item) || planClosed()) return;
     const text = String(value);
     if (multi) {
       const set = new Set(draft.clicked ? draft.values.map(String) : []);
@@ -203,7 +211,7 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
 
   function setSelected(node, on) {
     node.dataset.paintDisabled = String(hasInput());
-    node.setAttribute('aria-disabled', String(hasInput() || api.isBlocked(item)));
+    node.setAttribute('aria-disabled', String(hasInput() || api.isBlocked(item) || planClosed()));
     node.classList.toggle('is-selected', on);
     node.setAttribute('aria-checked', String(on));
   }
@@ -395,8 +403,10 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
     report?.paint();
     secret?.paint();
     const blocked = api.isBlocked(item) || !!secret?.busy();
+    const closed = planClosed();
+    form.classList.toggle('is-closed', closed);
     form.querySelectorAll('button,textarea,input').forEach(control => {
-      control.disabled = blocked || control.dataset.laterDisabled === 'true' || control.dataset.paintDisabled === 'true';
+      control.disabled = blocked || (closed && !control.closest('.nq-plan,.nq-footer-later,.next-question-later')) || control.dataset.laterDisabled === 'true' || control.dataset.paintDisabled === 'true';
     });
   }
 
@@ -404,6 +414,7 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
   parent.appendChild(form);
   api.registerForm(mount, form, item);
   paint();
+  if (card.plan) api.wantPlan(item);
   return form;
 }
 
