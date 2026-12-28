@@ -6,6 +6,7 @@ const { createFilingFreshness } = require('./thread_filing');
 const { createFixtureReadAdapter, createThreadReadCache, retryPause } = require('./thread_read_session');
 const { discardThreadDrafts } = require('./thread_draft_queue');
 const { discardPagePictures } = require('./draft_records');
+const { forgetAccount } = require('./thread_indexed_store');
 
 // Keep the first accepted namespace pinned for the shell lifetime. Selection,
 // scope invalidation and DOM teardown belong only to the current opening.
@@ -194,6 +195,8 @@ function createThreadPopover(cc) {
     browseState = {};
     discardThreadDrafts(localNamespace);
     discardPagePictures(env, localNamespace);
+    // The person signed out here: nothing they wrote stays in this browser.
+    void forgetAccount({ indexedDB: env.indexedDB, namespace: localNamespace }).catch(error => console.warn('[web] saved drafts not removed:', error?.name));
   };
   return mount;
 }

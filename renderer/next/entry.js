@@ -495,6 +495,12 @@ const threadDrafts = {
     return [lead, ...former.filter(stream => !open.has(stream))]
       .map(stream => drafts.take(stream, inChat && stream === lead && stream !== assistantComposerStream)).filter(Boolean);
   },
+  // Settles when the message that is leaving the agent's chat has gone or was refused.
+  sending(namespace, id) {
+    drafts.name(namespace);
+    const claim = drafts.get(threadDraftKey(id))?.claim;
+    return claim?.held ? claim.settled() : null;
+  },
   open(namespace, id, kept) {
     drafts.name(namespace);
     const draft = draftRecord(drafts, threadDraftKey(id), window), { text, ...rest } = kept;

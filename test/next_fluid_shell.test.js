@@ -2100,7 +2100,7 @@ function boundShell(t, { chat = binding, lose = false, admit = false, indexedDB 
     assert.equal(button.textContent, 'Start thread');
     button.click(); button.click();
   }
-  return { ...shell, starts, appends, start, disconnect: () => disconnect({epoch:1}) };
+  return { ...shell, starts, appends, start, disconnect: (event = {epoch:1}) => disconnect(event) };
 }
 
 test('New thread uses Chat picker, retries the same empty start and opens the actual Chat card', async t => {
@@ -3187,12 +3187,13 @@ test('Swap model moves a registered thread to its own composer and back after a 
   assert.doesNotMatch(s.$('.thread-card').textContent, /is now leading|Restore draft/);
 });
 
+const { openThreadIndexedStore } = require('../renderer/next/thread_indexed_store');
 // One browser: every page of it shares the saved drafts. A new page has nothing else.
 function draftBrowser(t) {
   const indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB();
   const secondId = 'thr-' + '5'.repeat(32), next = { stream_id: 'fixture:b', generation: 'generation-b' };
   const running = state => ({ operation_id: 'op', state, started_at: '2026-01-01T00:00:00Z', elapsed_ms: 1000, target: { model: 'gpt-6.3-astra' } });
-  const world = { secondId, account: 'a'.repeat(64), chat: binding, lead: binding, replacement: undefined, authors: [],
+  const world = { indexedDB, secondId, account: 'a'.repeat(64), chat: binding, lead: binding, replacement: undefined, authors: [],
     change(state, lead = state === 'complete' ? next : binding) { this.chat = null; this.lead = lead; this.replacement = running(state); },
     page() {
       const s = boundShell(t, { indexedDB, admit: true }), list = threadWire.list.threads[0];
@@ -3282,6 +3283,49 @@ test('a sent message does not come back as a draft, also when the thread closed 
   page = world.page(); await page.open();
   assert.equal(page.box().value, '');
 });
+
+for (const refused of [false, true])
+  test(`a message on its way when the agent changes is not offered again${refused ? ' unless it is refused' : ''}`, async t => {
+    const world = draftBrowser(t), page = world.page(), sends = [];
+    page.window.PentacleChatStore.sendTurn = (...args) => { sends.push(args[3].registered); return 'synthetic-optimistic'; };
+    await page.open(); await page.write('Send me once');
+    page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await eventually(() => sends.length);
+    await page.leave();
+    world.change('starting'); await page.open();
+    assert.equal(page.box().value, '');
+    await page.write('Next words');
+    if (refused) sends[0].onRefused(new Error('The thread’s agent changed.')); else sends[0].onAdmitted();
+    await page.settle();
+    assert.equal(page.box().value, refused ? 'Next words\nSend me once' : 'Next words');
+    const after = world.page(); await after.open();
+    assert.equal(after.box().value, refused ? 'Next words\nSend me once' : 'Next words');
+    assert.equal(sends.length, 1);
+  });
+
+for (const place of ['open', 'left', 'led by the thread'])
+  test(`signing out removes what the person wrote in this browser (thread ${place})`, async t => {
+    const world = draftBrowser(t), first = 'a'.repeat(64), second = 'b'.repeat(64);
+    const read = async () => {
+      const store = await openThreadIndexedStore({ indexedDB: world.indexedDB, name: 'fixture' });
+      try { return await store.transact(async tx => JSON.stringify(await Promise.all((await tx.keys()).map(async key => [key, await tx.get(key)])))); } finally { store.close(); }
+    };
+    world.account = second;
+    let page = world.page(); await page.open(); await page.write('Second account'); await page.leave();
+    world.account = first;
+    page = world.page(); await page.open(); await page.write('Private words');
+    if (place === 'led by the thread') { await page.leave(); world.change('starting'); await page.open(); await page.write('Private words again'); }
+    if (place === 'left') await page.leave();
+    // A lost connection removes nothing.
+    page.disconnect({ epoch: 1, localNamespace: first, revoked: false }); await page.settle();
+    assert.match(await read(), /Private words/);
+    await page.open(); assert.match(page.box().value, /^Private words/);
+    if (place === 'left') await page.leave();
+    page.disconnect({ epoch: 1, localNamespace: first, revoked: true }); await page.settle();
+    const kept = await read();
+    assert.equal(kept.includes(first), false);
+    assert.match(kept, /Second account/);
+  });
 
 test('after a plain change of lead the saved words come back only by choice, once, also on a new page', async t => {
   const world = draftBrowser(t);

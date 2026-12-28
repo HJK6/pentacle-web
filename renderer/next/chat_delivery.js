@@ -369,7 +369,14 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   }
   input.addEventListener('input', changed);
   saveAgain.addEventListener('click', saveCurrent); update();
-  return { historyRendered(node, latestAccepted) {
+  return { async bring(text, attachments, items) {
+    while (claim.held) await claim.settled();
+    if (!usable()) return false;
+    pictures.adopt(items);
+    composer.setSavedImages([...composer.savedImages(), ...attachments.filter(image => !composer.savedImages().some(saved => saved.key === image.key))]);
+    composer.setText([input.value, text].filter(Boolean).join('\n')); changed();
+    await pending; return true;
+  }, historyRendered(node, latestAccepted) {
     if (!voiceHandoff) return;
     const { id, complete } = voiceHandoff;
     const row = [...node.querySelectorAll('.slot-chat-row.is-user[data-thread-request-id]')].find(item => item.dataset.threadRequestId === id);

@@ -13,7 +13,7 @@ const { createThreadManage, canArchive, shownLead } = require('./thread_manage')
 const { createThreadReplace, leadsByThread, rerouted } = require('./thread_replace');
 const { createFixtureReadAdapter, homeEntry, readDenied, scopeLost, retryPause } = require('./thread_read_session');
 const { threadMarks } = require('../../pentacle-chat-core/src/services/threadMarks.ts');
-const { openThreadIndexedStore } = require('./thread_indexed_store');
+const { openThreadIndexedStore, THREAD_STORE } = require('./thread_indexed_store');
 const { createThreadOutbox } = require('./thread_outbox');
 const { createThreadActions } = require('./thread_actions');
 const { hydrateDesignPreviews } = require('./design_links');
@@ -65,7 +65,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   const scope = { namespace, connectionGeneration: initial.connectionGeneration };
   if (!namespace || (addressedScope && (namespace !== addressedScope.namespace
     || initial.connectionGeneration !== addressedScope.connectionGeneration))) throw new Error('Threads unavailable');
-  const store = await openStore({ indexedDB: env.indexedDB, name: 'pentacle-thread-drafts-v1' });
+  const store = await openStore({ indexedDB: env.indexedDB, name: THREAD_STORE });
   if (boundary.current().scope !== namespace || boundary.current().connectionGeneration !== initial.connectionGeneration) {
     store.close(); throw new Error('Threads unavailable');
   }
@@ -570,7 +570,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   // The agent's own chat and the thread itself keep the words of a thread in their own place. At every opening
   // the composer that takes messages now gets what lies in the other place or still under an agent.
   // A plain change of lead moves nothing: there the words come back only by choice.
-  let placedFace = null, placing = Promise.resolve(), chatDraft = null, formerChat;
+  let placedFace = null, placing = Promise.resolve(), chatDraft = null, formerChat, onItsWay = null;
   function placeDraft(id, face, lead) {
     if (!threadDrafts || addressedRoute || placedFace === face) return placing;
     placedFace = face;
@@ -581,6 +581,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     const [kept, rest] = await Promise.all([to, from].map(place => draftQueue.load(place, draftOutbox)));
     const pictures = pagePictures(env, namespace, to), left = pagePictures(env, namespace, from);
     let text = kept.text || '', images = kept.attachments || [];
+    // The words of a message on its way are no draft. They come back only if it is refused.
+    onItsWay = face === 'thread' ? threadDrafts.sending(namespace, id) : null;
+    if (onItsWay) return;
     if (face !== 'change') {
       const former = new Set(session.snapshot().history.filter(row => row.subjectKind === 'direct_reply').map(row => row.author)).add(formerChat);
       former.delete(lead); former.delete(undefined);
@@ -604,6 +607,15 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       draftQueue.save(key, this.text, undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version)
         .catch(() => { /* The queue keeps the words for this page. */ });
     } });
+  }
+  // A message that left the agent's chat was refused after the thread opened: its words go on in the open box.
+  async function bringBack(id, composer) {
+    const key = threadDraftKey(id), left = pagePictures(env, namespace, key);
+    const { text, attachments = [] } = await draftQueue.load(key, draftOutbox), { items } = left;
+    if (!text && !items.length) return;
+    if (!await composer.bring(text || '', attachments, items)) return;
+    left.drop(items, true);
+    await draftQueue.save(key, '');
   }
   const chat = createThreadChat({ namespace, store: scopedStore, cc });
   let native = false, change = null;
@@ -930,6 +942,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
           async refreshStatuses() { await mounted.refreshStatuses(); },
           setPlaceholder: mounted.setPlaceholder, recording: mounted.recording, cancelRecording: mounted.cancelRecording,
           historyRendered(node) { mounted.historyRendered(node, session.snapshot().latestAccepted); } };
+        void onItsWay?.then(() => bringBack(threadId, mounted)).catch(() => { /* The words stay where they were written. */ });
         if (host.ownerDocument.activeElement === host.ownerDocument.body && !host.closest('[hidden]'))
           hostNode.querySelector('[data-next-message]')?.focus();
       }
@@ -953,7 +966,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       factsShowEpoch++; factsAcceptedShow = null;
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
       boundary.select(id); lastShow = null; clearSummary(id);
-      routeShow = null; placedFace = null;
+      routeShow = null; placedFace = null; onItsWay = null;
       if (!id) { session.deselect(); selectedReady = Promise.resolve(); return; }
       const epoch = refreshEpoch;
       const cached = session.hasCachedPage(id);
