@@ -156,7 +156,10 @@ export type ChatStoreDiagnosticsHook = (info: {
 type VoiceMeta = { voice: { duration_s: number } };
 // `waits`: verify itself waits for the present connection, so a send may outlive the one it began on.
 // Only a thread's own Chat has a `registration`; it names the agent the message was written to.
-type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => void };
+type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => void };
+
+/** A thread message that left its box and certainly did not reach the agent. */
+type UnsentThreadMessage = { id: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
 
 export type ChatSendBridge = (args: {
   streamId: string;
@@ -303,6 +306,10 @@ export class ChatStoreController {
   private voiceMetas = new Map<string, VoiceMeta>();
   private sendSessionGenerations = new Map<string, string>();
   private registeredSends = new Map<string, RegisteredSend>();
+  // They outlive the row: the chat of an agent that was replaced can close.
+  private unsentMessages = new Map<string, UnsentThreadMessage>();
+  // One attempt ended without a proof, so no later refusal proves that nothing arrived.
+  private unprovedSends = new Set<string>();
   private sendBridge: ChatSendBridge | null = null;
   private receiptBridge: ((args: { streamId: string; requestId: string; originalRequest?: unknown }) => Promise<any>) | null = null;
   private receiptTracking = new Map<string, { optimisticId: string; committedAt?: number; assumedSent: boolean; timer?: ReturnType<typeof setTimeout>; step: number; inFlight: boolean; reconnectPending: boolean }>();
@@ -491,7 +498,7 @@ export class ChatStoreController {
             return;
           }
           if (status === 'not_landed' || receipt.delivery === 'not_landed') {
-            this.failOptimisticSend(requestId, String(receipt.reason || 'not_landed'));
+            this.failOptimisticSend(requestId, String(receipt.reason || 'not_landed'), true);
             return;
           }
         }
@@ -521,7 +528,7 @@ export class ChatStoreController {
         this.originalRequests.delete(tracking.optimisticId);
         this.setState(markOptimisticAckedByRequestId(this.state, requestId, Date.now()));
       } else if (status === 'not_landed' || receipt.delivery === 'not_landed') {
-        this.failOptimisticSend(requestId, String(receipt.reason || 'not_landed'));
+        this.failOptimisticSend(requestId, String(receipt.reason || 'not_landed'), true);
         this.stopReceiptTracking(requestId);
       } else if (status === 'accepted' || status === 'committed_pending_proof') {
         if (receipt.reason === 'provider_prompt_waiting') {
@@ -820,7 +827,8 @@ export class ChatStoreController {
     for (const id of this.sendSessionGenerations.keys()) {
       if (!next.optimisticSends?.[id]) this.sendSessionGenerations.delete(id);
     }
-    for (const id of this.registeredSends.keys()) if (!next.optimisticSends?.[id]) this.registeredSends.delete(id);
+    for (const id of this.registeredSends.keys()) if (!next.optimisticSends?.[id]) { this.registeredSends.delete(id); this.unprovedSends.delete(id); }
+    for (const id of this.unsentMessages.keys()) if ((next.optimisticSends?.[id]?.status ?? 'failed') !== 'failed') this.unsentMessages.delete(id);
     this.reconcileQueueEscapesAndNotices();
     beforeNotify?.();
     this.notifyListeners();
@@ -1014,6 +1022,8 @@ export class ChatStoreController {
   dispose(): void {
     this.sendSessionGenerations.clear();
     this.registeredSends.clear();
+    this.unsentMessages.clear();
+    this.unprovedSends.clear();
     for (const id of this.receiptTracking.keys()) this.stopReceiptTracking(id);
     this.originalRequests.clear();
     for (const timer of this.proofBoundTimers.values()) clearTimeout(timer);
@@ -1227,6 +1237,8 @@ export class ChatStoreController {
     this.originalRequests.delete(optimisticId);
     this.sendSessionGenerations.delete(optimisticId);
     this.registeredSends.delete(optimisticId);
+    this.unprovedSends.delete(optimisticId);
+    this.unsentMessages.delete(optimisticId);
     const write = this.summaryWrites.get(optimisticId);
     const ownerId = this.summaryOwners.get(send.stream_id);
     const owner = ownerId && this.summaryWrites.get(ownerId);
@@ -1269,6 +1281,21 @@ export class ChatStoreController {
     this.summaryWrites.delete(optimisticId);
     this.setState(next);
     return true;
+  }
+
+  /** The unsent messages of a thread. Only the chat of the agent they were for shows their rows. */
+  unsentThreadMessages(namespace: string, threadId: string): UnsentThreadMessage[] {
+    return [...this.unsentMessages.values()].filter(item => item.namespace === namespace && item.threadId === threadId);
+  }
+
+  /** The words are in a draft again, or their account is gone: the row goes too. */
+  dropUnsentThreadMessage(id: string): void {
+    this.unsentMessages.delete(id);
+    this.discardFailedOptimisticSend(id);
+  }
+
+  forgetUnsentThreadMessages(namespace: string): void {
+    for (const item of [...this.unsentMessages.values()]) if (item.namespace === namespace) this.dropUnsentThreadMessage(item.id);
   }
 
   /** Explicit USER-row action after the host refuses a question binding. */
@@ -1372,7 +1399,8 @@ export class ChatStoreController {
     if (this.disposed || !this.sendBridge || this.sendDispatches.has(requestId)) return;
     this.sendDispatches.add(requestId);
     if (reconciling) this.reconcilingDispatches.add(requestId);
-    let refused: RegisteredSend['onRefused'];
+    let refused: RegisteredSend['onRefused'], registered: RegisteredSend | undefined;
+    const firstWrite = !reconciling && !reconnectReplay && !this.unprovedSends.has(optimisticId);
     Promise.resolve()
       .then(async () => {
         const eligible = () => {
@@ -1382,7 +1410,7 @@ export class ChatStoreController {
             && !((reconciling || reconnectReplay) && current.action_committed === true);
         };
         if (!eligible()) return undefined;
-        const registered = this.registeredSends.get(optimisticId);
+        registered = this.registeredSends.get(optimisticId);
         if (registered) {
           try {
             await registered.verify();
@@ -1422,7 +1450,13 @@ export class ChatStoreController {
         if (result && result.ok === false) {
           const changed = result.code === 'thread_chat_stale' ? 'The thread’s agent changed.' : '';
           if (changed) try { refused?.(new Error(changed)); } catch (_) { /* The failed row still records the refusal. */ }
-          this.resolveSendDispatchError(streamId, optimisticId, requestId, changed || String('error_code' in result && result.error_code === 'voice_answers_invalid' ? result.error_code : result.error || 'send_error'), reconciling);
+          // The list lost its agent while the message was on its way, and the row with it.
+          if (changed && firstWrite && !this.state.optimisticSends?.[optimisticId]) {
+            this.keepUnsent(registered, optimisticId, text, attachments);
+            this.notifyListeners();
+            return;
+          }
+          this.resolveSendDispatchError(streamId, optimisticId, requestId, changed || String('error_code' in result && result.error_code === 'voice_answers_invalid' ? result.error_code : result.error || 'send_error'), reconciling, undefined, !!changed);
           return;
         }
         if (result?.reason === 'provider_prompt_waiting' && result.action_committed === true) {
@@ -1439,7 +1473,7 @@ export class ChatStoreController {
           && Number.isInteger(transport.webEpoch) && error instanceof Error
           && error.message === 'pentacle web host connection lost' ? Number(transport.webEpoch) : undefined;
         this.resolveSendDispatchError(streamId, optimisticId, requestId,
-          error instanceof Error ? error.message : String(error || 'send_error'), reconciling || (reconnectReplay && transport?.registeredRefusal === true), lostEpoch);
+          error instanceof Error ? error.message : String(error || 'send_error'), reconciling || (reconnectReplay && transport?.registeredRefusal === true), lostEpoch, transport?.registeredRefusal === true);
       })
       .finally(() => {
         this.sendDispatches.delete(requestId);
@@ -1692,7 +1726,14 @@ export class ChatStoreController {
     return false;
   }
 
-  private failOptimisticSend(requestId: string, reason: string): void {
+  private keepUnsent(registered: RegisteredSend | undefined, id: string, text: string, attachments: ChatAttachment[] = []): void {
+    const chat = registered?.verify.registration;
+    // Before the hand-over the words are still in the box.
+    if (chat && !registered.onAdmitted) this.unsentMessages.set(id, { id, namespace: chat.namespace, threadId: chat.threadId, text, attachments });
+  }
+
+  /** `unsent`: a check before the write, the service's refusal or a receipt proves that nothing arrived. */
+  private failOptimisticSend(requestId: string, reason: string, unsent = false): void {
     const optimisticId = this.state.optimisticByRequestId?.[requestId];
     const send = optimisticId ? this.state.optimisticSends?.[optimisticId] : undefined;
     if (!send || send.request_id !== requestId) return;
@@ -1700,6 +1741,9 @@ export class ChatStoreController {
     if (next === this.state) return;
 
     const streamId = send.stream_id;
+    if (!unsent) this.unprovedSends.add(send.optimistic_id);
+    else if (!this.unprovedSends.has(send.optimistic_id))
+      this.keepUnsent(this.registeredSends.get(send.optimistic_id), send.optimistic_id, send.text, send.attachments);
     const turn = this.getTurnState(streamId);
     const session = this.state.sessions.find(item => item.stream_id === streamId);
     const ownsPending = turn?.phase === 'pending' && turn.optimisticId === optimisticId
@@ -1718,7 +1762,7 @@ export class ChatStoreController {
    * the reconnect. A refused question binding is terminal even while offline;
    * other errors retain their existing connected/transient handling.
    */
-  private resolveSendDispatchError(streamId: string, optimisticId: string, requestId: string, reason: string, reconciling = false, webLossEpoch?: number): void {
+  private resolveSendDispatchError(streamId: string, optimisticId: string, requestId: string, reason: string, reconciling = false, webLossEpoch?: number, unsent = false): void {
     const send = this.state.optimisticSends?.[optimisticId];
     // A late reconciliation error cannot undo authoritative receipt evidence.
     if (this.disposed || !send || send.request_id !== requestId || ['failed', 'cancelled', 'acked', 'echoed', 'reconciled'].includes(send.status)) return;
@@ -1734,7 +1778,7 @@ export class ChatStoreController {
       this.trackReceipt(requestId, optimisticId);
       return;
     }
-    this.failOptimisticSend(requestId, reason);
+    this.failOptimisticSend(requestId, reason, unsent);
     logTelemetry(TELEMETRY_EVENTS.CHAT_COMPOSE_OPTIMISTIC_FAILED, {
       stream_id: streamId, optimistic_id: optimisticId, request_id: requestId, reason,
     });
@@ -1982,7 +2026,7 @@ export class ChatStoreController {
         this.setState(markOptimisticAckedByRequestId(this.state, requestId, Date.now(), { providerQueued: frame.provider_queued === true }));
       } else if (!['failed', 'cancelled', 'echoed', 'reconciled'].includes(send.status) && (send.status !== 'acked' || tracking?.assumedSent)) {
         if (frame.delivery === 'not_landed' || frame.state === 'not_landed') {
-          this.failOptimisticSend(requestId, String(frame.reason || 'not_landed'));
+          this.failOptimisticSend(requestId, String(frame.reason || 'not_landed'), true);
           this.stopReceiptTracking(requestId);
         } else if (type === 'send.indeterminate' || frame.delivery === 'accepted' || frame.delivery === 'committed_pending_proof' || frame.action_committed === true || frame.confirmation_pending === true) {
           const committed = type === 'send.indeterminate' || frame.delivery === 'accepted'

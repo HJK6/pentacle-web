@@ -507,6 +507,10 @@ const threadDrafts = {
     if (draft.text !== text) { draft.text = text; draft.version++; }
     return Object.assign(draft, rest);
   },
+  // Messages that were refused after their box was empty.
+  unsent: (namespace, id) => store.unsentThreadMessages?.(namespace, id) || [],
+  returned: id => store.dropUnsentThreadMessage(id),
+  watch: look => store.subscribe(look),
 };
 function bindThread(control, id, chat, receipts) {
   if (control !== activeThread || id !== threadContext?.id) return;
@@ -586,6 +590,7 @@ function disconnectLocalThreads(namespace, revoked) {
   clearAddress();
   releaseReplies(reply => reply.scope.namespace === namespace);
   if (revoked) {
+    store.forgetUnsentThreadMessages?.(namespace);
     for (const [key, records] of addressedDrafts) {
       if (JSON.parse(key)[0] !== namespace) continue;
       addressedDrafts.delete(key);

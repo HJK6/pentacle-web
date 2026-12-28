@@ -75,6 +75,64 @@ test('a refusal by the daemon keeps the message for Retry and says that the agen
   assert.deepEqual(shown, ['The thread’s agent changed.']);
 });
 
+const unsent = (store: any) => store.unsentThreadMessages('n', 'thr-one').map((item: any) => item.text);
+const stale = { ok: false, code: 'thread_chat_stale', error: 'The registered Chat assignment changed' };
+
+test('a refused thread message waits for its thread, also when the chat of its agent is gone', async t => {
+  const { store } = controller(t, () => stale);
+  const picture = { key: 'a'.repeat(64), mime: 'image/png' } as any;
+  const id = store.sendTurn(STREAM, 'Keep these words', [picture], { registered: { verify: guard(), onAdmitted() {} } });
+  await flush();
+  assert.deepEqual(unsent(store), ['Keep these words']);
+  // Another account and another thread get nothing.
+  assert.deepEqual(store.unsentThreadMessages('other', 'thr-one'), []);
+  assert.deepEqual(store.unsentThreadMessages('n', 'thr-two'), []);
+  store.applyFrame({ type: 'snapshot', sessions: [{ stream_id: 'fixture:next', host: 'fixture', session_name: 'next', provider: 'claude' }], events: [] });
+  assert.deepEqual(store.unsentThreadMessages('n', 'thr-one')[0].attachments, [picture]);
+  store.dropUnsentThreadMessage(id);
+  assert.deepEqual(unsent(store), []);
+  assert.equal(store.getState().optimisticSends?.[id], undefined);
+});
+
+test('a thread message that may have arrived never counts as unsent', async t => {
+  const lost = Object.assign(new Error('pentacle web host connection lost'), { code: 'pentacle_web_host_connection_lost', webEpoch: 1 });
+  let attempts = 0;
+  const again = controller(t, () => { if (!attempts++) throw lost; return stale; });
+  again.store.sendTurn(STREAM, 'Once only', [], { registered: { verify: guard() } });
+  await flush();
+  again.store.webHostDisconnected(1); again.store.webHostReady(2);
+  await flush(); await flush();
+  assert.equal(again.calls.length, 2);
+  assert.deepEqual(unsent(again.store), []);
+  // An error without a proof, then a refusal of the next try.
+  let refusal: any = { ok: false, error: 'backend_busy' };
+  const unclear = controller(t, () => refusal);
+  const id = unclear.store.sendTurn(STREAM, 'Unclear', [], { registered: { verify: guard() } });
+  await flush();
+  refusal = stale;
+  unclear.store.retryOptimisticSend(id);
+  await flush();
+  assert.equal(unclear.store.getState().optimisticSends![id].status, 'failed');
+  assert.deepEqual(unsent(unclear.store), []);
+});
+
+test('a message refused before its box gave it up stays there, and a retried one is no longer unsent', async t => {
+  const first = controller(t, () => stale);
+  first.store.sendTurn(STREAM, 'Still in the box', [], { registered: { verify: guard(() => true), onAdmitted() {} } });
+  await flush();
+  assert.equal(first.calls.length, 0);
+  assert.deepEqual(unsent(first.store), []);
+  let answer: any = stale;
+  const { store } = controller(t, () => answer);
+  const id = store.sendTurn(STREAM, 'Second try', [], { registered: { verify: guard() } });
+  await flush();
+  answer = new Promise(() => {});
+  store.retryOptimisticSend(id);
+  assert.deepEqual(unsent(store), []);
+  await flush();
+  assert.deepEqual(unsent(store), []);
+});
+
 // The real entry, handler and client; only the socket is replaced.
 test('the registration reaches the wire for a session and never for the assistant', async t => {
   const sent: any[] = [];

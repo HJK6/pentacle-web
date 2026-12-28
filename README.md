@@ -84,6 +84,8 @@ pairing again. The next pairing uses fresh draft storage.
 `unpair` also removes everything the pairing wrote and saved in each connected browser:
 drafts and unsent messages. A lost connection or a credential that stops working
 removes nothing. A browser that is closed or offline at that moment keeps its copy.
+So does a page that reconnected while the service was away: it has not proved its
+pairing again, so `unpair` does not reach it.
 Clear its site data for this address. What was already shown cannot be recalled.
 Changing installation, endpoint or operator
 credential also prevents access to the old drafts. Keep the profile and its

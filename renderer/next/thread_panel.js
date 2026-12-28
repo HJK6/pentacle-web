@@ -570,12 +570,27 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   // The agent's own chat and the thread itself keep the words of a thread in their own place. At every opening
   // the composer that takes messages now gets what lies in the other place or still under an agent.
   // A plain change of lead moves nothing: there the words come back only by choice.
-  let placedFace = null, placing = Promise.resolve(), chatDraft = null, formerChat, onItsWay = null;
+  let placedFace = null, placing = Promise.resolve(), chatDraft = null, formerChat, onItsWay = null, ledgerBox = null, returning = false;
   function placeDraft(id, face, lead) {
     if (!threadDrafts || addressedRoute || placedFace === face) return placing;
     placedFace = face;
     return placing = placing.then(() => gatherDraft(id, face, lead)).catch(() => { /* The words stay where they were written. */ });
   }
+  // A message was refused after its box was empty, and its agent's chat is no longer the thread's. Nobody sees its row
+  // here, so its words and pictures go on in the open box, then the row goes. Until the box can take them they stay in it.
+  async function returnUnsent() {
+    const id = boundary.current().threadId;
+    if (returning || disposed || !ledgerBox || ledgerBox.id !== id) return;
+    returning = true;
+    try {
+      for (let item; (item = threadDrafts.unsent(namespace, id)[0]);) {
+        const images = item.attachments.map(({ key, mime, width, height, bytes }) => ({ key, mime, width, height, bytes }));
+        if (ledgerBox?.id !== id || !await ledgerBox.bring(item.text, images, [])) return;
+        threadDrafts.returned(item.id);
+      }
+    } catch (_) { /* The words stay in the row. */ } finally { returning = false; }
+  }
+  const unwatchUnsent = threadDrafts?.watch?.(() => { void returnUnsent(); });
   async function gatherDraft(id, face, lead) {
     const key = threadDraftKey(id), [to, from] = face === 'thread' ? [id, key] : [key, id];
     const [kept, rest] = await Promise.all([to, from].map(place => draftQueue.load(place, draftOutbox)));
@@ -942,6 +957,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
           async refreshStatuses() { await mounted.refreshStatuses(); },
           setPlaceholder: mounted.setPlaceholder, recording: mounted.recording, cancelRecording: mounted.cancelRecording,
           historyRendered(node) { mounted.historyRendered(node, session.snapshot().latestAccepted); } };
+        ledgerBox = { id: threadId, bring: mounted.bring };
+        void returnUnsent();
         void onItsWay?.then(() => bringBack(threadId, mounted)).catch(() => { /* The words stay where they were written. */ });
         if (host.ownerDocument.activeElement === host.ownerDocument.body && !host.closest('[hidden]'))
           hostNode.querySelector('[data-next-message]')?.focus();
@@ -951,7 +968,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       if (!closed && !disposed) hostNode.textContent = 'Thread draft unavailable.';
     });
     reveal();
-    const control = { reveal, async dispose() { closed = true; if (activeComposer === control) activeComposer = null; await composer?.dispose(); },
+    const control = { reveal, async dispose() { closed = true; if (activeComposer === control) { activeComposer = null; ledgerBox = null; } await composer?.dispose(); },
       async refreshStatuses() { await composer?.refreshStatuses?.(); },
       setPlaceholder(value) { composer?.setPlaceholder?.(value); },
       recording() { return composer?.recording?.(); },
@@ -966,7 +983,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       factsShowEpoch++; factsAcceptedShow = null;
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
       boundary.select(id); lastShow = null; clearSummary(id);
-      routeShow = null; placedFace = null; onItsWay = null;
+      routeShow = null; placedFace = null; onItsWay = null; ledgerBox = null;
       if (!id) { session.deselect(); selectedReady = Promise.resolve(); return; }
       const epoch = refreshEpoch;
       const cached = session.hasCachedPage(id);
@@ -997,7 +1014,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       recording: () => activeComposer?.recording(),
       cancelRecording: () => activeComposer?.cancelRecording(),
       destroy() {
-        if (disposed) return; disposed = true; stopRefresh(); opening.dispose(); boundary.invalidate();
+        if (disposed) return; disposed = true; unwatchUnsent?.(); stopRefresh(); opening.dispose(); boundary.invalidate();
         session.destroy(); clearSummary();
         return Promise.resolve(view.destroy()).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).finally(() => store.close());
       } };
@@ -1068,7 +1085,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   if (!switchFrom && !initialThreadId) scheduleBrowse();
   void opening.restore().then(() => { if (boundary.current().threadId) refresh(session.snapshot()); });
   return { refreshReview, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
-    if (disposed) return; view.rememberHistoryPosition(); disposed = true; unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); markers.clear(); opening.dispose(); boundary.invalidate();
+    if (disposed) return; view.rememberHistoryPosition(); disposed = true; unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); markers.clear(); opening.dispose(); boundary.invalidate();
     host.ownerDocument.removeEventListener('visibilitychange', refreshOnFocus);
     host.ownerDocument.defaultView?.removeEventListener('focus', refreshOnFocus);
     session.destroy();
