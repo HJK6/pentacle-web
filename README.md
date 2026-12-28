@@ -71,12 +71,18 @@ two minutes. Once the terminal says `[web] Threads paired`, reopen **Threads**.
 If **New thread** is unavailable, check the operator connection and the existing
 [thread settings](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md).
 
+On a new installation, Threads in a browser works only on the machine that
+runs Pentacle Web. A browser on another device shows “Threads unavailable”
+unless the installation is already set up for it.
+
 The browser stores a non-exportable signing key in IndexedDB. Web saves a
 single public binding and random draft namespace beside the private profile.
 Each new connection proves possession again. A background Web host may reuse
 the binding. Run it in the foreground for initial pairing or removal. Agent
 sessions, terminal multiplexers, remote shells and browser terminals cannot
-confirm a pairing. Avoid terminal sharing and remote desktop access.
+confirm a pairing. The Web host then says so in its output when you open
+**Threads**. Stop it and start it in a terminal window on the machine itself.
+A paired browser keeps working with a host that runs in tmux. Avoid terminal sharing and remote desktop access.
 
 To change browsers, finish any pending drafts, then type `unpair` in the
 local Web terminal. This closes the paired connections. Reload Web before

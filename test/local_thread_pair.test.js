@@ -177,6 +177,28 @@ test('an attached, agent, remote or background terminal cannot enroll', t => {
   assert.equal(setup(t, { profilePath, tty: false }).connect().challenge(), null);
 });
 
+test('a host in tmux says once how to pair, and a paired browser keeps working there', async t => {
+  const local = setup(t), mine = signingKey(), first = local.connect();
+  const elsewhere = { env: { TMUX: 'present' } };
+  for (const options of [elsewhere, { env: { SSH_TTY: 'present' } }, { tty: false }]) {
+    const { model, connect } = setup(t, options);
+    assert.equal(model.log, '');
+    assert.equal(connect().challenge(), null);
+    assert.equal(connect().challenge(), null);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(model.log.match(/cannot pair a new browser here/g)?.length, 1);
+    assert.match(model.log, /open a terminal window on this machine, start it there with the same command/);
+  }
+  const ticket = first.prove(mine, first.challenge());
+  await local.command('pair ' + ticket.id);
+  assert.equal(local.model.log.includes('cannot pair'), false);
+  local.pairing.close();
+  const moved = setup(t, { profilePath: local.profilePath, ...elsewhere }), again = moved.connect();
+  assert.deepEqual(again.prove(mine, again.challenge()), { paired: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(moved.model.log.includes('cannot pair'), false);
+});
+
 test('confirmation selects the exact key once, regardless of request order', async t => {
   const { connect, command, model } = setup(t);
   const a = connect(), b = connect(), mine = signingKey(), other = signingKey();

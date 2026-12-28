@@ -8,6 +8,10 @@ const TTL = 120_000;
 const remoteMarkers = ['PENTACLE_STREAM_ID', 'AGENT_ORCH_STREAM_ID', 'AGENT_ORCH_INTERNAL_LEADER_STREAM_ID',
   'TMUX', 'TMUX_PANE', 'STY', 'SSH_TTY', 'SSH_CLIENT', 'SSH_CONNECTION'];
 
+// Said once, in the output of a host that cannot confirm a new browser. A paired browser keeps working there.
+const NO_TERMINAL = 'cannot pair a new browser here. This Web host runs in tmux, over SSH, in an agent session or in the background. '
+  + 'Stop it, open a terminal window on this machine, start it there with the same command and open Threads again.';
+
 function localTerminal({ stdin, stdout, env }) {
   return stdin?.isTTY === true && stdout?.isTTY === true && !stdin.destroyed
     && !remoteMarkers.some(key => Object.hasOwn(env, key));
@@ -38,7 +42,7 @@ function createLocalThreadPairing({ profilePath, appRoot, operator, authorized, 
   const store = localBindingStore(profilePath, appRoot);
   if (!store) return null;
   const clients = new Map(), requests = new Map(), attempts = [];
-  let input;
+  let input, explained = false;
   const log = outcome => terminal.stdout.write('[web] Threads ' + outcome + '\n');
   const interactive = () => !!input && !input.closed && localTerminal(terminal);
   function invalidate(sender) {
@@ -82,7 +86,12 @@ function createLocalThreadPairing({ profilePath, appRoot, operator, authorized, 
   }
   function challenge({ sender }) {
     const value = state(sender);
-    if (!value || (!value.record && !interactive())) return null;
+    if (!value) return null;
+    if (!value.record && !interactive()) {
+      if (!explained) log(NO_TERMINAL);
+      explained = true;
+      return null;
+    }
     const challenge = crypto.randomBytes(32).toString('hex');
     const enroll = !value.record;
     value.client.pending = { challenge, expires: now() + TTL, actor: value.actor,
