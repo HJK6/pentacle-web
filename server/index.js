@@ -766,10 +766,10 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     const sender = bridge.addSocket(socket, { micStartAllowed: micStartSameOrigin(req),
       sessionListChanges: new URL(req.url, 'http://localhost').searchParams.get('lists') === 'changes' });
     if (viewer) senderViewers.set(sender, viewer);
-    localPair?.attach(sender, req, () => {
+    localPair?.attach(sender, req, ended => {
       threadRpc.invalidate(sender);
       bridge.removeSocket(socket);
-      socket.close(4003);
+      socket.close(ended ? 4003 : 1012);
     });
     socket.on('message', (raw) => { bridge.handleMessage(socket, raw.toString()); });
     socket.on('close', () => { threadRpc.invalidate(sender); threadScope.invalidate(sender); bridge.removeSocket(socket); });

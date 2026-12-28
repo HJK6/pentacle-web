@@ -6,7 +6,7 @@ const {
   uploadVoiceBlob,
   MAX_DURATION_S,
 } = require('../web_voice');
-const { createDraftClaim, ALREADY_SENDING, DRAFT_CHANGED } = require('./draft_claim');
+const { ALREADY_SENDING, DRAFT_CHANGED } = require('./draft_claim');
 const { draftRecord } = require('./draft_records');
 
 const MAX_TEXTAREA_HEIGHT = 160;
@@ -47,20 +47,12 @@ function makeButton(document, className, label, marker) {
   return button;
 }
 
-// A remount shares the draft record while its first send still uploads or
-// checks registration.
-const draftClaims = new WeakMap();
-function draftClaim(draft) {
-  if (!draftClaims.has(draft)) draftClaims.set(draft, createDraftClaim());
-  return draftClaims.get(draft);
-}
-
 /**
  * Mount the new-web composer into a shell-owned host.
  *
  * The shell owns the shared ChatStore, `cc` bridge, transcript renderer and the
  * `drafts`, a Map or the drafts by account. `streamId` may be a string or a getter. Draft values are keyed
- * by the stream id and retain text plus pending image attachments across an
+ * by `draftKey`, or else by the stream id, and retain text plus pending image attachments across an
  * unmount. Call `cancelRecording()` before switching panes or showing terminal
  * view; `dispose()` also cancels before removing the component.
  *
@@ -103,7 +95,7 @@ function mountComposer({
   const document = host.ownerDocument;
   const resolveStreamId = typeof streamId === 'function' ? streamId : () => streamId;
   const initialStreamId = resolveStreamId();
-  const key = String(initialStreamId || draftKey || '');
+  const key = String(draftKey || initialStreamId || '');
   if (!key) throw new TypeError('A stream id or draft key is required.');
   let draft = draftRecord(drafts, key, env), pictures = draft.pictures;
   const capture = recorder || createBrowserRecorder(env, recorderOptions);
@@ -225,6 +217,7 @@ function mountComposer({
   function setDraftText(value) {
     draft.text = String(value ?? '');
     draft.version++;
+    draft.save?.();
     updateControls();
     fitInput();
   }
@@ -257,7 +250,7 @@ function mountComposer({
     if (!removed) return;
     setError('');
     pictures.drop([removed]);
-    if (removed.saved) onSavedImageRemoved?.();
+    if (removed.saved) { draft.save?.(); onSavedImageRemoved?.(); }
   }
 
   async function addFiles(files) {
@@ -335,7 +328,7 @@ function mountComposer({
     const text = session?.session_kind === 'assistant_composite' ? literal : literal.trim();
     const textAtSend = literal;
     const versionAtSend = draft.version;
-    const claim = draftClaim(draft), release = claim.take();
+    const { claim } = draft, release = claim.take();
     if (!release) {
       setError(ALREADY_SENDING);
       await claim.settled();
@@ -356,6 +349,7 @@ function mountComposer({
       const unchanged = own.text === textAtSend && versionAtSend === own.version;
       if (unchanged) { own.text = ''; own.version++; }
       own.pictures.drop(attachments, true);
+      own.save?.();
       finish();
       queueMicrotask(() => onSent?.(optimisticId, isClear(), reply));
     };

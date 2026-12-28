@@ -58,7 +58,7 @@ function threadChatEntryKey(entry) {
 
 // Join by request, never by text. The ledger owns order, authorship and media
 // as soon as a saved row arrives, even if its receipt is still in flight.
-function withThreadSends(history, sends, latestAccepted = 0) {
+function withThreadSends(history, sends, latestAccepted = 0, waitingFor) {
   if (!sends.size) return history;
   const remaining = new Map(sends);
   const counts = new Map();
@@ -70,14 +70,14 @@ function withThreadSends(history, sends, latestAccepted = 0) {
     if (entry.kind !== 'input' || counts.get(entry.requestId) !== 1) return entry;
     const turn = remaining.get(entry.requestId);
     remaining.delete(entry.requestId);
-    return { ...entry, receiptCaption: 'sent', ...(turn.local && {
+    return { ...entry, receiptCaption: 'sent', waiting: !!waitingFor && turn.waiting, ...(turn.local && {
       chatIdentity: ['outgoing', entry.requestId], arrived: false,
     }) };
   });
   const confirmed = [];
   for (const [requestId, turn] of remaining) {
     if (!turn.local) continue;
-    const entry = { ...turn, kind: 'input', requestId, identity: ['outgoing', requestId] };
+    const entry = { ...turn, waiting: !!waitingFor && turn.waiting, kind: 'input', requestId, identity: ['outgoing', requestId] };
     if (turn.receiptCaption === 'sent' || turn.sendState === 'sent') {
       // The receipt proves that a subsequent latest page covers the saved
       // input. Until that page arrives, keep one untimed row at the tail.
@@ -112,7 +112,7 @@ function ledgerDetail(entries, summaries) {
     id: threadChatEntryKey(entry),
     timestamp: entry.happenedAt, timestampLabel: '',
     attachments: entry.attachments, voice: entry.voice, dashboardLink: entry.dashboardLink,
-    sendState: entry.sendState, receiptCaption: entry.delivery === 'not_delivered' ? 'not-delivered' : entry.receiptCaption, optimisticId: entry.optimisticId,
+    sendState: entry.sendState, ...(entry.waiting && { providerQueued: true }), receiptCaption: entry.delivery === 'not_delivered' ? 'not-delivered' : entry.receiptCaption, optimisticId: entry.optimisticId,
     label: '', text: entry.text, kind: entry.kind === 'input' ? 'USER' : entry.kind === 'event' ? 'SYSTEM' : 'ASSIST_TEXT',
     tone: entry.kind === 'input' ? 'user' : entry.kind === 'event' ? 'system' : 'assistant', isUser: entry.kind === 'input',
     displayRule: entry.kind === 'input' ? 'bubble:user' : entry.kind === 'event' ? 'activity:thread-event' : 'bubble:assistant',
@@ -307,7 +307,7 @@ function mountChat(host, conversation = {}) {
     const savedPosition = thread.historyRevoked ? null : pendingPosition;
     pendingPosition = null;
     const previousTop = scroller.scrollTop, previousHeight = scroller.scrollHeight;
-    const history = thread.historyRevoked ? [] : withThreadSends(threadChatEntries(thread.history || []), thread.sends || new Map(), thread.latestAccepted);
+    const history = thread.historyRevoked ? [] : withThreadSends(threadChatEntries(thread.history || []), thread.sends || new Map(), thread.latestAccepted, thread.waitingFor);
     const oldKeys = paintedHistory.map(threadChatEntryKey), oldIds = paintedHistory.map(row => JSON.stringify(row.identity));
     const newIds = history.map(row => JSON.stringify(row.identity));
     // With nothing new said, a status change or a held place keeps a reader who is above the end.
@@ -325,7 +325,7 @@ function mountChat(host, conversation = {}) {
     paintedThread = thread; paintedSummaries = messageSummaries(); watchSummaries();
     const detail = ledgerDetail(history, paintedSummaries);
     replace(markup({ source: { detail, note: ledgerNote(thread) }, extras: { renderOptions: { allowReplies: false, allowQueuedSendNow: false, allowFailedDiscard: true } } }));
-    decorateSendLines(host);
+    decorateSendLines(host, undefined, thread.waitingFor);
     paintedHistory = history;
     paintedSummary = thread.summary;
     paintedHue = thread.hue ?? paintedHue;

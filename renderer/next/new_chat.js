@@ -3,6 +3,7 @@
 const { hostProfile, buildSpawnRequest, createSpawnIntentKeeper, classifySpawnFailure } = require('../../pentacle-chat-core/src/services/spawnIntent.cjs');
 
 
+const { mountReplacePrompt } = require('./replace_prompt');
 const ACCOUNT_PROVIDERS = new Set(['claude', 'codex']);
 const SPAWN_PROFILE = 'desktop_manual';
 const DEFAULT_FAILURE = 'Failed to start chat';
@@ -296,6 +297,12 @@ function createNewChatForm(options = {}) {
     if (state.account && (state.account !== savedDefaultAlias() || poolIneligible(state.account))) {
       request.account = state.account;
     }
+    if (options.replace) {
+      // The current agent can run on any account, so the chosen one is always named.
+      if (state.account) request.account = state.account;
+      const words = options.replace.words?.();
+      if (words?.trim()) request.prompt = words;
+    }
     return request;
   }
 
@@ -382,7 +389,7 @@ function createNewChatForm(options = {}) {
       if (typeof spawn !== 'function') throw new Error('Chat spawning is unavailable');
       reply = await spawn(request);
     } catch (error) {
-      intent.settle(classifySpawnFailure(error));
+      intent.settle(error?.rejected === true ? 'rejected' : classifySpawnFailure(error));
       restoreForm(error?.message || String(error));
       return getState();
     }
@@ -393,6 +400,13 @@ function createNewChatForm(options = {}) {
       return getState();
     }
 
+    if (options.replace) {
+      // The thread itself shows how the change goes on.
+      intent.settle('succeeded');
+      state.phase = 'started';
+      onAdmitted?.(reply);
+      return getState();
+    }
     admitted = true;
     state.streamId = responseStreamId(reply);
     if (state.streamId && !state.admittedStreamIds.includes(state.streamId)) {
@@ -466,7 +480,9 @@ function mountNewChatForm(root, options = {}) {
   if (!root?.ownerDocument) throw new TypeError('A form root element is required');
   const document = root.ownerDocument;
   const store = options.store || null;
-  const form = createNewChatForm(options);
+  const { replace } = options;
+  const prompt = replace && mountReplacePrompt(document, replace.prompt, () => form && render());
+  const form = createNewChatForm(replace ? { ...options, replace: { ...replace, words: prompt.value } } : options);
   let destroyed = false;
   let unsubscribeStore = null;
   const controllerUnsubscribe = form.subscribe(render);
@@ -490,9 +506,14 @@ function mountNewChatForm(root, options = {}) {
     const header = document.createElement('div');
     header.className = 'shead';
     const title = document.createElement('h1');
-    title.textContent = options.thread ? 'New thread' : 'New chat';
+    title.textContent = replace ? 'Swap model' : options.thread ? 'New thread' : 'New chat';
     header.appendChild(title);
     column.appendChild(header);
+    if (replace?.from) {
+      const from = document.createElement('p');
+      from.textContent = 'From ' + replace.from;
+      header.appendChild(from);
+    }
 
     const disabled = view.phase === 'waiting';
     appendChoiceRow(document, column, {
@@ -522,13 +543,14 @@ function mountNewChatForm(root, options = {}) {
       });
     }
 
+    if (prompt) { prompt.setDisabled(disabled); column.appendChild(prompt.element); }
     const startButton = document.createElement('button');
     startButton.type = 'button';
     startButton.className = 'start';
     startButton.dataset.act = 'start';
     startButton.dataset.testid = 'start-chat';
-    startButton.disabled = disabled || !view.canStart;
-    startButton.textContent = disabled ? 'Starting' : options.thread ? 'Start thread' : 'Start chat';
+    startButton.disabled = disabled || !view.canStart || !!prompt?.recording();
+    startButton.textContent = disabled ? 'Starting' : replace ? 'Swap' + (view.model ? ' to ' + replace.name(view.model) : ' model') : options.thread ? 'Start thread' : 'Start chat';
     column.appendChild(startButton);
 
     if (view.error) {
@@ -561,6 +583,7 @@ function mountNewChatForm(root, options = {}) {
   function dispose({ leaveForm = false } = {}) {
     if (destroyed) return;
     destroyed = true;
+    prompt?.destroy();
     root.removeEventListener('click', handleClick);
     if (typeof unsubscribeStore === 'function') unsubscribeStore();
     controllerUnsubscribe();
@@ -579,7 +602,7 @@ function mountNewChatForm(root, options = {}) {
   } else if (Array.isArray(options.sessions)) {
     form.updateSessions(options.sessions);
   }
-  render();
+  if (prompt) prompt.paint(); else render();
 
   return {
     getState: form.getState,

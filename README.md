@@ -81,8 +81,11 @@ confirm a pairing. Avoid terminal sharing and remote desktop access.
 To change browsers, finish any pending drafts, then type `unpair` in the
 local Web terminal. This closes the paired connections. Reload Web before
 pairing again. The next pairing uses fresh draft storage.
-Revocation cannot erase offline data or
-recall what was already shown. Changing installation, endpoint or operator
+`unpair` also removes everything the pairing wrote and saved in each connected browser:
+drafts and unsent messages. A lost connection or a credential that stops working
+removes nothing. A browser that is closed or offline at that moment keeps its copy.
+Clear its site data for this address. What was already shown cannot be recalled.
+Changing installation, endpoint or operator
 credential also prevents access to the old drafts. Keep the profile and its
 private directory intact across upgrades.
 
@@ -91,7 +94,8 @@ canonical profile outside the checkout in an owner-only directory (0700),
 and an explicit private v2 credential (0600) for the local daemon at
 `ws://127.0.0.1:<port>`. A Web login token still controls access when
 configured. It cannot grant Threads access on its own. Tailscale uses its
-existing operator binding and separate draft namespace.
+existing operator binding and separate draft namespace. Web has no sign-out there,
+so saved drafts stay in the browser until you clear its site data.
 
 Pairing protects the Threads interface and its draft storage. Ordinary
 chat, search, history, notices and files retain their existing permissions

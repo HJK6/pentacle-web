@@ -47,7 +47,7 @@ const { createChatWindow, chatFor, renderLedgerHistory, setDashboardBoards, pane
 const { createChatHistory } = require('./chat_history');
 const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
 const { registeredSendGuard } = require('./thread_chat');
-const { createAccountDrafts } = require('./draft_records');
+const { createAccountDrafts, draftRecord, isThreadDraft, threadDraftKey } = require('./draft_records');
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const store = window.PentacleChatStore;
 const view = window.PentacleChatView;
@@ -267,6 +267,22 @@ const chatWindow = createChatWindow({
 });
 // A build that no longer has this page's terminal files is a newer one: offer it at once.
 const terminalLibrary = createTerminalLibrary(window, { onFailure: () => checkForUpdate() });
+// Swap model offers what New thread offers. The leading agent is described by its own session.
+const replaceView = {
+  prompts: new Map(),
+  async choices() {
+    const response = await catalogLoader.load({ refresh: true });
+    if (!response?.ok) throw new Error(response?.error || 'Unable to load models');
+    const hosts = config.hostIds?.length ? config.hostIds : ['local'];
+    return { catalog: response.catalog, machineOptions: hosts.map(id => ({ id, label: hostPresentation.hostLabel(config, id) })),
+      localHostId: config.chatStream?.localHost || config.localHostId || 'local', accountLabels: config.chatStream?.accountLabels || {} };
+  },
+  agent(lead) {
+    const row = lead && sessions().find(s => s.stream_id === lead.stream_id && s.session_generation === lead.generation);
+    return row ? { model: row.effective_model || row.model, effort: row.effective_effort || row.effort, host: row.host,
+      alive: !isClosed(row) && !row.closed_at } : null;
+  },
+};
 const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, mountChatCard(stage, {
   key, slot, icons, node, button, sessions, store, cc, config, drafts, history: chatHistory,
   paintTranscript, attachTranscript, transcriptPlace: element => transcriptPlace(element, true), catalogLoader, hostPresentation,
@@ -276,6 +292,7 @@ const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, moun
   onRename: renameChat, onDelete: deleteChat, canEdit: s => !isProtected(s) && visibleChats().some(row => row.stream_id === s.stream_id),
   isPending: id => pendingNames.has(id) || pendingDeletes.has(id),
   knownHosts: () => [...visibleChats().filter(s => !isProtected(s)).map(s => s.host || (String(s.stream_id || '').includes(':') ? s.stream_id.split(':')[0] : '')), ...Object.keys(state.hosts || {})],
+  replaceView,
   onSwitch: seat => seat === threadSeat() ? openThreadSwitch(threadContext.id, cards[seat].title) : openChatSwitch(seat),
   nameFor: chatName, recorderOptions: microphone.recorderOptions, onMode: () => paintWorking(),
 })]));
@@ -423,7 +440,7 @@ const popover = node('div', 'popover', root.querySelector('.next-app')); popover
 let assistantComposerControl = null; let assistantComposerStream = null; let limitsControl = null;
 let threadsProtection = false;
 // One selection owns the scoped history. Its verified live stream and picker
-// use the ordinary Chat card in that same seat, including its store and drafts.
+// use the ordinary Chat card in that same seat, including its store.
 const THREAD_PANE = Symbol('thread');
 const threadCard = node('section', 'card chat-card thread-card', stage);
 threadCard.hidden = true;
@@ -459,25 +476,38 @@ function revokeThreadPicture(control, id) {
   if (state.layout.dash === currentPicture.id) state.layout = pictures.leavePicture(state.layout, innerWidth);
   syncLayout();
 }
-// A stream-keyed draft alone cannot identify the thread or agent generation
-// that owned the edit. Mark only keystrokes in the verified native thread.
-const threadEdits = new WeakMap();
-stage.addEventListener('input', event => {
-  const seat = threadSeat(), stream = threadStream();
-  if (!seat || !threadContext?.chat || cards[seat].id !== stream || !event.target.matches('[data-next-message]')
-    || !cards[seat].element.contains(event.target)) return;
-  const draft = drafts.get(stream);
-  if (draft) threadEdits.set(draft, { id: threadContext.id, generation: threadContext.chat.generation, version: draft.version });
-});
-function leadChange(id, { prior, lead }) {
+function leadChange(id, { lead }) {
   const current = sessions().find(row => row.stream_id === lead.stream_id);
   if (current && (current.session_generation !== lead.generation || isClosed(current) || current.closed_at)) return null;
   const name = current && visibleChats().some(row => row.stream_id === lead.stream_id)
     && (current.display_name || current.title);
-  const draft = drafts.get(prior.stream_id), edit = threadEdits.get(draft);
-  const text = edit?.id === id && edit.generation === prior.generation && edit.version === draft.version ? draft.text : '';
-  return { name: name && name !== lead.stream_id ? name : 'A new agent', text };
+  const draft = drafts.get(threadDraftKey(id));
+  return { name: name && name !== lead.stream_id ? name : 'A new agent', text: draft?.text || '',
+    restored() { if (draft) { draft.text = ''; draft.version++; draft.save?.(); } } };
 }
+// The draft of a thread belongs to the thread. The panel keeps it on this device.
+const threadDrafts = {
+  // An agent that led the thread before counts only once its chat is closed. Until then the words are for that chat.
+  // The card of the agent's own chat closes when the thread shows that chat.
+  take(namespace, lead, former, inChat) {
+    drafts.name(namespace);
+    const open = new Set(sessions().filter(row => !isClosed(row) && !row.closed_at).map(row => row.stream_id));
+    return [lead, ...former.filter(stream => !open.has(stream))]
+      .map(stream => drafts.take(stream, inChat && stream === lead && stream !== assistantComposerStream)).filter(Boolean);
+  },
+  // Settles when the message that is leaving the agent's chat has gone or was refused.
+  sending(namespace, id) {
+    drafts.name(namespace);
+    const claim = drafts.get(threadDraftKey(id))?.claim;
+    return claim?.held ? claim.settled() : null;
+  },
+  open(namespace, id, kept) {
+    drafts.name(namespace);
+    const draft = draftRecord(drafts, threadDraftKey(id), window), { text, ...rest } = kept;
+    if (draft.text !== text) { draft.text = text; draft.version++; }
+    return Object.assign(draft, rest);
+  },
+};
 function bindThread(control, id, chat, receipts) {
   if (control !== activeThread || id !== threadContext?.id) return;
   const prior = threadContext.receipts;
@@ -552,11 +582,7 @@ function openThreads(allowPairing = false) {
 }
 function disconnectLocalThreads(namespace, revoked) {
   const replyStream = addressedThread?.messageId && addressedThread.home;
-  drafts.suspendThreads(namespace, revoked, (stream, draft) => {
-    const edit = threadEdits.get(draft);
-    return stream === replyStream || (edit && edit.version === draft.version)
-      || (stream === threadContext?.chat?.stream_id && draft.pictures?.items.length);
-  });
+  drafts.suspendThreads(namespace, revoked, key => key === replyStream || isThreadDraft(key));
   clearAddress();
   releaseReplies(reply => reply.scope.namespace === namespace);
   if (revoked) {
@@ -1198,7 +1224,7 @@ function renderPopover() {
         const chat = chatFor(cards[seat].transcript);
         if (!chat.openQuestion(id)) return false;
         return control.jump(() => chat.findQuestion(id), () => valid() && threadContext === context && cards[seat].id === stream);
-      }, onFiling: colorThreadMark, leadChange, onRevoke: revokeThreadPicture, onSwitch: openThreadSwitch, switchFrom: threadSwitch?.id, attachTranscriptScroll, onFullScreen: () => toggleChatFullScreen(threadSeat()), icons,
+      }, onFiling: colorThreadMark, leadChange, threadDrafts, replaceView, onRevoke: revokeThreadPicture, onSwitch: openThreadSwitch, switchFrom: threadSwitch?.id, attachTranscriptScroll, onFullScreen: () => toggleChatFullScreen(threadSeat()), icons,
       getInventory: () => ({ inventory: laneInventory, inventoryCurrent: laneInventoryCurrent }),
       subscribeInventory: listener => { laneListeners.add(listener); return () => laneListeners.delete(listener); },
     });

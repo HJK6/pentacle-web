@@ -147,12 +147,13 @@ function mountWorkingRow(container) {
 // button only as long as its row lives, so capability-only changes can add or
 // remove it without rebuilding the transcript or drifting from the store.
 const sendNowButtons = new WeakMap();
-function decorateSendLines(element, store) {
+function decorateSendLines(element, store, waitingFor) {
   for (const row of element.querySelectorAll('.slot-chat-send-status')) {
     const button = sendNowButtons.get(row) || row.querySelector('.slot-chat-send-now');
     if (button) sendNowButtons.set(row, button);
     const state = Object.keys(DRAWINGS).find(key => row.classList.contains('is-' + key));
-    const line = sendLine(state, button && store.canSendQueuedNow(button.dataset.streamId, button.dataset.optimisticId));
+    const line = sendLine(state, button && store?.canSendQueuedNow(button.dataset.streamId, button.dataset.optimisticId));
+    if (state === 'queued' && waitingFor) line.label = 'Waiting for ' + waitingFor;
     if (line.sendNow && !row.contains(button)) row.append(button);
     if (!line.sendNow) button?.remove();
     if (!line.glyph || row.querySelector('.next-send-glyph')) continue;

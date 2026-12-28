@@ -92,7 +92,12 @@ function localBindingStore(profile, appRoot) {
       return true;
     } catch { return false; }
   }
-  return { lookup, create, remove };
+  // Proof that a pairing ended here. A record that cannot be read proves nothing.
+  function ended(namespace) {
+    try { return current() && read(file, id)?.namespace !== namespace && current(); }
+    catch { return false; }
+  }
+  return { lookup, create, remove, ended };
 }
 
 module.exports = { localBindingStore, browserKey, digest };

@@ -2064,11 +2064,11 @@ async function eventually(read) {
   assert.ok(read(), String(read));
   return read();
 }
-function boundShell(t, { chat = binding, lose = false } = {}) {
+function boundShell(t, { chat = binding, lose = false, admit = false, indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB() } = {}) {
   const starts = [], appends = [];
   let disconnect;
   const shell = openShell(t, 1080, null, false, window => {
-    window.indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB();
+    window.indexedDB = indexedDB;
     Object.assign(window.cc, {
       onDisconnect(fn) { disconnect = fn; },
       async threadScopeGet() { return { namespace: 'a'.repeat(64), connectionGeneration: '1' }; },
@@ -2087,6 +2087,10 @@ function boundShell(t, { chat = binding, lose = false } = {}) {
   });
   shell.rows[1].session_generation = binding.generation;
   shell.rows[2].session_generation = 'generation-b';
+  if (admit) {
+    const send = shell.window.PentacleChatStore.sendTurn;
+    shell.window.PentacleChatStore.sendTurn = (...args) => { send(...args); args[3]?.registered?.onAdmitted(); return 'synthetic-optimistic'; };
+  }
   async function start() {
     shell.$('[aria-label=Threads]').click();
     (await eventually(() => shell.$('.popover .next-chat-new:not([hidden])'))).click();
@@ -2096,7 +2100,7 @@ function boundShell(t, { chat = binding, lose = false } = {}) {
     assert.equal(button.textContent, 'Start thread');
     button.click(); button.click();
   }
-  return { ...shell, starts, appends, start, disconnect: () => disconnect({epoch:1}) };
+  return { ...shell, starts, appends, start, disconnect: (event = {epoch:1}) => disconnect(event) };
 }
 
 test('New thread uses Chat picker, retries the same empty start and opens the actual Chat card', async t => {
@@ -3132,6 +3136,210 @@ test('Rename and Delete in a registered thread act on the thread and never on it
   s.$('[aria-label=Threads]').click();
   await eventually(() => s.$('.popover .threads-row'));
   assert.equal(s.$('.popover [aria-label="Open Garden plan"]'), null);
+});
+
+test('Swap model moves a registered thread to its own composer and back after a failure, with the draft', async t => {
+  const s = boundShell(t), sent = [];
+  s.window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  s.window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  Object.assign(s.rows[1], { model: 'claude-fable-5', effort: 'high' });
+  const service = { state: 'open', replacement_protocol: 'thread_replace_v1', pending_protocol: 'composite_v2' };
+  let chat = binding, lead = binding;
+  s.window.cc.threadShow = async () => ({ ...threadWire.show, ...service, lead, lead_qualifies: true, append_protocol: 'composite_v2', append_target: null,
+    ...(chat && { chat }) });
+  s.window.cc.threadPending = async (_ns, thread_id, request_id) => ({ type: 'thread_ledger.thread.pending.v2.ok', thread_id, request_id, pending: [], next_key: null });
+  const run = state => { service.replacement = { operation_id: 'op', state, started_at: '2026-01-01T00:00:00Z', elapsed_ms: 1000, target: { model: 'gpt-6.3-astra' } }; };
+  s.window.cc.threadChange = async (_ns, frame) => {
+    sent.push(frame); run('starting'); chat = null;
+    return { type: frame.type + '.ok', thread_id: frame.thread_id, request_id: frame.request_id };
+  };
+  const again = async () => { s.window.dispatchEvent(new s.window.Event('focus')); await flush(); await flush(); };
+  await flush(); s.$('[aria-label=Threads]').click();
+  (await eventually(() => s.$('.popover .threads-row'))).click();
+  const card = await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]')?.closest('.chat-card'));
+  draft(s, '.chat-card:not([hidden])', 'Written before');
+  const swap = await eventually(() => card.querySelector('.thread-replace-button:not([hidden]):not(:disabled)'));
+  assert.equal(swap.nextElementSibling, card.querySelector('.thread-status-chip'));
+  swap.click();
+  (await eventually(() => card.querySelector('dialog [data-set=provider]'))).click();
+  card.querySelector('dialog [data-set=model]').click();
+  assert.match(card.querySelector('dialog').textContent, /From Fable 5 · High/);
+  card.querySelector('dialog .start').click();
+  const own = await eventually(() => s.$('.thread-card:not([hidden]) [data-next-message]'));
+  assert.deepEqual(sent[0].expected_lead, binding);
+  assert.equal(s.$('dialog'), null);
+  await eventually(() => s.$('.thread-card [data-next-message]').value === 'Written before');
+  assert.match(s.$('.thread-card .thread-replace').textContent, /Starting Astra/);
+  assert.ok(own);
+  draft(s, '.thread-card:not([hidden])', 'Written before and after');
+  await flush(); await flush();
+  run('failed'); chat = binding;
+  await again();
+  const back = await eventually(() => s.$('.chat-card:not(.thread-card):not([hidden]) [data-next-message]'));
+  assert.equal(back.value, 'Written before and after');
+  assert.match(s.$('.chat-card:not(.thread-card):not([hidden]) .thread-replace:not([hidden])').textContent, /Astra couldn’t start\. Fable 5 is still here\./);
+  assert.equal(s.calls.some(([name]) => name === 'close'), false);
+  // The next change succeeds: the thread keeps its own composer, now for the new agent.
+  run('complete'); chat = null; lead = { stream_id: 'fixture:next', generation: 'next' };
+  await again();
+  await eventually(() => s.$('.thread-card:not([hidden]) [data-next-message]')?.value === 'Written before and after');
+  assert.equal(s.$('.thread-card .thread-replace').hidden, true);
+  assert.doesNotMatch(s.$('.thread-card').textContent, /is now leading|Restore draft/);
+});
+
+const { openThreadIndexedStore } = require('../renderer/next/thread_indexed_store');
+// One browser: every page of it shares the saved drafts. A new page has nothing else.
+function draftBrowser(t) {
+  const indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB();
+  const secondId = 'thr-' + '5'.repeat(32), next = { stream_id: 'fixture:b', generation: 'generation-b' };
+  const running = state => ({ operation_id: 'op', state, started_at: '2026-01-01T00:00:00Z', elapsed_ms: 1000, target: { model: 'gpt-6.3-astra' } });
+  const world = { indexedDB, secondId, account: 'a'.repeat(64), chat: binding, lead: binding, replacement: undefined, authors: [],
+    change(state, lead = state === 'complete' ? next : binding) { this.chat = null; this.lead = lead; this.replacement = running(state); },
+    page() {
+      const s = boundShell(t, { indexedDB, admit: true }), list = threadWire.list.threads[0];
+      s.window.cc.threadScopeGet = async () => ({ namespace: world.account, connectionGeneration: '1' });
+      s.window.cc.threadList = async () => ({ ...threadWire.list, start_protocol: 'composite_v2',
+        threads: [list, { ...list, thread_id: secondId, canonical_thread_id: secondId, title: 'Second' }] });
+      s.window.cc.threadShow = async (_ns, id) => ({ ...threadWire.show, thread_id: id, canonical_thread_id: id, title: id === secondId ? 'Second' : 'Existing', state: 'open', pending_protocol: 'composite_v2',
+        replacement_protocol: 'thread_replace_v1', lead: world.lead, lead_qualifies: true, append_protocol: 'composite_v2', append_target: null,
+        ...(id === secondId ? { chat: next, lead: next } : { ...(world.chat && { chat: world.chat }), ...(world.replacement && { replacement: world.replacement }) }) });
+      s.window.cc.threadTimeline = async () => ({ ...threadWire.timeline, entries: [...world.authors.map((author, index) => ({ ...threadWire.timeline.entries[0],
+        subject_kind: 'direct_reply', entry_kind: 'direct_reply', subject_stream: author, subject_id: String(index + 1), author, pointer: { event_id: index + 1 }, request_id: undefined })),
+        ...threadWire.timeline.entries] });
+      s.window.cc.threadPending = async (_ns, thread_id, request_id) => ({ type: 'thread_ledger.thread.pending.v2.ok', thread_id, request_id, pending: [], next_key: null });
+      const settle = async () => { for (let i = 0; i < 60; i++) await flush(); };
+      return { ...s, settle,
+        box: () => s.shown().map(card => card.querySelector('[data-next-message]')).find(Boolean),
+        restore: () => [...s.shown()[0].querySelectorAll('button')].find(button => button.textContent === 'Restore draft'),
+        async open(title = 'Existing') {
+          await flush(); s.$('[aria-label=Threads]').click();
+          (await eventually(() => [...s.window.document.querySelectorAll('.popover .threads-row')].find(row => row.textContent.includes(title)))).click();
+          await settle();
+        },
+        async leave() { s.shown()[0].querySelector('[aria-label=Close]').click(); await settle(); assert.equal(s.shown().length, 0); },
+        async write(text) { draft(s, '.card:not([hidden]):not([data-pane=assistant])', text); await settle(); } };
+    } };
+  return world;
+}
+
+for (const how of ['left', 'loaded again']) for (const state of ['starting', 'complete'])
+  test(`words for a thread stay with it when its agent changes while it is closed (${state}, page ${how})`, async t => {
+    const world = draftBrowser(t);
+    let page = world.page();
+    await page.open(); await page.write('Half written'); await page.leave();
+    if (how === 'loaded again') page = world.page();
+    // Another thread of the same account does not see them.
+    await page.open('Second'); assert.equal(page.box().value, ''); await page.leave();
+    world.change(state);
+    await page.open();
+    assert.equal(page.box().value, 'Half written');
+    assert.equal(page.restore(), undefined);
+    // They are the thread's own draft now, and they are there once.
+    page = world.page(); await page.open();
+    assert.equal(page.box().value, 'Half written');
+    // The change failed: the first agent stays and its chat takes them back.
+    await page.write('Half written, then more'); await page.leave();
+    world.change('failed', binding); world.chat = binding;
+    page = world.page(); await page.open();
+    assert.ok(page.box().closest('.chat-card:not(.thread-card)'));
+    assert.equal(page.box().value, 'Half written, then more');
+  });
+
+for (const former of ['closed', 'closed, none of its replies loaded', 'still open'])
+  test(`words in the own chat of the former agent come along when that chat is gone (${former})`, async t => {
+    const world = draftBrowser(t), page = world.page();
+    await page.open(); await page.write('Written in the thread'); await page.leave();
+    page.choose('a'); await page.settle(); await page.write('Written to the agent'); await page.leave();
+    world.change('complete'); if (former === 'closed') world.authors = [binding.stream_id];
+    if (former !== 'still open') { page.rows.splice(1, 1); page.inventory(); }
+    await page.open();
+    assert.equal(page.box().value, former !== 'still open' ? 'Written in the thread\nWritten to the agent' : 'Written in the thread');
+    if (former !== 'still open') return;
+    await page.leave(); page.choose('a'); await page.settle();
+    assert.equal(page.box().value, 'Written to the agent');
+  });
+
+test('another account neither sees nor takes the words of a thread or its agent', async t => {
+  const world = draftBrowser(t);
+  let page = world.page();
+  await page.open(); await page.write('First account'); await page.leave();
+  page.choose('a'); await page.settle(); await page.write('First account, to the agent'); await page.leave();
+  world.account = 'b'.repeat(64); world.change('complete');
+  page = world.page(); await page.open();
+  assert.equal(page.box().value, '');
+  world.account = 'a'.repeat(64);
+  page = world.page(); await page.open();
+  assert.equal(page.box().value, 'First account');
+});
+
+test('a sent message does not come back as a draft, also when the thread closed right after Send', async t => {
+  const world = draftBrowser(t);
+  let page = world.page();
+  await page.open(); await page.write('Send me once');
+  page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await page.leave();
+  await eventually(() => page.calls.some(([name]) => name === 'send'));
+  await page.settle();
+  page = world.page(); await page.open();
+  assert.equal(page.box().value, '');
+});
+
+for (const refused of [false, true])
+  test(`a message on its way when the agent changes is not offered again${refused ? ' unless it is refused' : ''}`, async t => {
+    const world = draftBrowser(t), page = world.page(), sends = [];
+    page.window.PentacleChatStore.sendTurn = (...args) => { sends.push(args[3].registered); return 'synthetic-optimistic'; };
+    await page.open(); await page.write('Send me once');
+    page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await eventually(() => sends.length);
+    await page.leave();
+    world.change('starting'); await page.open();
+    assert.equal(page.box().value, '');
+    await page.write('Next words');
+    if (refused) sends[0].onRefused(new Error('The thread’s agent changed.')); else sends[0].onAdmitted();
+    await page.settle();
+    assert.equal(page.box().value, refused ? 'Next words\nSend me once' : 'Next words');
+    const after = world.page(); await after.open();
+    assert.equal(after.box().value, refused ? 'Next words\nSend me once' : 'Next words');
+    assert.equal(sends.length, 1);
+  });
+
+for (const place of ['open', 'left', 'led by the thread'])
+  test(`signing out removes what the person wrote in this browser (thread ${place})`, async t => {
+    const world = draftBrowser(t), first = 'a'.repeat(64), second = 'b'.repeat(64);
+    const read = async () => {
+      const store = await openThreadIndexedStore({ indexedDB: world.indexedDB, name: 'fixture' });
+      try { return await store.transact(async tx => JSON.stringify(await Promise.all((await tx.keys()).map(async key => [key, await tx.get(key)])))); } finally { store.close(); }
+    };
+    world.account = second;
+    let page = world.page(); await page.open(); await page.write('Second account'); await page.leave();
+    world.account = first;
+    page = world.page(); await page.open(); await page.write('Private words');
+    if (place === 'led by the thread') { await page.leave(); world.change('starting'); await page.open(); await page.write('Private words again'); }
+    if (place === 'left') await page.leave();
+    // A lost connection removes nothing.
+    page.disconnect({ epoch: 1, localNamespace: first, revoked: false }); await page.settle();
+    assert.match(await read(), /Private words/);
+    await page.open(); assert.match(page.box().value, /^Private words/);
+    if (place === 'left') await page.leave();
+    page.disconnect({ epoch: 1, localNamespace: first, revoked: true }); await page.settle();
+    const kept = await read();
+    assert.equal(kept.includes(first), false);
+    assert.match(kept, /Second account/);
+  });
+
+test('after a plain change of lead the saved words come back only by choice, once, also on a new page', async t => {
+  const world = draftBrowser(t);
+  let page = world.page();
+  await page.open(); await page.write('Unsent for Alex'); await page.leave();
+  world.chat = null; world.lead = { stream_id: 'fixture:b', generation: 'generation-b' };
+  page = world.page(); await page.open();
+  assert.equal(page.box().value, '');
+  page.restore().click();
+  await eventually(() => page.box().value === 'Unsent for Alex');
+  await page.settle(); await page.leave();
+  await page.open();
+  assert.equal(page.box().value, 'Unsent for Alex');
+  assert.equal(page.restore(), undefined);
 });
 
 for (const heldReader of [false,true]) test(heldReader ? 'QA held reader revocation clears labels' : 'Assistant mounted reply labels use the real history fixture, exact older source and addressed native composer', async t => {

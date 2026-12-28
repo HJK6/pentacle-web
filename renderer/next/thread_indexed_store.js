@@ -37,6 +37,8 @@ function openThreadIndexedStore({ indexedDB, name } = {}) {
           const adapter = {
             get(key) { return requestResult(objectStore.get(key)); },
             put(key, value) { return requestResult(objectStore.put(value, key)); },
+            keys() { return requestResult(objectStore.getAllKeys()); },
+            delete(key) { return requestResult(objectStore.delete(key)); },
           };
           tx.oncomplete = () => completedWork ? resolveTransaction(result)
             : rejectTransaction(new Error('Thread transaction completed before its work'));
@@ -54,4 +56,14 @@ function openThreadIndexedStore({ indexedDB, name } = {}) {
     };
   });
 }
-module.exports = { openThreadIndexedStore };
+// One database for every account of this browser. The second part of each key names the account.
+const THREAD_STORE = 'pentacle-thread-drafts-v1';
+async function forgetAccount({ indexedDB, namespace }) {
+  const store = await openThreadIndexedStore({ indexedDB, name: THREAD_STORE });
+  try {
+    await store.transact(async tx => {
+      for (const key of await tx.keys()) if (JSON.parse(key)[1] === namespace) await tx.delete(key);
+    });
+  } finally { store.close(); }
+}
+module.exports = { openThreadIndexedStore, forgetAccount, THREAD_STORE };

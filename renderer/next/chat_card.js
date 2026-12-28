@@ -2,8 +2,10 @@
 
 const { mountChatFrame, setChatFullScreen } = require('./chat_frame');
 const { mountHeadActions } = require('./head_actions');
+const { mountReplaceView } = require('./replace_view');
 const { chatFor, threadMarkSvg } = require('./chat');
 const { registeredSendGuard } = require('./thread_chat');
+const { threadDraftKey } = require('./draft_records');
 const { mountNewChatForm } = require('./new_chat');
 const { statusRollup, nextMode } = require('./status_card');
 const { createTerminalView, disposeTerminalView } = require('../terminal_view');
@@ -19,11 +21,11 @@ const COPY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke
 const TICK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
 // One card owns its DOM, recorder, form generation and PTY slot. The shared
-// store remains the source for transcript/status, and drafts stay per stream.
+// store remains the source for transcript/status, and drafts stay per stream or thread.
 function mountChatCard(stage, { key, slot, icons, node, button, sessions, store, cc, config,
   drafts, history, paintTranscript, attachTranscript, transcriptPlace, catalogLoader,
   hostPresentation, loadTerminal, onClose, onFullScreen, onStarted, onUse, onSwitch, nameFor, recorderOptions, onMode,
-  onRename, onDelete, canEdit, isPending, knownHosts = () => [] }) {
+  onRename, onDelete, canEdit, isPending, knownHosts = () => [], replaceView }) {
   const env = stage.ownerDocument.defaultView;
   const card = node('section', 'card chat-card', stage);
   card.dataset.pane = key;
@@ -75,6 +77,8 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     onBack: () => summaryActions.onBack?.(), onOlder: () => summaryActions.onOlder?.(), onSource: (...args) => summaryActions.onSource?.(...args),
     onQuestion: (...args) => summaryActions.onQuestion?.(...args), onDesign: (...args) => summaryActions.onDesign?.(...args) });
   summaryView.setEnabled(false);
+  const replacement = replaceView && mountReplaceView({ ...replaceView, card, head, composer: composerMount, media: cc, recorderOptions,
+    visible: () => mode === 'thread' && !composerMount.hidden });
   let thread = null, newChatControl = null, selection = 0, restoredScroll = null;
   let terminal = null, terminalGeneration = 0, terminalQueue = Promise.resolve();
   let held = null; // what is typed until the terminal is attached
@@ -221,6 +225,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     terminalButton.classList.toggle('active', mode === 'terminal');
     statusButton.classList.toggle('active', mode === 'status');
     if (actions.asking) for (const control of controls) control.hidden = true;
+    replacement?.paint();
   }
 
   function startTerminal() {
@@ -285,6 +290,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
   function setStream(id, seed, context = null) {
     if (id === selected && thread === context) return;
     summaryView.setEnabled(false); summaryModel = context?.summaryModel || {}; summaryActions = context?.summaryActions || {}; summaryView.update(summaryModel);
+    replacement?.update(context?.id ? summaryModel.replace : null);
     thread = context;
     machine.removeAttribute('data-hue');
     machine.style.removeProperty('--thread-lane-color');
@@ -316,7 +322,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     else if (id) {
       const registered = thread?.id ? { verify: registeredSendGuard({ cc, namespace: thread.namespace,
         threadId: thread.id, streamId: id, generation: thread.chat?.generation }) } : undefined;
-      composer = chatFor(inner).compose({ host: composerMount, transcript: voice, streamId: id, drafts, cc, chatStore: store, env, recorderOptions, registered });
+      composer = chatFor(inner).compose({ host: composerMount, transcript: voice, streamId: id, draftKey: thread?.id && threadDraftKey(thread.id), drafts, cc, chatStore: store, env, recorderOptions, registered });
     }
     render();
   }
@@ -324,6 +330,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
   function setVisible(visible, solo, covered = false) {
     const wasVisible = !card.hidden;
     if (wasVisible && !visible) {
+      replacement?.close(false);
       if (selected && mode === 'thread') restoredScroll = transcriptPlace(inner);
       void composer?.cancelRecording();
       disposeTerminal();
@@ -346,7 +353,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
 
   return { element: card, transcript: inner, title, render, setStream, setVisible, showWorking, session, saveHistory,
     setThreadMarkHue(hue) { if (thread && selected !== NEW_CHAT) setLaneHue(machine, hue); },
-    updateThreadSummary(model, actions) { if (!thread?.id) return; summaryModel = model; summaryActions = actions; summaryView.update(model); render(); },
+    updateThreadSummary(model, actions) { if (!thread?.id) return; summaryModel = model; summaryActions = actions; summaryView.update(model); replacement?.update(model.replace); render(); },
     get summaryView() { return summaryView; },
     // The working row is on screen only in a visible card whose composer shows.
     workingShown: () => !card.hidden && !composerMount.hidden,

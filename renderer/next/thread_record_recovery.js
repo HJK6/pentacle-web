@@ -31,12 +31,13 @@ function createThreadRecordRecovery({ host, threadId, records, actions, readable
       if (presentation.state !== 'sent') visible.add(id);
       else if (visible.has(id) && !confirmationReads.has(id)) confirmationReads.set(id, latestRead());
       sends.set(id, { local: true, happenedAt, confirmedAfter: confirmationReads.get(id), text: intent.input, attachments: intent.attachments, voice: intent.voice,
-        ...(presentation.state === 'sent' ? { receiptCaption: 'sent' } : { sendState: presentation.state }),
+        ...(presentation.working && { waiting: true }), ...(presentation.state === 'sent' ? { receiptCaption: 'sent' } : { sendState: presentation.state }),
         ...(presentation.retry && writable() && { optimisticId: id }) });
     }
     for (const id of pending.keys()) {
       if (!resolved.has(id)) working.add(id);
       if (!sends.has(id)) sends.set(id, { receiptCaption: 'sent' });
+      if (!resolved.has(id)) sends.get(id).waiting = true;
     }
     onWorking(working.values().next().value);
     onSends(sends);

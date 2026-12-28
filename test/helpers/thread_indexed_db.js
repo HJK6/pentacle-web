@@ -32,6 +32,8 @@ function fakeIndexedDB() {
             objectStore() { return {
               get(key) { return request(() => copy.get(key)); },
               put(value, key) { return request(() => { copy.set(key, structuredClone(value)); return key; }); },
+              getAllKeys() { return request(() => [...copy.keys()].sort()); },
+              delete(key) { return request(() => { copy.delete(key); }); },
             }; } };
           function complete() {
             setImmediate(() => {
