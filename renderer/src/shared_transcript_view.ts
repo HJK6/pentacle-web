@@ -489,7 +489,7 @@ function renderAttachmentHtml(attachment: RenderAttachment, index: number, pictu
   const name = pictureId ? String(attachment.filename || attachment.name || '').split(/[\\/]/).pop()?.replace(/[\u0000-\u001f\u007f]/g, '') : attachment.name;
   const alt = name || `Image attachment ${index + 1}`;
   const mime = String(attachment.mime || '').toLowerCase();
-  const fileTypes = ['application/pdf', 'application/zip', 'model/3mf', 'model/stl', 'model/step', 'application/x-openscad'];
+  const fileTypes = ['application/pdf', 'application/zip', 'model/3mf', 'model/stl', 'model/step', 'application/x-openscad', 'text/plain', 'text/csv', 'text/markdown'];
   const fileSize = Number(attachment.size ?? attachment.bytes);
   if (fileTypes.includes(mime) && /^[0-9a-f]{64}$/.test(key) && Number.isSafeInteger(fileSize) && fileSize > 0 && fileSize <= 25 * 1024 * 1024) {
     const name = String(attachment.filename || attachment.name || 'Attachment').split(/[\\/]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, '') || 'Attachment';

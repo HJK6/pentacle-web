@@ -918,11 +918,12 @@ try {
     return this.sendCommand({ type: 'outbound.cancel', operation_id: operationId }, 'outbound.cancel');
   }
 
-  async uploadBlob({ data, sizeHintBytes, requestId, timeoutMs = 120000 } = {}) {
+  async uploadBlob({ data, sizeHintBytes, requestId, timeoutMs = 120000, purpose, filename } = {}) {
     const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data || []);
     const uploadRequestId = typeof requestId === 'string' && requestId ? requestId : this._requestId('upload');
     await this.sendCommand(
-      { type: 'upload_blob_init', size_hint_bytes: Number.isFinite(Number(sizeHintBytes)) ? Number(sizeHintBytes) : buffer.length },
+      { type: 'upload_blob_init', size_hint_bytes: Number.isFinite(Number(sizeHintBytes)) ? Number(sizeHintBytes) : buffer.length,
+        ...(purpose !== undefined ? { purpose } : {}), ...(filename !== undefined ? { filename } : {}) },
       'upload_blob.init',
       { requestId: uploadRequestId, timeoutMs: Math.min(timeoutMs, 30000) },
     );
@@ -939,7 +940,7 @@ try {
       for (let offset = 0; offset + chunkBytes < buffer.length; offset += chunkBytes) {
         if (upload.error) throw upload.error;
         if (!this.connected || ws !== this._ws || ws?.readyState !== WebSocket.OPEN) {
-          throw new Error('Chat stream disconnected during image upload');
+          throw new Error('Chat stream disconnected during upload');
         }
         ws.send(JSON.stringify({
           type: 'upload_blob_chunk', request_id: uploadRequestId,
@@ -954,7 +955,7 @@ try {
       );
       if (upload.error) throw upload.error;
       if (receipt.blob_sha !== crypto.createHash('sha256').update(buffer).digest('hex')) {
-        throw new Error('Image upload could not be verified. Try sending again.');
+        throw new Error('Upload could not be verified. Try sending again.');
       }
       return receipt;
     } finally {
@@ -1653,6 +1654,13 @@ try {
       this._stateVersion += 1;
     }
     if (!next) this._dashboardVisibility = null;
+    // Documents are offered only on the connection whose snapshot showed them.
+    // The loss is published at once, even while restart recovery holds back the
+    // disconnected frame, so the browser stops offering documents now.
+    if (!next && Object.hasOwn(this._capabilities, 'operator_documents_v1')) {
+      delete this._capabilities.operator_documents_v1;
+      this._forwardFrame({ type: '__capabilities', capabilities: { ...this._capabilities } });
+    }
     if (!next && this._hostedDashboardPolicy !== null) {
       this._hostedDashboardPolicy = null;
       // Restart recovery preserves chat state, never hosted URL authority.

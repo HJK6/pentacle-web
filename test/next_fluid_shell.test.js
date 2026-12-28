@@ -3259,6 +3259,300 @@ for (const former of ['closed', 'closed, none of its replies loaded', 'still ope
     assert.equal(page.box().value, 'Written to the agent');
   });
 
+test('a document picked in the chat of an agent stays there when its thread takes the words', async t => {
+  const page = draftBrowser(t).page(), input = () => page.box().closest('.card').querySelector('[data-next-file-input]');
+  const chips = () => [...page.box().closest('.card').querySelectorAll('.next-composer-attachment-name')].map(chip => chip.textContent);
+  await flush(); page.choose('a'); await page.settle();
+  assert.doesNotMatch(input().accept, /\.pdf/);
+  page.frame({ type: 'snapshot', connected: true, capabilities: { operator_documents_v1: true } });
+  assert.match(input().accept, /\.pdf/);
+  Object.defineProperty(input(), 'files', { configurable: true, value: [new page.window.File(['made-up plan'], 'plan.pdf', { type: 'application/pdf' })] });
+  input().dispatchEvent(new page.window.Event('change'));
+  await eventually(() => chips().length);
+  await page.write('Written to the agent'); await page.leave();
+  await page.open();
+  const said = () => page.box().closest('.card').querySelector('.next-composer-error').textContent;
+  assert.deepEqual([page.box().value, chips()], ['Written to the agent', []]);
+  assert.equal(said(), 'plan.pdf was not moved. A thread takes pictures only.');
+  assert.doesNotMatch(input().accept, /\.pdf/, 'the thread offers pictures only');
+  await page.write('Written to the agent, and more');
+  assert.match(said(), /^plan\.pdf was not moved/, 'typing does not take the line away');
+  await page.write('');
+  assert.equal(said(), '');
+  await page.leave(); page.choose('a'); await page.settle();
+  assert.deepEqual([page.box().value, chips(), said()], ['', ['plan.pdf'], '']);
+  // Nothing moves this time, and the document is where it can be seen.
+  await page.leave(); await page.open();
+  assert.equal(said(), '');
+  await page.leave(); page.choose('a'); await page.settle();
+  page.disconnect({ epoch: 1 });
+  assert.doesNotMatch(input().accept, /\.pdf/, 'a dropped connection forgets the ability');
+});
+
+test('a document of a former agent whose chat is closed is named in the thread and turns up nowhere else', async t => {
+  const world = draftBrowser(t), page = world.page(), card = () => page.box().closest('.card');
+  const said = () => card().querySelector('.next-composer-error').textContent;
+  const sendKey = () => page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await flush(); page.choose('a'); await page.settle();
+  page.frame({ type: 'snapshot', connected: true, capabilities: { operator_documents_v1: true } });
+  const input = card().querySelector('[data-next-file-input]');
+  Object.defineProperty(input, 'files', { configurable: true, value: ['plan.pdf', 'parts.csv'].map(name => new page.window.File(['made-up'], name)) });
+  input.dispatchEvent(new page.window.Event('change'));
+  await eventually(() => card().querySelectorAll('.next-composer-attachment-name').length === 2);
+  await page.write('Written to the agent'); await page.leave();
+  world.change('complete'); world.authors = [binding.stream_id]; page.rows.splice(1, 1); page.inventory();
+  await page.open();
+  assert.deepEqual([page.box().value, card().querySelectorAll('.next-composer-attachment-name').length], ['Written to the agent', 0]);
+  assert.equal(said(), 'plan.pdf, parts.csv were not moved. A thread takes pictures only.');
+  await page.leave(); await page.open();
+  assert.match(said(), /were not moved/, 'closing the thread does not take the line away');
+  sendKey();
+  await eventually(() => page.box().value === '');
+  assert.equal(said(), '');
+  await page.leave(); await page.open();
+  assert.equal(said(), '');
+});
+
+const filePick = (page, names) => {
+  const card = page.box().closest('.card'), input = card.querySelector('[data-next-file-input]');
+  page.window.URL.createObjectURL = () => 'blob:made-up';
+  page.window.URL.revokeObjectURL = () => {};
+  page.window.Image = class { naturalWidth = 2; naturalHeight = 2; set src(_) { queueMicrotask(() => this.onload()); } };
+  Object.defineProperty(input, 'files', { configurable: true, value: names.map(name => new page.window.File(['made-up'], name, { type: name.endsWith('.png') ? 'image/png' : '' })) });
+  input.dispatchEvent(new page.window.Event('change'));
+  return eventually(() => card.querySelectorAll('.next-composer-attachment-name').length === names.length);
+};
+const saidIn = page => page.box().closest('.card').querySelector('.next-composer-error').textContent;
+const waitsIn = page => { const row = page.box().closest('.card').querySelector('[data-next-upload]'); return row.hidden ? '' : row.textContent; };
+const pressSend = page => page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+// The own chat of an agent, on a page whose uploads wait until the test lets them go.
+async function agentChat(world, receipt = async () => ({ ok: true, found: false, receipts: [] }), prepare = () => {}) {
+  const page = world.page(), uploads = [], asked = [], sends = {};
+  page.window.cc.chatUploadBlob = payload => new Promise((resolve, reject) => uploads.push({ payload, resolve, reject,
+    done: () => resolve({ ok: true, blob_sha: 'b'.repeat(64), upload_id: 'upload-1', filename: payload.filename, bytes: 7 }) }));
+  page.window.cc.chatSendReceipt = async (...args) => { asked.push(args); return receipt(...args); };
+  const { getState } = page.window.PentacleChatStore;
+  page.window.PentacleChatStore.getState = () => ({ ...getState(), optimisticSends: sends });
+  page.window.PentacleChatStore.sendTurn = (stream, text, attachments, options) => {
+    page.calls.push(['send', stream, text, attachments]);
+    const id = options?.identity ? 'sent-1' : `sent-${page.calls.length}`;
+    sends[id] = { optimistic_id: id, stream_id: stream, request_id: options?.identity?.requestId, status: 'dispatched' };
+    return id;
+  };
+  prepare(page); await flush(); page.choose('a'); await page.settle();
+  page.frame({ type: 'snapshot', connected: true, capabilities: { operator_documents_v1: true } }); await page.settle();
+  return { ...page, uploads, asked, sends, sent: () => page.calls.filter(([name]) => name === 'send') };
+}
+
+for (const [name, again] of [['parts.csv', 'parts.csv was not sent. Please attach it again.'], ['photo.png', 'photo.png was not sent. Please attach it again.']]) {
+  test(`a reload while ${name} is going up brings the words back and names the file`, async t => {
+    const world = draftBrowser(t);
+    let page = await agentChat(world);
+    await filePick(page, [name]); await page.write('See this'); pressSend(page);
+    await eventually(() => page.uploads.length); await page.settle();
+    for (let load = 0; load < 2; load++) {
+      page = await agentChat(world);
+      assert.deepEqual([page.box().value, saidIn(page), page.sent().length], ['See this', again, 0]);
+    }
+    // The other chat knows nothing of it.
+    await page.leave(); page.choose('b'); await page.settle();
+    assert.deepEqual([page.box().value, saidIn(page)], ['', '']);
+    await page.leave(); page.choose('a'); await page.settle();
+    assert.deepEqual([page.box().value, saidIn(page)], ['See this', again]);
+    // Attached again, the line is no longer true. Sent, neither the words nor the line come back.
+    await filePick(page, [name]);
+    assert.equal(saidIn(page), '');
+    pressSend(page); await eventually(() => page.uploads.length); page.uploads[0].done();
+    await eventually(() => page.sent().length); await page.settle();
+    assert.equal(page.box().value, '');
+    page.sends['sent-1'].status = 'acked'; page.inventory(); await page.settle();
+    page = await agentChat(world, async () => { throw new Error('nothing is left to ask about'); });
+    assert.deepEqual([page.box().value, saidIn(page), page.asked.length], ['', '', 0]);
+  });
+
+  test(`a reload after ${name} left asks whether it arrived`, async t => {
+    const world = draftBrowser(t);
+    let page = await agentChat(world);
+    await filePick(page, [name]); await page.write('See this'); pressSend(page);
+    await eventually(() => page.uploads.length); page.uploads[0].done();
+    await eventually(() => page.sent().length); await page.settle();
+    const request = page.sends['sent-1'].request_id;
+    assert.ok(request);
+    // While the receipt is asked for, nothing is claimed and nothing else can leave.
+    let answer;
+    page = await agentChat(world, () => new Promise(resolve => { answer = receipts => resolve({ ok: true, found: !!receipts, receipts }); }));
+    assert.deepEqual(page.asked[0].slice(0, 2), ['fixture:a', request]);
+    assert.deepEqual([page.box().value, saidIn(page), waitsIn(page)], ['', '', '']);
+    await page.write('Next'); pressSend(page); await page.settle();
+    assert.deepEqual([page.box().value, waitsIn(page), page.sent().length], ['Next', 'Still sending', 0]);
+    answer([{ request_id: request, to_stream_id: 'fixture:a', delivery: 'not_landed' }]); await page.settle();
+    assert.deepEqual([page.box().value, saidIn(page), waitsIn(page)], ['See this\nNext', again, '']);
+    page = await agentChat(world);
+    assert.deepEqual([page.box().value, saidIn(page), page.asked.length], ['See this\nNext', again, 0], 'words that came back are an ordinary draft');
+  });
+}
+
+test('a message that arrived before the reload does not come back', async t => {
+  const world = draftBrowser(t);
+  let page = await agentChat(world);
+  await filePick(page, ['parts.csv']); await page.write('See this'); pressSend(page);
+  await eventually(() => page.uploads.length); page.uploads[0].done();
+  await eventually(() => page.sent().length); await page.settle();
+  const landed = async (stream, request) => ({ ok: true, found: true, receipts: [{ request_id: request, to_stream_id: stream, delivery: 'landed' }] });
+  for (let load = 0; load < 2; load++) {
+    page = await agentChat(world, landed);
+    assert.deepEqual([page.box().value, saidIn(page), page.asked.length], ['', '', load ? 0 : 1]);
+  }
+});
+
+test('after a failed upload the words stay saved as they are changed, and an emptied box forgets them', async t => {
+  const world = draftBrowser(t);
+  let page = await agentChat(world);
+  await filePick(page, ['parts.csv']); await page.write('See this'); pressSend(page);
+  await eventually(() => page.uploads.length); page.uploads[0].reject(new Error('Upload interrupted.'));
+  await eventually(() => saidIn(page) === 'Upload interrupted.');
+  await page.write('See this table');
+  page = await agentChat(world);
+  assert.deepEqual([page.box().value, saidIn(page)], ['See this table', 'parts.csv was not sent. Please attach it again.']);
+  await page.write('');
+  assert.equal(saidIn(page), '');
+  page = await agentChat(world);
+  assert.deepEqual([page.box().value, saidIn(page)], ['', '']);
+});
+
+test('when the daemon does not say whether a file arrived, the box says so after a while and is free again', async t => {
+  const world = draftBrowser(t);
+  let page = await agentChat(world);
+  await filePick(page, ['parts.csv']); await page.write('See this'); pressSend(page);
+  await eventually(() => page.uploads.length); page.uploads[0].done();
+  await eventually(() => page.sent().length); await page.settle();
+  page = await agentChat(world, async () => { throw new Error('timeout'); });
+  const line = 'parts.csv may have been sent. Look in the chat before you send it again.';
+  assert.deepEqual([page.box().value, saidIn(page)], ['See this', line]);
+  page = await agentChat(world, () => assert.fail('asked twice'));
+  assert.deepEqual([page.box().value, saidIn(page)], ['See this', line]);
+  pressSend(page); await page.settle();
+  assert.deepEqual([page.sent().length, page.box().value, saidIn(page)], [1, '', '']);
+});
+
+for (const words of ['See this', ''])
+  test(`an interrupted send ${words ? 'with' : 'without'} words stays with its chat and never shows in the thread`, async t => {
+    const world = draftBrowser(t), line = 'parts.csv was not sent. Please attach it again.';
+    let page = await agentChat(world);
+    await filePick(page, ['parts.csv']); if (words) await page.write(words); pressSend(page);
+    await eventually(() => page.uploads.length); await page.settle();
+    page = await agentChat(world);
+    assert.deepEqual([page.box().value, saidIn(page)], [words, line]);
+    await page.leave(); await page.open();
+    assert.deepEqual([page.box().value, saidIn(page)], ['', '']);
+    await page.leave(); page.choose('a'); await page.settle();
+    assert.deepEqual([page.box().value, saidIn(page)], [words, line]);
+    await page.write('Other words'); await page.write('');
+    page = await agentChat(world);
+    assert.deepEqual([page.box().value, saidIn(page)], ['', '']);
+  });
+
+for (const name of ['two.csv', 'two.png', ''])
+  test(`a chat has one message with a file on its way, and ${name || 'text'} waits for it`, async t => {
+    const world = draftBrowser(t);
+    let page = await agentChat(world);
+    await filePick(page, ['one.csv']); await page.write('First'); pressSend(page);
+    await eventually(() => page.uploads.length); page.uploads[0].done();
+    await eventually(() => page.sent().length === 1); await page.settle();
+    assert.deepEqual([page.box().value, waitsIn(page)], ['', ''], 'nothing is said while there is nothing to send');
+    await page.write('Second'); if (name) await filePick(page, [name]);
+    assert.equal(waitsIn(page), 'Still sending');
+    pressSend(page); await page.settle();
+    assert.deepEqual([page.sent().length, page.uploads.length, page.box().value], [1, 1, 'Second']);
+    // Another chat does not wait.
+    await page.leave(); page.choose('b'); await page.settle(); await page.write('Elsewhere'); pressSend(page); await page.settle();
+    assert.equal(page.sent().length, 2);
+    await page.leave(); page.choose('a'); await page.settle();
+    page.sends['sent-1'].stream_id = 'fixture:a';
+    page.sends['sent-1'].status = 'acked'; page.inventory(); await page.settle();
+    assert.equal(waitsIn(page), '');
+    pressSend(page); await page.settle();
+    if (name) { await eventually(() => page.uploads.length === 2); await page.settle(); } else assert.equal(page.sent().length, 3);
+    page = await agentChat(world);
+    assert.deepEqual([page.box().value, saidIn(page)], name ? ['Second', `${name} was not sent. Please attach it again.`] : ['', '']);
+  });
+
+test('a message that failed, stays unclear or waits in the queue of a working agent does not hold the next one back', async t => {
+  for (const change of [{ status: 'failed' }, { status: 'indeterminate' }, { provider_queued: true }, { action_committed: true }]) {
+    const world = draftBrowser(t), page = await agentChat(world);
+    await filePick(page, ['one.csv']); await page.write('First'); pressSend(page);
+    await eventually(() => page.uploads.length); page.uploads[0].done();
+    await eventually(() => page.sent().length === 1); await page.settle();
+    Object.assign(page.sends['sent-1'], change); page.inventory(); await page.settle();
+    await page.write('Second'); assert.equal(waitsIn(page), ''); pressSend(page); await page.settle();
+    assert.equal(page.sent().length, 2);
+  }
+});
+
+test('a change of the box during the upload is a change of what is saved', async t => {
+  const world = draftBrowser(t);
+  let page = await agentChat(world);
+  const start = async () => { await filePick(page, ['parts.csv']); await page.write('Old'); pressSend(page); await eventually(() => page.uploads.length); await page.settle(); };
+  await start();
+  page.box().closest('.card').querySelector('[data-next-remove-attachment]').click(); await page.write('');
+  page = await agentChat(world);
+  assert.deepEqual([page.box().value, saidIn(page)], ['', '']);
+  // New words written meanwhile are no part of the message that leaves.
+  await start(); await page.write('New words'); page.uploads[0].done();
+  await eventually(() => page.sent().length); await page.settle();
+  page = await agentChat(world, () => assert.fail('the new words were never sent'));
+  assert.deepEqual([page.box().value, saidIn(page)], ['New words', '']);
+});
+
+test('a page that is sending keeps its message from another page of the same browser', async t => {
+  const world = draftBrowser(t), locks = new Map();
+  const share = page => { Object.defineProperty(page.window.navigator, 'locks', { configurable: true, value: {
+    request: async (name, work) => { locks.set(name, true); await work(); locks.delete(name); },
+    query: async () => ({ held: [...locks.keys()].map(name => ({ name })) }) } }); };
+  const page = await agentChat(world); share(page);
+  await filePick(page, ['parts.csv']); await page.write('See this'); pressSend(page);
+  await eventually(() => page.uploads.length); await page.settle();
+  const other = await agentChat(world, undefined, share);
+  assert.deepEqual([other.box().value, saidIn(other), other.asked.length], ['', '', 0]);
+  page.uploads[0].reject(new Error('Upload interrupted.')); await page.settle();
+  assert.equal(locks.size, 0);
+});
+
+for (const end of ['sent', 'emptied'])
+  test(`the line about a document left behind survives a reload and a change of agent until the draft is ${end}`, async t => {
+    const world = draftBrowser(t), line = 'plan.pdf was not moved. A thread takes pictures only.';
+    let page = await agentChat(world);
+    await filePick(page, ['plan.pdf']); await page.write('Read the plan'); await page.leave();
+    await page.open();
+    assert.deepEqual([page.box().value, saidIn(page)], ['Read the plan', line]);
+    page = world.page(); await page.open();
+    assert.deepEqual([page.box().value, saidIn(page)], ['Read the plan', line], 'after a reload');
+    await page.leave(); world.change('complete'); await page.open();
+    assert.deepEqual([page.box().value, saidIn(page)], ['Read the plan', line], 'with the next agent');
+    page = world.page(); await page.open();
+    assert.deepEqual([page.box().value, saidIn(page)], ['Read the plan', line], 'with the next agent after a reload');
+    if (end === 'sent') { pressSend(page); await eventually(() => page.box().value === ''); await page.settle(); } else await page.write('');
+    assert.equal(saidIn(page), '');
+    page = world.page(); await page.open();
+    assert.deepEqual([page.box().value, saidIn(page)], ['', '']);
+  });
+
+for (const face of ['chat', 'thread']) for (const words of ['See this', ''])
+  test(`a reload while a picture goes up in a thread names the picture (${face}, ${words ? 'with' : 'without'} words)`, async t => {
+    const world = draftBrowser(t);
+    if (face === 'thread') world.change('complete');
+    let page = world.page(), uploads = 0, stop;
+    // The claim on a thread's draft is shared by the pages of this process.
+    t.after(() => stop?.(new Error('Upload interrupted.')));
+    const show = page.window.cc.threadShow;
+    page.window.cc.threadShow = async (...args) => ({ ...await show(...args), media_protocol: 'thread_media_v1' });
+    page.window.cc.chatUploadBlob = () => new Promise((_, reject) => { uploads++; stop = reject; });
+    await page.open(); await filePick(page, ['photo.png']); if (words) await page.write(words); pressSend(page);
+    await eventually(() => uploads); await page.settle();
+    page = world.page(); await page.open();
+    assert.deepEqual([page.box().value, saidIn(page)], [words, 'photo.png was not sent. Please attach it again.']);
+  });
+
 test('another account neither sees nor takes the words of a thread or its agent', async t => {
   const world = draftBrowser(t);
   let page = world.page();
@@ -3320,6 +3614,21 @@ function realSends(t, page) {
     refuse: index => answers[index]({ ok: false, code: 'thread_chat_stale', error: 'The registered Chat assignment changed' }),
     rows: () => Object.values(real.getState().optimisticSends || {}).map(row => row.text) };
 }
+
+for (const [how, reply] of [['lands', { ok: true, delivery: 'landed', provider_queued: true }], ['is refused', { ok: false, error: 'not_landed', delivery: 'not_landed' }]])
+  test(`the next message waits only until the one with a file ${how}, with the real delivery store`, async t => {
+    const world = draftBrowser(t), page = await agentChat(world), sends = realSends(t, page), { getState } = page.window.PentacleChatStore;
+    page.window.PentacleChatStore.getState = () => ({ ...getState(), optimisticSends: sends.real.getState().optimisticSends });
+    await filePick(page, ['parts.csv']); await page.write('First'); pressSend(page);
+    await eventually(() => page.uploads.length); page.uploads[0].done();
+    await eventually(() => sends.answers.length); await page.settle();
+    await page.write('Second');
+    assert.equal(waitsIn(page), 'Still sending');
+    sends.answers[0](reply); await page.settle();
+    assert.equal(waitsIn(page), '');
+    pressSend(page); await eventually(() => sends.answers.length === 2);
+    assert.ok(sends.rows().includes('Second'));
+  });
 
 for (const how of ['refused while closed', 'refused while open', 'its agent is gone', 'plain change of lead'])
   test(`a message the service refuses after its box is empty comes back into its thread (${how})`, async t => {

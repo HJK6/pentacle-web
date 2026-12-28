@@ -23,7 +23,7 @@ const TICK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke
 // One card owns its DOM, recorder, form generation and PTY slot. The shared
 // store remains the source for transcript/status, and drafts stay per stream or thread.
 function mountChatCard(stage, { key, slot, icons, node, button, sessions, store, cc, config,
-  drafts, history, paintTranscript, attachTranscript, transcriptPlace, catalogLoader,
+  drafts, directDrafts, history, paintTranscript, attachTranscript, transcriptPlace, catalogLoader,
   hostPresentation, loadTerminal, onClose, onFullScreen, onStarted, onUse, onSwitch, nameFor, recorderOptions, onMode,
   onRename, onDelete, canEdit, isPending, knownHosts = () => [], replaceView }) {
   const env = stage.ownerDocument.defaultView;
@@ -322,7 +322,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     else if (id) {
       const registered = thread?.id ? { verify: registeredSendGuard({ cc, namespace: thread.namespace,
         threadId: thread.id, streamId: id, generation: thread.chat?.generation }) } : undefined;
-      composer = chatFor(inner).compose({ host: composerMount, transcript: voice, streamId: id, draftKey: thread?.id && threadDraftKey(thread.id), drafts, cc, chatStore: store, env, recorderOptions, registered });
+      composer = chatFor(inner).compose({ host: composerMount, transcript: voice, streamId: id, draftKey: thread?.id && threadDraftKey(thread.id), drafts, directDrafts: thread?.id ? undefined : directDrafts, cc, chatStore: store, env, recorderOptions, registered });
     }
     render();
   }

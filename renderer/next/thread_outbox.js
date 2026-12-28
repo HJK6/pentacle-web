@@ -8,6 +8,11 @@ const { threadMedia } = require('../../pentacle-chat-core/src/services/threadRec
 const { decodeThreadAppend, decodeThreadAppendStatus } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const { createThreadRecordOutbox } = require('./thread_record_outbox');
 const present = value => typeof value === 'string' && value.trim().length > 0;
+// The names of files that did not come along with a draft (draft_records.js).
+const missingFiles = files => {
+  const missing = (Array.isArray(files) ? files : []).filter(file => present(file?.name)).map(({ name, moved, unsure }) => ({ name, ...(moved && { moved: true }), ...(unsure && { unsure: true }) }));
+  return missing.length ? { missing } : {};
+};
 function createThreadOutbox({ store, scope, clientId } = {}) {
   if (!store || typeof store.transact !== 'function' || !present(scope) || !present(clientId)) {
     throw new TypeError('Verified scope, client and transactional store are required');
@@ -51,10 +56,10 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
     check();
     if (value == null) return { text: null, version: 0 };
     if (!value || typeof value.text !== 'string' || !Number.isSafeInteger(value.version) || value.version < 1) throw new Error('Stored thread draft is invalid');
-    return { text: value.text, version: value.version, ...threadMedia({ attachments: value.attachments }), ...(value.resumeId && {resumeId: value.resumeId}) };
+    return { text: value.text, version: value.version, ...threadMedia({ attachments: value.attachments }), ...(value.resumeId && {resumeId: value.resumeId}), ...missingFiles(value.missing) };
   }
   async function readDraft(threadId) { return (await readDraftSnapshot(threadId)).text; }
-  async function saveDraft(threadId, text, resumeId, images) {
+  async function saveDraft(threadId, text, resumeId, images, missing) {
     check(); const id = threadKey(threadId);
     if (typeof text !== 'string') throw new TypeError('Draft text must be a string');
     const result = await store.transact(async tx => {
@@ -63,7 +68,7 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
       const version = (previous?.version || 0) + 1;
       if (!Number.isSafeInteger(version)) throw new Error('Thread draft version exhausted');
       await tx.put(key('draft', id), { text, version,
-        ...(images?.length && threadMedia({ attachments: images })), ...(resumeId && {resumeId}) }); check(); return version;
+        ...(images?.length && threadMedia({ attachments: images })), ...(resumeId && {resumeId}), ...missingFiles(missing) }); check(); return version;
     });
     check(); return result;
   }

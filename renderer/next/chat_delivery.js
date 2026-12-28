@@ -36,7 +36,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   if (ownVoice) ownVoice.className = 'voice-host';
   const composer = compose({ host, transcript: transcriptHost || (transcript ? ownVoice : undefined), cc, streamId: mediaEnabled ? `thread:${thread.id}` : '', draftKey: `thread:${thread.id}`, drafts,
     placeholder: `Message ${thread.title}`, env, recorderOptions, submitText: submit,
-    submitMedia: mediaEnabled ? submit : undefined, claimSubmission: claim.take, onClaimUnavailable: settleDuplicate, onImagesChanged: () => update(), onSavedImageRemoved: () => changed() });
+    submitMedia: mediaEnabled ? submit : undefined, claimSubmission: claim.take, onClaimUnavailable: settleDuplicate, onImagesChanged: () => update(), onSavedImageRemoved: () => changed(), onMissingChanged: () => void saveMissing() });
   if (ownVoice) transcript?.append(ownVoice);
   const input = host.querySelector('[data-next-message]');
   const send = host.querySelector('[data-next-send]');
@@ -246,7 +246,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     const value = input.value, localVersion = draftVersion;
     const id = resumedIntent?.type === 'thread_ledger.thread.append.v2' ? resumedIntent.request_id : undefined;
     pending = draftQueue.save(thread.id, value, id, composer.savedImages(),
-      () => localVersion !== draftVersion && localVersion !== submittingVersion);
+      () => localVersion !== draftVersion && localVersion !== submittingVersion, pictures.missing());
     pending.then(() => {
       if (localVersion === draftVersion) { storageFailed = false; if (!disposed) {
         announce(); update();
@@ -254,8 +254,14 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     () => { if (localVersion === draftVersion) { storageFailed = true; if (!disposed) { announce(); update(); } } });
     update();
   };
+  // A box that has stored no words of its own never writes over those of another one.
+  async function saveMissing() {
+    if (!pending && (await draftQueue.load(thread.id, outbox).catch(() => ({ text: 'unread' }))).text) return;
+    if (!sending) saveCurrent();
+  }
   const changed = () => { resumedIntent = null; draftVersion++; intentError = ''; saveCurrent(); };
   composer.setSavedImages(draft.attachments ?? resumedIntent?.attachments);
+  pictures.leaveOut(draft.missing);
   async function settleDuplicate() {
     const revision = draftVersion, settled = claim.settled();
     intentError = ALREADY_SENDING; announce();

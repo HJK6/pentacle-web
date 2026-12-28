@@ -515,6 +515,8 @@ async function startHost(args, snapshot, desktop, terminal = process) {
   const senderViewers = new WeakMap();
   const ccHandlers = createCcHandlers({ CONFIG, chatStreamClient,
     authorizeLaneShow: sender => bridge?.isAuthorizedSender(sender) === true,
+    // An identity host knows the viewer: only the operator may upload or send a document.
+    authorizeOperatorDocuments: auth?.mode === 'tailscale' ? sender => viewers.isOperator(senderViewers.get(sender)) : null,
     hostedDashboardAuthMode: hostedDashboardAuthMode(auth),
     startMicServer: createMicStarter(CONFIG),
     micRequest: createMicRequest(CONFIG),

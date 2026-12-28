@@ -206,6 +206,8 @@ const SCENARIOS = [
   ['next-attachment-thumbnail', require('./next_scenarios').attachmentThumbnail],
   ['next-lanes-fixed-width', require('./next_scenarios').fixedLanesWidth],
   ['next-composer', require('./next_scenarios').composer],
+  // Lands one real document turn at an isolated seat on a private tmux server; restores the normal daemon after.
+  ['next-documents', require('./next_scenarios').documents],
   ['next-voice', require('./next_scenarios').voice],
   ['next-terminal-status', require('./next_scenarios').terminalStatus],
   ['next-new-chat', require('./next_scenarios').newChat],

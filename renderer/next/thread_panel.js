@@ -20,6 +20,7 @@ const { hydrateDesignPreviews } = require('./design_links');
 const { promiseMarkers } = require('./promise_markers');
 const { createThreadDraftQueue } = require('./thread_draft_queue');
 const { pagePictures, threadDraftKey } = require('./draft_records');
+const { isDocument } = require('./composer_documents');
 const { createThreadChat } = require('./thread_chat');
 const { threadOpeningView } = require('./thread_opening');
 const { replyRoute } = require('./assistant_thread_labels');
@@ -605,21 +606,24 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       const agents = threadDrafts.take(namespace, lead, [...former], face === 'chat');
       const words = [rest.text, ...agents.map(draft => draft.text)].filter(Boolean);
       for (const source of [left, ...agents.map(draft => draft.pictures)]) {
-        const { items } = source;
+        // A thread takes pictures only.
+        const items = source.items.filter(item => !isDocument(item));
         pictures.adopt(items); source.drop(items, true);
       }
-      if (words.length || rest.attachments) {
+      const missing = [...rest.missing || [], ...agents.flatMap(draft => draft.leftOut)];
+      pictures.leaveOut(missing); left.forgetLeftOut();
+      if (words.length || rest.attachments || missing.length) {
         text = [text, ...words].filter(Boolean).join('\n'); images = [...images, ...rest.attachments || []];
         // The other place gives its words up only once they are kept here.
-        await draftQueue.save(to, text, undefined, images)
-          .then(() => (rest.text || rest.attachments) && draftQueue.save(from, '')).catch(() => {});
+        await draftQueue.save(to, text, undefined, images, undefined, [...kept.missing || [], ...missing])
+          .then(() => (rest.text || rest.attachments || rest.missing) && draftQueue.save(from, '')).catch(() => {});
       }
     }
     if (face === 'thread') return;
-    pictures.restore(images);
+    pictures.restore(images); pictures.leaveOut(kept.missing);
     chatDraft = threadDrafts.open(namespace, id, { text, pictures, save() {
       const { version } = this;
-      draftQueue.save(key, this.text, undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version)
+      draftQueue.save(key, this.text, undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version, pictures.missing())
         .catch(() => { /* The queue keeps the words for this page. */ });
     } });
   }

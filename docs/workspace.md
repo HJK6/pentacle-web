@@ -98,7 +98,21 @@ saves them per account and thread, so they are there again after a reload or a c
 of agent. Opening the thread also brings in, once, what was left in its agent's own
 chat, and in a former agent's chat once that is closed. After a plain change of lead
 they return only through Restore draft. Pictures not yet sent last until the page is
-reloaded.
+reloaded. A document picked in the agent's own chat does not move to the thread. The thread's box names
+it until the message is sent or the box is emptied. The document stays in that chat while the chat is open.
+The names are saved with the thread's words, so the line outlives a reload and a change of agent.
+
+A page that is reloaded while a picture or document goes up loses the file. The box then holds the words again
+and says "parts.csv was not sent. Please attach it again."; nothing is sent by itself. A thread names its
+pictures in its saved draft from Send on. A direct chat saves only a message with a new file, in one entry for the
+account and chat (`renderer/next/direct_drafts.js`): its words, the file names and the request number. It belongs to
+that message and that box, so no thread takes it over. A chat has one such message on its way. From Send until it is
+confirmed, failed or unclear, the box says "Still sending" once there is something else to send, and sends nothing.
+Messages without a file never cause that wait. Until the message leaves, a change of the box is a change of the entry.
+A new page asks the daemon for the receipt first and waits up to ten seconds. A message that arrived does not come back.
+Without an answer the words return with "parts.csv may have been sent. Look in the chat before you send it again."
+Known limit: a Web that was never paired with Threads has no account to save for, so there a reload during the upload
+loses the words and the files as before, and a second message can follow the first at once.
 
 A chat closed anywhere else (another client, the agent itself, or the daemon)
 leaves the screen too. Its card closes when the daemon's open inventory marks the
@@ -270,6 +284,10 @@ Ordinary images use the existing attachment read and stay separate from typed
 Design previews, which take over the same slot. Ordinary Markdown links,
 including `/designs/`, continue opening in a new tab. The current web's
 attachment viewer, file downloads, and the terminal remain unchanged.
+
+### Documents from the composer
+
+While the current daemon connection's snapshot lists `operator_documents_v1`, the attach button of a direct chat (the assistant or an agent) also offers `.pdf`, `.zip`, `.3mf`, `.stl`, `.step`, `.stp`, `.scad`, `.txt`, `.csv` and `.md`. The type comes from the extension, never the browser's reported type, so a picked `plan.pdf` that the browser calls `image/png` is a document; any other file is refused with "This file type cannot be attached.", an empty file and a file over 25 MiB are refused, and a message holds at most 5 images and documents together. A document is a chip with a file icon, its name, its size and remove, with no picture decode. It waits with the pictures of its draft, so it is still there after a change of chat, belongs to the account that picked it and lasts until the page is reloaded; a reload after Send names it, see the threads' drafts above. It goes up through the bridge as a managed upload with purpose `chat_attachment` and its name, and is sent as `{key, upload_id, mime, filename, size}` from the upload's receipt; the bridge never retries a document as a plain upload. The operator's row shows each document by name while sending and after the echo, as a download that is never rendered inline. A disconnect forgets the ability until a new snapshot shows it, and a staged document is then not sent. During a restart whose disconnected frame is held back, the host's `__capabilities` frame without the ability withdraws it at once; that frame never turns it on. Paste stays images only. Threads take images only, also in a reply to a thread from the assistant's composer. On a host that knows the viewer only the operator may upload or send a document; images keep their existing path unchanged. `renderer/next/composer_documents.js` holds the document rules and `renderer/next/draft_records.js` the picked files.
 
 A message displays Sending while delivery is being resolved. A landed receipt displays Sent; a committed send still awaiting proof displays Sent after 20 seconds, and remains checked for later receipt changes. When an approval prompt interrupts a committed send, the row instead remains Not delivered: approval prompt waiting without Retry; X removes it locally, and later definitive receipts still update it. A not-landed receipt displays Failed sending with Retry and an X to discard the local message. Failed retries use a new request ID. Receipt checks run after the reply, at 20 seconds, then after 15, 30, 60, 120 and up to 240 seconds between checks, and on reconnect. A successful lookup with no receipt after reconnect marks the send Failed once no dispatch is in flight; lookup errors leave it unresolved. Tracking ends on proof, failure, discard, or after 30 minutes.
 
