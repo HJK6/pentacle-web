@@ -1,6 +1,7 @@
 'use strict';
 
 const { mountChatFrame, setChatFullScreen } = require('./chat_frame');
+const { mountHeadActions } = require('./head_actions');
 const { chatFor, threadMarkSvg } = require('./chat');
 const { registeredSendGuard } = require('./thread_chat');
 const { mountNewChatForm } = require('./new_chat');
@@ -53,10 +54,10 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     copyButton.setAttribute('aria-label', ok ? 'Copied' : 'Copy failed'); copyButton.title = copyButton.getAttribute('aria-label');
     copyTimer = setTimeout(resetCopy, 1200);
   };
-  // Rename and Delete follow the chat list: Enter or blur saves, Escape cancels,
-  // and Delete asks in place before closing the session.
   const controls = [statusButton, terminalButton, renameButton, deleteButton, fullButton, closeButton];
-  let editing = null, asking = null, wasSolo = false, wasCovered = false;
+  let wasSolo = false, wasCovered = false;
+  const actions = mountHeadActions({ card, head, heading, title, renameButton, deleteButton, controls, target,
+    onEdit: () => render(), onAsk: () => renderMode() });
 
   const voice = node('div', 'voice-host', body);
   const terminalMount = node('div', 'terminal', card);
@@ -165,7 +166,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
 
   function render() {
     const s = selected && selected !== NEW_CHAT ? session() : null;
-    copyButton.hidden = !s || mode === 'new' || !!editing;
+    copyButton.hidden = !s || mode === 'new' || actions.editing;
     const host = s && (s.host || (String(s.stream_id || '').includes(':') ? s.stream_id.split(':')[0] : ''));
     const roster = config.hostIds || ['local'];
     machine.hidden = !host || !hostPresentation.showMachineIcons(config, roster, knownHosts());
@@ -187,92 +188,29 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
       title.title = getSessionName(s);
       model.textContent = thread?.id && summaryModel.lane ? summaryModel.lane : modelAndEffort(s);
       model.hidden = !model.textContent;
-      if (!asking) {
-        statusButton.hidden = !!thread?.id || !s.status_card;
-        renameButton.hidden = deleteButton.hidden = !editable();
-        renameButton.disabled = deleteButton.disabled = isPending(s.stream_id);
-      }
+      if (!actions.asking) statusButton.hidden = !!thread?.id || !s.status_card;
+      actions.update();
       const place = !card.hidden && mode === 'thread' ? restoredScroll : null;
       if (paintTranscript(inner, s.stream_id, place)) restoredScroll = null;
       if (mode === 'status') renderStatus(s);
-    } else if (mode !== 'new' && !asking) {
-      // A chat whose row is gone offers nothing the list would refuse.
-      renameButton.hidden = deleteButton.hidden = true;
-    }
+    } else actions.update(); // A chat whose row is gone offers nothing the list would refuse.
   }
 
-  function editable() {
-    const s = selected && selected !== NEW_CHAT ? session() : null;
-    return !!s && mode !== 'new' && canEdit(s);
-  }
-
-  function finishRename(edit, save, restoreFocus) {
-    if (editing !== edit) return; // Escape may cause a subsequent blur.
-    editing = null;
-    const name = edit.input.value.trim();
-    edit.input.remove();
-    title.hidden = false;
-    if (save && name && name !== edit.name) void onRename(edit.id, name);
-    else render();
-    // Enter and Escape return focus to the title; a blur leaves it where the reader put it.
-    if (restoreFocus) title.focus();
-  }
-
-  function startRename() {
-    const s = session();
-    if (!editable() || editing || asking || isPending(s.stream_id)) return;
-    const input = node('input', 'next-chat-edit');
-    input.type = 'text';
-    input.value = getSessionName(s);
-    input.spellcheck = false;
-    input.autocomplete = 'off';
-    input.setAttribute('aria-label', 'Chat name');
-    const edit = editing = { id: s.stream_id, name: input.value, input };
-    input.addEventListener('blur', () => finishRename(edit, true, false));
-    input.addEventListener('keydown', event => {
-      if (event.isComposing || !['Enter', 'Escape'].includes(event.key)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      finishRename(edit, event.key === 'Enter', true);
-    });
-    title.hidden = true; copyButton.hidden = true;
-    heading.prepend(input);
-    input.focus(); input.select();
-  }
-
-  function endAsk(restore) {
-    if (!asking) return;
-    asking.remove();
-    asking = null;
-    renderMode();
-    if (restore) deleteButton.focus();
-  }
-
-  function startDelete() {
-    const s = session();
-    if (!editable() || editing || asking || isPending(s.stream_id)) return;
+  // What Rename and Delete act on: the thread this card shows, otherwise its chat.
+  function target() {
+    const s = selected && selected !== NEW_CHAT && mode !== 'new' ? session() : null;
+    if (!s) return null;
+    if (thread) return thread.id && summaryModel.manage || null;
     const id = s.stream_id;
-    const ask = asking = node('span', 'next-chat-ask');
-    const question = node('span', 'next-chat-question', ask);
-    question.textContent = 'Delete chat?';
-    const cancel = button('Cancel', '', 'next-chat-cancel');
-    cancel.textContent = 'Cancel';
-    const confirm = button('Delete', '', 'next-chat-confirm');
-    confirm.textContent = 'Delete';
-    ask.append(cancel, confirm);
-    cancel.onclick = () => endAsk(true);
-    confirm.onclick = () => { endAsk(false); void onDelete(id); };
-    for (const control of controls) control.hidden = true;
-    head.append(ask);
-    cancel.focus();
+    return canEdit(s) ? { subject: 'chat', name: getSessionName(s), question: 'Delete chat?', pending: isPending(id),
+      rename: name => onRename(id, name), remove: () => onDelete(id) } : null;
   }
 
   function renderMode() {
     const form = mode === 'new';
-    const edit = editable();
     terminalButton.hidden = form;
     fullButton.hidden = closeButton.hidden = false;
-    renameButton.hidden = deleteButton.hidden = !edit;
+    actions.update();
     statusButton.hidden = form || !!thread?.id || !session()?.status_card;
     summaryView.setEnabled(!!thread?.id && mode === 'thread');
     body.hidden = mode !== 'thread';
@@ -282,7 +220,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     newChatMount.hidden = !form;
     terminalButton.classList.toggle('active', mode === 'terminal');
     statusButton.classList.toggle('active', mode === 'status');
-    if (asking) for (const control of controls) control.hidden = true;
+    if (actions.asking) for (const control of controls) control.hidden = true;
   }
 
   function startTerminal() {
@@ -352,8 +290,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     machine.style.removeProperty('--thread-lane-color');
     ++selection;
     resetCopy();
-    if (editing) { const edit = editing; editing = null; edit.input.remove(); title.hidden = false; }
-    endAsk(false);
+    actions.reset();
     newChatControl?.destroy();
     newChatControl = null;
     disposeTerminal();
@@ -393,7 +330,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     }
     // A pending Delete question never outlives a change of what the card shows,
     // including the Assistant overlay coming over it or going away.
-    if (asking && (!visible || !wasVisible || solo !== wasSolo || covered !== wasCovered)) endAsk(false);
+    if (actions.asking && (!visible || !wasVisible || solo !== wasSolo || covered !== wasCovered)) actions.endAsk(false);
     wasSolo = solo;
     wasCovered = covered;
     card.hidden = !visible;
@@ -406,15 +343,6 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
   for (const event of ['focusin', 'pointerdown']) card.addEventListener(event, () => onUse(key));
   statusButton.onclick = () => setMode('status');
   terminalButton.onclick = () => setMode('terminal');
-  renameButton.onclick = startRename;
-  deleteButton.onclick = startDelete;
-  // Escape answers an open Delete question before the page uses it (for example to leave full screen).
-  card.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !asking) return;
-    event.preventDefault();
-    event.stopPropagation();
-    endAsk(true);
-  });
 
   return { element: card, transcript: inner, title, render, setStream, setVisible, showWorking, session, saveHistory,
     setThreadMarkHue(hue) { if (thread && selected !== NEW_CHAT) setLaneHue(machine, hue); },

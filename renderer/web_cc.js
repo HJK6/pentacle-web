@@ -215,7 +215,7 @@ function createTransport({ url, page, logger = console, setTimer = setTimeout, c
             pending.delete(id);
             const error = append ? new Error('Thread delivery unresolved') : new Error('Thread read timed out');
             reject(Object.assign(error, { code: append ? 'thread_unresolved' : 'thread_read_timeout' }));
-          }, method === 'thread-ledger:spawn' ? 35000 : append ? appendTimeoutMs : THREAD_RPC_TIMEOUT_MS);
+          }, ['thread-ledger:spawn', 'thread-ledger:change'].includes(method) ? 35000 : append ? appendTimeoutMs : THREAD_RPC_TIMEOUT_MS);
         }
         pending.set(id, entry);
         submit({ id, method, args });
@@ -543,6 +543,7 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
     threadSource: (namespace, threadId, requestId, key) => threadCall('thread-ledger:threadSource', namespace, threadId, requestId, key),
     threadQuestion: (namespace, questionId, requestId) => threadCall('thread-ledger:threadQuestion', namespace, questionId, requestId),
     threadReviewAnswer: (namespace, payload) => threadCall('thread-ledger:reviewAnswer', namespace, payload),
+    threadChange: (namespace, payload) => threadCall('thread-ledger:change', namespace, payload),
     threadHomeResolve: (namespace, threadId, messageId, ...anchor) => threadCall('thread-ledger:homeResolve', namespace, threadId, messageId, ...anchor),
     threadHomeHistory: (namespace, threadId, afterKey, ...anchor) => threadCall('thread-ledger:homeHistory', namespace, threadId, afterKey, ...anchor),
     threadStatus: (namespace, threadId, originalRequestId, requestId) =>

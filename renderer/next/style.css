@@ -495,6 +495,12 @@ html[data-rail] .next-app>.popover.chat-switch{right:auto;bottom:auto;left:var(-
 .card-head .next-chat-cancel,.card-head .next-chat-confirm{padding:5px 9px;border-radius:9px;color:var(--dim)}
 .card-head .next-chat-cancel:hover,.card-head .next-chat-confirm:hover{background:var(--hover);color:var(--text)}
 .card-head .next-chat-confirm{color:var(--accent)}
+.card-head.head-asking>.thread-status-chip{display:none}
+.chat-card .card-head .next-chat-ask{flex:0 1 auto;min-width:0}
+.card-head .next-chat-ask .next-chat-question{flex:0 1 auto;min-width:0;line-height:1.25}
+.thread-notice{position:absolute;top:54px;left:16px;right:16px;z-index:4;display:flex;align-items:flex-start;gap:10px;margin:0;padding:10px 12px;border-radius:12px;background:var(--float);box-shadow:0 0 0 1px var(--line-strong),0 12px 36px var(--shade-pop);color:var(--text);font-size:13px;line-height:1.4}
+.thread-notice button{margin-left:auto;padding:0 6px;color:var(--dim);font-size:16px;line-height:18px}
+.chat-card .card-head>.icon-button:disabled{opacity:.4;cursor:default}
 .rail-button.update-button{color:var(--accent)}
 .brand.assistant-unread::after{content:'';position:absolute;top:2px;right:2px;width:9px;height:9px;margin:0}
 .next-ring{display:inline-block;width:13px;height:13px;box-sizing:border-box;flex:none;border:2px solid var(--accent-line);border-top-color:var(--accent);border-radius:50%;animation:next-chat-spin .8s linear infinite}

@@ -591,7 +591,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
   });
   collector.handle('thread-scope:get', threadScope.get);
   const threadRpc = createThreadRpc({ client: chatStreamClient, authority: threadScope });
-  for (const method of ['list', 'show', 'timeline', 'threadSummary', 'threadSource', 'threadQuestion', 'reviewAnswer', 'checkins', 'homeResolve', 'homeHistory', 'status', 'statusV2', 'pending', 'append', 'spawn', 'start', 'startStatus']) {
+  for (const method of ['list', 'show', 'timeline', 'threadSummary', 'threadSource', 'threadQuestion', 'reviewAnswer', 'change', 'checkins', 'homeResolve', 'homeHistory', 'status', 'statusV2', 'pending', 'append', 'spawn', 'start', 'startStatus']) {
     collector.handle(`thread-ledger:${method}`, threadRpc[method]);
   }
   // Profile-declared private server modules load only on an identity host with
