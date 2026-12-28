@@ -1832,7 +1832,7 @@ function paintSeatFace() {
 // The face shown in the seat. Questions keeps its place when Lanes takes the seat; leaving it lets go of a design opened for it.
 function setSeatFace(face) {
   if (seatFace === face) return;
-  if (seatFace === 'questions') questionsControl?.leaveCard();
+  if (seatFace === 'questions') questionsControl?.leaveCard(); else questionsControl?.leavePlan(lanesCard);
   seatFace = face;
   if (face === 'questions') questionsControl?.openCard(); else lanesControl?.render();
   paintSeatFace();

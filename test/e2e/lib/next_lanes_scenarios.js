@@ -1,7 +1,9 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { fixtureRequest } = require('./closed_chat_scenario');
+const { daemonPath } = require('./daemon_checkout');
 const F = require('./next_lanes_fixtures');
 const H = require('./next_lanes_harness');
 const { outcomeBeforeRead, resolveBeforeOutcome } = require('./next_lanes_event_order');
@@ -198,6 +200,16 @@ function isolated(run) {
     }
     finally { await cleanupRun(ctx, ownedIds, hooks, primaryError); }
   };
+}
+
+const planQuestionsDaemon = isolated((ctx, ownedIds, hooks) => require('./next_plan_questions_daemon_scenario').planQuestionsDaemon(ctx, ownedIds, hooks));
+async function nextPlanQuestionsDaemon(ctx) {
+  // The journey starts by itself once the pin names a service that has plans.
+  if (!fs.existsSync(daemonPath('test/fixtures/plan_fixtures_v1.json'))) {
+    ctx.report.note('next-plan-questions-daemon: skipped, the pinned service has no plans');
+    return;
+  }
+  await planQuestionsDaemon(ctx);
 }
 
 async function nextLanesRootRun(ctx, ownedIds, hooks) {
@@ -1688,4 +1700,6 @@ module.exports = {
   nextQuestionFocus: isolated(nextQuestionFocusRun),
   nextQuestionUncertain: isolated(nextQuestionUncertainRun),
   nextTypedQuestionsDaemon: isolated((ctx, ownedIds, hooks) => require('./next_typed_questions_scenario').typedQuestionsDaemon(ctx, ownedIds, hooks)),
+  nextPlanQuestions: isolated((ctx, ownedIds, hooks) => require('./next_plan_questions_scenario').planQuestions(ctx, ownedIds, hooks)),
+  nextPlanQuestionsDaemon,
 };

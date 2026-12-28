@@ -9,10 +9,22 @@ const { localizeQuestionCard, localizeQuestionOptions } = require('../../pentacl
 const KIND_NAMES = { approval: 'APPROVAL', decision: 'DECISION', action: 'ACTION', input: 'INPUT', check: 'CHECK', review: 'REVIEW' };
 const SUBKIND_NAMES = { spend: 'SPEND', send: 'SEND', limit: 'LIMIT', permission: 'PERMISSION', routine: 'ROUTINE', code: 'CODE', secret: 'SECRET' };
 
+const isPlan = plan => !!plan && typeof plan === 'object' && Object.keys(plan).every(key => key === 'revision' || key === 'markdown')
+  && typeof plan.revision === 'string' && /^[0-9a-f]{64}$/.test(plan.revision)
+  && (plan.markdown === undefined || typeof plan.markdown === 'string');
+
+// The shared reader knows no plans. A plan is read here and belongs to a decision only.
+function readCard(question) {
+  if (question?.card?.plan === undefined) return parseQuestionCard(question);
+  const { plan, ...rest } = question.card;
+  const card = parseQuestionCard({ ...question, card: rest });
+  return card?.kind === 'decision' && isPlan(plan) ? { ...card, plan } : null;
+}
+
 // The card as this build reads it, or null: the question is then drawn with today's form.
 // Its text is drawn in the device zone, against the time the card was asked.
 function cardOf(notification) {
-  try { return localizeQuestionCard(parseQuestionCard(notification?.question) || null, notification?.created_at) || null; } catch (_) { return null; }
+  try { return localizeQuestionCard(readCard(notification?.question) || null, notification?.created_at) || null; } catch (_) { return null; }
 }
 
 // The notification the typed form reads: option labels and descriptions in the device zone, every

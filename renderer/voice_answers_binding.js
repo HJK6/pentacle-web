@@ -41,7 +41,9 @@ const isSecretCard = question => question?.card?.subkind === 'secret';
 function isVoiceEligible(page) {
   return page?.source === 'durable' && !!page.notification?.question?.question_id
     && !!notificationId(page) && !!page.notification?.question?.producer_stream_id
-    && !isReportCard(page.notification.question) && !isSecretCard(page.notification.question);
+    && !isReportCard(page.notification.question) && !isSecretCard(page.notification.question)
+    // An answer to a plan names the plan that was read. A take here proves none.
+    && !page.notification.question.card?.plan;
 }
 function createSegments(now = Date.now) {
   let tracker = new SegmentTracker([]); let t0 = 0; let n = 0; let finishedAt = null;

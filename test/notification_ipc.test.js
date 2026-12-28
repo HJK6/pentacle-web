@@ -98,3 +98,22 @@ test('main question snooze bridge preserves the timestamp and explicit null on t
     });
   }
 });
+
+test('an answer to a plan names its revision on the daemon wire and a refusal keeps its code', async () => {
+  const revision = 'a'.repeat(64);
+  const handlers = new Map();
+  const calls = [];
+  const client = Object.create(require('../main/chat_stream_client'));
+  client.sendCommand = async payload => {
+    calls.push(payload);
+    if (payload.plan_revision === revision) return { notification: {} };
+    throw Object.assign(new Error('The plan changed.'), { error_code: 'plan_stale' });
+  };
+  registerNotificationIpcHandlers({ handle: (channel, handler) => handlers.set(channel, handler) }, client, error => error.message);
+  const resolve = args => handlers.get('chat-stream:notification-resolve')(null, { notificationId: 'n-1', actionKind: 'yes_no', selections: ['approve'], ...args });
+  assert.equal((await resolve({ plan_revision: revision })).ok, true);
+  assert.equal(calls[0].plan_revision, revision);
+  assert.deepEqual(await resolve({ plan_revision: 'b'.repeat(64) }), { ok: false, error: 'The plan changed.', error_code: 'plan_stale' });
+  await resolve({});
+  assert.equal(Object.hasOwn(calls[2], 'plan_revision'), false, 'an answer without a plan keeps its wire form');
+});

@@ -7,3 +7,4 @@
 - Rename or delete a thread from its header. Delete moves the thread to the archive and keeps its history.
 - Swap the model, account, effort or machine of an open thread. The thread, its history and your draft stay, and messages wait for the new agent.
 - Send documents (PDF, text, CSV, Markdown, ZIP and 3D files) from a direct chat while the daemon offers it. Threads take images only.
+- A decision that comes with a plan has a Read full plan row on its card. The plan opens over the chat, thread or list, and you answer beside it or on the card. The answer goes to exactly the plan you were shown: if the plan changed, nothing is sent and the card says so.
