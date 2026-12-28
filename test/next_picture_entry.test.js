@@ -68,7 +68,7 @@ function start({ decode = async () => {} } = {}) {
       openLinkedChat = options.onOpenChat;
       return { subscribe: noop, update: noop, mountCard: noop, leaveCard: noop, openCard: noop, showQuestion: noop };
     } },
-    './question_notifications': { createQuestionNotifications: () => ({ frame: noop, refreshIdentities: async () => {} }) },
+    './question_notifications': { createQuestionNotifications: () => ({ frame: noop, secretViewValues: () => [], refreshIdentities: async () => {} }) },
     './lanes': { mountLanesCard: () => ({ render: noop, visibilityChanged: noop }) },
     './design_viewer': {
       createDesignViewer(card, control) {

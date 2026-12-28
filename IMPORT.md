@@ -35,6 +35,10 @@ WEB_GATE_DAEMON="$DAEMON" WEB_GATE_CANDIDATE_COMMIT="$candidate" node --test tes
 
 ## Verification
 
+Building Web works on its own. Running `npm test` requires the
+[pinned daemon checkout](config/pentacle-daemon-pin.json), its dependencies
+and the environment variables shown below.
+
 Build first using the [README](README.md). Use a disposable test environment with isolated home, temporary and runtime directories, loopback networking for fixtures and synthetic credentials. Install tmux, SQLite, OpenSSL and Chromium with Playwright. Set `DAEMON` to the absolute path of a clean checkout of the daemon pin, `VENV` to a new virtual environment path and `REPORTS` to a private output directory outside both trees.
 
 ```sh

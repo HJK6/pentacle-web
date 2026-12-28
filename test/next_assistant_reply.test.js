@@ -1934,13 +1934,13 @@ test('registered chat covers the native time boundary and preserves the reading 
   assert.equal(body.scrollTop, 100);
 });
 
-test('registered chat fails closed on unsupported history and across a daemon reconnect', async t => {
+test('registered chat keeps its exchange through an unknown history error and closes it across a daemon reconnect', async t => {
   const s = await openExchange(t, after => after ? [] : [linkedAnswer, linkedInput]);
   const read = s.window.cc.threadTimeline;
   assert.deepEqual(chatWords(s), ['Which colour?', 'Navy.']);
   s.window.cc.threadTimeline = async () => ({ type: 'thread_ledger.error', error_code: 'unsupported' });
   await s.poll();
-  assert.deepEqual(chatWords(s), []);
+  assert.deepEqual(chatWords(s), ['Which colour?', 'Navy.']);
   s.window.cc.threadTimeline = read;
   await s.poll();
   assert.deepEqual(chatWords(s), ['Which colour?', 'Navy.']);
@@ -1985,5 +1985,31 @@ test('registered chat loses its linked media and words when the session generati
   assert.equal(s.$('.picture-card').hidden, true);
   assert.equal(s.$('.picture-image').hasAttribute('src'), false);
   assert.doesNotMatch(s.window.document.body.textContent, /Which colour|Navy/);
+  assert.equal(s.left(), 0);
+});
+
+test('registered chat keeps its exchange through reads that are slow and then time out', async t => {
+  let rows = [linkedAnswer, linkedInput];
+  const s = await openExchange(t, after => after ? [] : rows);
+  const answer = s.window.cc.threadTimeline, before = ['Which colour?', 'Navy.'];
+  assert.deepEqual(chatWords(s), before);
+  // The second read answers late, after the first one timed out.
+  for (const late of [false, true]) {
+    let finish = null;
+    s.window.cc.threadTimeline = (...args) => new Promise((resolve, reject) => {
+      finish = () => late ? resolve(answer(...args)) : reject(Object.assign(new Error('Thread read timed out'), { code: 'thread_read_timeout' }));
+    });
+    const read = s.poll();
+    await eventually(() => finish, 'slow read');
+    await s.poll(); // Everything due after five seconds, while the read still has five to go.
+    assert.deepEqual(chatWords(s), before, 'a slow read');
+    finish();
+    await read; await settle();
+    assert.deepEqual(chatWords(s), before, late ? 'a late answer' : 'a timed out read');
+  }
+  s.window.cc.threadTimeline = answer;
+  rows = [linkedInput];
+  await s.poll();
+  assert.deepEqual(chatWords(s), ['Which colour?'], 'a withdrawn message still leaves');
   assert.equal(s.left(), 0);
 });

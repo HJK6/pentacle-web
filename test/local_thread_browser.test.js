@@ -150,14 +150,16 @@ test('existing scope, malformed scope and failed requests never start local proo
   const cc = connect();
   assert.deepEqual(await cc.threadScopeGet(), { namespace, connectionGeneration: '1' });
   assert.deepEqual(calls, [['thread-scope:get']]);
-  for (const result of [undefined, false, { namespace, extra: true }, { namespace: 'bad' }, new Error('offline')]) {
+  for (const result of [undefined, false, { namespace, extra: true }, { namespace: 'bad' }, new Error('offline'),
+    Object.assign(new Error('Thread unavailable'), { code: 'thread_unavailable' })]) {
     const seen = [];
     transport.call = async method => {
       seen.push(method);
       if (result instanceof Error) throw result;
       return result;
     };
-    assert.equal(await connect().threadScopeGet(), null);
+    // An unknown failure is no answer about the account.
+    assert.equal(await connect().threadScopeGet(), result?.message === 'offline' ? undefined : null);
     assert.deepEqual(seen, ['thread-scope:get']);
   }
   assert.deepEqual(stores, []);
