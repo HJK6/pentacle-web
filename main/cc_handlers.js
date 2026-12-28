@@ -305,7 +305,7 @@ function createCcHandlers({
         const receipt = await chatStreamClient.sendMessage({ host, sessionName, streamId: reply?.stream_id, text, requestId, optimisticId, attachments, meta: reply?.meta, replyToMessageId: reply?.reply_to_message_id, replyToQuestionId: reply?.reply_to_question_id, expectedChat: reply?.expected_chat }, answerTo(event));
         return { ...receipt, ok: receipt.delivery === 'landed' || receipt.action_committed === true,
           ...(receipt.delivery === 'not_landed' && !receipt.action_committed ? { error: receipt.reason || 'Message was not delivered' } : {}) };
-      }));
+      }, ['phase']));
     target.handle('chat-stream:send-receipt', (event, streamId, requestId, originalRequest) =>
       command(() => chatStreamClient.getSendReceipt({ streamId, requestId, originalRequest }, answerTo(event))));
     // A history page can be large: it goes to the renderer that asked, not to every open one.
