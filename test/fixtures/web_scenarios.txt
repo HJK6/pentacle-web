@@ -85,6 +85,8 @@ next-report-questions
 next-report-review
 next-secret-questions
 next-typed-questions-daemon
+next-plan-questions
+next-plan-questions-daemon
 next-lanes-root
 next-lanes-projects
 next-lanes-slices
