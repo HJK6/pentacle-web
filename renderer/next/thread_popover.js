@@ -12,7 +12,7 @@ const { discardPagePictures } = require('./draft_records');
 function createThreadPopover(cc) {
   let namespace, filingScope, connectionGeneration, scopeTicket = 0, filings, cache, browseState = {};
   let unsubscribeCache;
-  const reviewAttempts = new Map();
+  const reviewAttempts = new Map(), archives = new Map();
   const browseListeners = new Set();
   const publishBrowse = change => { for (const listener of browseListeners) listener(change); };
   function retireCache(kind = 'scope') {
@@ -140,7 +140,7 @@ function createThreadPopover(cc) {
     if (!cache?.list || !sameConnection) root.append(message('Loading threads…'));
     root.addEventListener('click', copyMessage);
     popover.replaceChildren(root);
-    void mountThreadPanel(root, { ...options, cc, boundary, filingsFor, reviewAttempts,
+    void mountThreadPanel(root, { ...options, cc, boundary, filingsFor, reviewAttempts, archives,
       cacheFor: initial => { mountCache = cacheFor(initial); return mountCache; },
       ownsCache: () => current() && mountCache === cache, readList,
       browseStateFor: initial => { filingsFor(initial); return browseState; },
@@ -190,7 +190,7 @@ function createThreadPopover(cc) {
   mount.disconnect = (env, localNamespace, revoked) => {
     retireCache(revoked ? 'scope' : 'reset');
     if (!revoked) return;
-    reviewAttempts.clear();
+    reviewAttempts.clear(); archives.clear();
     browseState = {};
     discardThreadDrafts(localNamespace);
     discardPagePictures(env, localNamespace);

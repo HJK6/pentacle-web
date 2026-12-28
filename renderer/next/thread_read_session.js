@@ -73,6 +73,13 @@ function createThreadReadCache() {
       }
       publish('list', ticket, undefined, rows); return true;
     },
+    // A finished thread leaves the list at once. Its page and history stay readable.
+    finish(threadId, ticket) {
+      if (retired || !list || ticket <= listTicket) return;
+      listTicket = ticket;
+      list = { ...list, ticket, reply: { ...list.reply, threads: list.reply.threads.filter(row => row.thread_id !== threadId) } };
+      publish('list', ticket);
+    },
     clear(ticket, kind = 'reset') {
       if (retired || ticket < listTicket) return;
       list = null; listTicket = ticket; resetTicket = ticket; pages.clear(); pageFloors.clear();
@@ -727,12 +734,13 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     if (!denied) invalidateSelection(reason, true, ticket);
     notify();
   }
+  function finishThread(threadId) { if (ownsCache()) cache.finish(threadId, filings.begin()); }
   function invalidateFiling(threadId) {
     filings.invalidate(threadId);
     if (selected === threadId) filingShow = null;
     filings.publish();
   }
-  return { loadList, select, deselect, denySelection, rememberSources, loadOlder: () => loadPage(selectionEpoch), refreshLatest,
+  return { loadList, select, deselect, denySelection, finishThread, rememberSources, loadOlder: () => loadPage(selectionEpoch), refreshLatest,
     readShow: async (threadId, filingOnly = false) => (await show(threadId, filingOnly)).reply,
     refreshFiling: () => selected && context && !denied && !openingShow ? show(selected, true) : Promise.resolve(),
     refreshInventory, invalidateDetailFacts, invalidateFiling, clear, clearExchanges, coverNative, snapshot: state,

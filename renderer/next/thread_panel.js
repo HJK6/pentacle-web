@@ -9,6 +9,7 @@ const { createThreadSummarySession } = require('./thread_summary_session');
 const { decodeThreadSource, sourceKey } = require('../../pentacle-chat-core/src/services/threadSummary.ts');
 const { readRolling, createReviewActions } = require('./thread_review');
 const { mountThreads } = require('./threads');
+const { createThreadManage, canArchive, shownLead } = require('./thread_manage');
 const { createFixtureReadAdapter, homeEntry, readDenied, scopeLost, retryPause } = require('./thread_read_session');
 const { threadMarks } = require('../../pentacle-chat-core/src/services/threadMarks.ts');
 const { openThreadIndexedStore } = require('./thread_indexed_store');
@@ -54,7 +55,7 @@ function exactThreadQuestion(reply, requestId, threadId, candidate) {
     ? question : null;
 }
 
-async function mountThreadPanel(host, { cc, boundary, questionController, reviewAttempts = new Map(), env = host.ownerDocument.defaultView,
+async function mountThreadPanel(host, { cc, boundary, questionController, reviewAttempts = new Map(), archives, env = host.ownerDocument.defaultView,
   leadChange = () => ({ name: 'A new agent' }),
   icons, initialThreadId, switchFrom, onFullScreen, onNavigate, onBinding, onFiling, onRevoke, onSummary, onQuestion, jumpNativeSource, onSwitch, attachTranscriptScroll, onClose = () => {}, onScopeLost = () => {}, openStore = openThreadIndexedStore, filingsFor, browseStateFor,
   getInventory = () => ({}), subscribeInventory = () => () => {}, recorderOptions, addressedRoute, addressedVoice, addressedScope, addressedConversation, onDelivery, onDeliveryStates = () => {}, cacheFor, ownsCache, readList, markLinks = () => {} } = {}) {
@@ -122,7 +123,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       .map(row => JSON.stringify([row.happenedAt, row.subjectId, row.subjectKind, row.subjectStream])));
     // The bound Chat opens its own messages from the native transcript, whatever the ledger holds.
     const chatStream = native && lastShow?.chat ? lastShow.chat.stream_id : null;
-    return { generation: summaryGeneration, review, designs, mark, hue: state.context?.hue ?? overview?.hue, summary: summarySession.snapshot(), eventHistory: state.history.filter(row => row.kind === 'event'),
+    return { generation: summaryGeneration, manage: manageModel(state), review, designs, mark, hue: state.context?.hue ?? overview?.hue, summary: summarySession.snapshot(), eventHistory: state.history.filter(row => row.kind === 'event'),
       hasOlder: state.hasOlder, retryHistory: state.retryHistory,
       isCompactSource: source => compactSources.has(JSON.stringify(sourceKey(source))),
       isChatSource: source => chatStream !== null && source.subject_stream === chatStream,
@@ -132,7 +133,17 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       questions: questionRows.filter(row => (!state.historyHidden || row.origin_thread_id === state.selected)
         && ids.includes(row.question_id) && questionRows.filter(q => q.question_id === row.question_id).length === 1)
         .map(row => ({ id: row.question_id, title: row.envelope?.title || row.title, notificationId: row.notification_id, revisionId: questionRevision(row), threadState: questionShow.state })),
-      title: state.context?.title, lane: state.context?.lane, threadState: state.context?.threadState };
+      title: shownTitle(state), lane: state.context?.lane, threadState: state.context?.threadState };
+  }
+  // A new name shows at once and gives way to the thread's own title when the daemon has answered.
+  function shownTitle(state) { return state.context && manage.state(state.selected)?.title || state.context?.title; }
+  function manageModel(state) {
+    const id = state.selected;
+    if (state.denied || !state.context || !selectedAuthorized(id)) return undefined;
+    const { busy, notice } = manage.state(id) || {}, lead = shownLead(lastShow);
+    return { subject: 'thread', name: state.context.title || '', question: 'Archive this thread? Its history is kept.', pending: !!busy, notice,
+      canDelete: canArchive(lastShow), rename: title => manage.rename(id, title), remove: () => manage.archive(id, lead),
+      dismiss: () => manage.dismiss(id) };
   }
   function publishSummary() {
     if (!session || !view || disposed) return;
@@ -270,6 +281,21 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       reviewNotice = { id, message };
       view.updatePending(message);
       if (boundary.current().threadId === id) publishSummary();
+    } });
+  const manage = createThreadManage({ cc, namespace, archives, nextId: () => env.crypto.randomUUID(),
+    onChange(id) { if (!disposed && session && boundary.current().threadId === id) refresh(session.snapshot()); },
+    async onRenamed(id) {
+      if (disposed) return;
+      const selected = boundary.current().threadId === id;
+      await Promise.allSettled([session.loadList({ passive: true, isCurrent: () => !disposed && !foregroundReads }),
+        ...(selected ? [session.refreshLatest({ refreshShow: true })] : [])]);
+    },
+    async onArchived(id) {
+      if (disposed) return;
+      const open = boundary.current().threadId === id;
+      // Leaving ends this reader, so the shared list drops the thread without waiting for a new one.
+      session.finishThread(id);
+      if (open) onClose();
     } });
   const summaryActions = {
     verifyQuestion, verifyPending, sendReview: reviews.send,
@@ -729,7 +755,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       ...row, ...(state.context || {}),
       ...(state.error && !state.context ? { subtitle: '', lane: '' } : {}),
       ...summaryModel(state), hue: markHue, combined,
-      title: combined ? 'Combined into ' + combined.title : state.context?.title || (state.error ? 'Thread unavailable' : row.title),
+      title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error ? 'Thread unavailable' : row.title),
       linkedFrom: state.context && lastShow?.linked_from,
       canLink: state.context && selectionRecord && opening.canLink(),
       history: native ? state.history.filter(row => !homeEntry(row, lastShow?.stream_id)) : state.history,
