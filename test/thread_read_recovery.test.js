@@ -16,7 +16,7 @@ const SHOW = 'thread_ledger.thread.show', LIST = 'thread_ledger.thread.list', TI
 const flush = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
 const refusal = (type, error_code) => ({ type: type + '.error', error_code, error: 'Private detail' });
 
-async function open(t, { fail = {}, select = true, show = wire.show } = {}) {
+async function open(t, { fail = {}, select = true, show = wire.show, threads, slow = false } = {}) {
   const dom = new JSDOM('<div id="host"></div>', { pretendToBeVisual: true }), env = dom.window, doc = env.document;
   installSharedChatView(env);
   env.indexedDB = fakeIndexedDB();
@@ -25,6 +25,8 @@ async function open(t, { fail = {}, select = true, show = wire.show } = {}) {
   env.clearTimeout = key => timers.delete(key);
   const reads = [], connectionState = { open: true, epoch: 1 };
   let scope = { namespace }, list = wire.list;
+  let held = null;
+  if (threads) list = { ...list, threads };
   const client = { _ws: {}, _socketGeneration: 1, async sendCommand(frame, prefix, options) {
     options.beforeSend(); reads.push(frame.type);
     if (fail[frame.type]) throw fail[frame.type];
@@ -41,9 +43,11 @@ async function open(t, { fail = {}, select = true, show = wire.show } = {}) {
   const socket = { send(raw) { const { id, ok, result, error } = JSON.parse(raw); const entry = waiting.get(id); waiting.delete(id);
     if (ok) entry.resolve(result); else entry.reject(Object.assign(new Error(error.message), { code: error.code })); } };
   bridge.addSocket(socket);
-  const timedOut = new Set();
+  const timedOut = new Set(slow ? ['thread-scope:get'] : []);
+  const late = () => Object.assign(new Error('Thread read timed out'), { code: 'thread_read_timeout' });
   const cc = buildCc({ connectionState, on() {}, fire() {}, call(method, ...args) {
-    if (timedOut.has(method)) return Promise.reject(Object.assign(new Error('Thread read timed out'), { code: 'thread_read_timeout' }));
+    if (timedOut.has(method)) return Promise.reject(late());
+    if (held?.method === method) return new Promise((_, reject) => held.reads.push(() => reject(late())));
     return new Promise((resolve, reject) => { waiting.set(++sequence, { resolve, reject });
       void bridge.handleMessage(socket, JSON.stringify({ id: sequence, method, args })); });
   } }, {});
@@ -53,12 +57,13 @@ async function open(t, { fail = {}, select = true, show = wire.show } = {}) {
   t.after(() => { control.destroy(); env.close(); });
   await flush();
   if (select) { host.querySelector('[aria-label="Open Existing"]').click(); await flush(); }
-  return { host, env, fail, reads, lost, revoked, bound, timedOut, mount,
-    setList(value) { list = value; }, setScope(value) { scope = value; },
+  return { host, env, fail, reads, lost, revoked, bound, timedOut, mount, connection: connectionState,
+    hold(method) { held = { method, reads: [] }; }, release() { const { reads } = held; held = null; for (const fail of reads) fail(); },
+    setShow(value) { show = value; },    setList(value) { list = value; }, setScope(value) { scope = value; },
     text: () => host.textContent, note: () => host.querySelector('.threads-stale:not([hidden])')?.textContent ?? null,
     title: () => host.querySelector('.next-chat-title')?.textContent,
     pauses: () => [...timers.values()].map(item => item.ms).filter(ms => ms >= 1000 && ms !== 30000), // Promise markers have their own 30 seconds.
-    async poll() { for (const [key, item] of [...timers]) { timers.delete(key); await item.fn(); } await flush(); } };
+    async poll() { for (const [key, item] of [...timers]) if (timers.delete(key)) await item.fn(); await flush(); } };
 }
 const visible = s => {
   assert.equal(s.title(), 'Existing');
@@ -180,4 +185,82 @@ test('another account ends the thread at once', async t => {
   await s.poll();
   assert.doesNotMatch(s.text(), /Both checks passed/);
   assert.equal(s.lost.length, 1);
+});
+
+const CHANNELS = { scope: 'thread-scope:get', list: 'thread-ledger:list', show: 'thread-ledger:show', timeline: 'thread-ledger:timeline' };
+const COMMANDS = { list: LIST, show: SHOW, timeline: TIMELINE };
+test('no failing read of any kind takes an open thread away', async t => {
+  const s = await open(t);
+  const everyRead = async () => { await s.mount.readBrowse({ refresh: true }); await s.poll(); await flush(); };
+  const stays = (kind, name) => {
+    assert.deepEqual([kind, name, s.lost.length, s.revoked.length], [kind, name, 0, 0]);
+    visible(s);
+  };
+  for (const [kind, method] of Object.entries(CHANNELS)) {
+    s.timedOut.add(method);
+    for (let n = 0; n < 3; n++) { await everyRead(); stays(kind, 'timeout'); }
+    s.timedOut.delete(method);
+    for (const [name, failure] of COMMANDS[kind] ? FAILURES : []) {
+      s.fail[COMMANDS[kind]] = failure(COMMANDS[kind]);
+      await everyRead(); stays(kind, name);
+      delete s.fail[COMMANDS[kind]];
+    }
+    // Held past every timer that is due, then timed out.
+    s.hold(method);
+    const reads = [everyRead()];
+    for (let n = 0; n < 3; n++) { await flush(); reads.push(s.poll()); }
+    await flush(); stays(kind, 'held');
+    s.release(); await Promise.all(reads); await flush(); stays(kind, 'held, then timed out');
+    await everyRead(); await everyRead();
+    stays(kind, 'recovered');
+    assert.equal(s.note(), null);
+  }
+});
+
+const OTHER = 'thr-' + 'd'.repeat(32);
+const REASONS = {
+  'access refused': s => { s.fail[SHOW] = refusal(SHOW, 'thread_ledger_unauthorized'); },
+  'another account': s => s.setScope({ namespace: 'b'.repeat(64) }),
+  'no account': s => s.setScope(null),
+  'another connection': s => { s.connection.epoch = 2; },
+  'a closed connection': s => { s.connection.open = false; },
+  'a combined thread': s => s.setShow({ ...wire.show, state: 'finished', merged_into: OTHER, canonical_thread_id: OTHER }),
+  'a removed thread': s => s.setShow({ ...wire.show, state: 'unregistered' }),
+  'the person leaving it': s => s.host.querySelector('.threads-back').click(),
+};
+test('each reason that ends an open thread empties it at once', async t => {
+  for (const [name, happen] of Object.entries(REASONS)) await t.test(name, async t => {
+    const s = await open(t);
+    visible(s);
+    happen(s);
+    await s.poll();
+    assert.doesNotMatch(s.text(), /Both checks passed/);
+    assert.equal(s.host.querySelector('[data-next-message]'), null);
+  });
+});
+
+test('failures in one thread do not slow down the first retry of the next', async t => {
+  const second = { ...wire.list.threads[0], thread_id: OTHER, canonical_thread_id: OTHER, title: 'Second' };
+  const s = await open(t, { threads: [wire.list.threads[0], second] });
+  s.fail[TIMELINE] = refusal(TIMELINE, 'server_overloaded');
+  for (let i = 0; i < 5; i++) await s.poll();
+  assert.deepEqual(s.pauses(), [60000]);
+  s.host.querySelector('.threads-back').click(); await flush();
+  s.fail[SHOW] = refusal(SHOW, 'server_overloaded');
+  s.host.querySelector('[aria-label="Open Second"]').click(); await flush();
+  assert.equal(s.title(), 'Second');
+  assert.deepEqual(s.pauses(), [5000]);
+});
+
+test('a thread opened while the account check is slow opens when the answer comes', async t => {
+  const s = await open(t, { select: false, slow: true });
+  assert.match(s.text(), /Connection is slow\. Trying again…/);
+  assert.deepEqual(s.pauses(), [5000]);
+  await s.poll();
+  assert.deepEqual(s.pauses(), [10000]);
+  s.timedOut.clear();
+  await s.poll();
+  s.host.querySelector('[aria-label="Open Existing"]').click(); await flush();
+  visible(s);
+  assert.equal(s.lost.length, 0);
 });

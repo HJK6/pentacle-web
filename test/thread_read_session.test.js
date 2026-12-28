@@ -229,6 +229,12 @@ test('superseded contextual replies cannot replace or clear newer selection fact
   await first;
   assert.equal(adapter.snapshot().context.detailFacts.threadId, 'b');
   assert.deepEqual(adapter.snapshot().context.detailFacts.linkedOpenQuestionIds, ['new']);
+  const shown = adapter.snapshot();
+  for (const reason of ['timeout', 'thread_read_interrupted', undefined]) {
+    if (reason) adapter.denySelection('b', reason);
+    adapter.clearExchanges(reason);
+    assert.deepEqual(adapter.snapshot(), shown, 'only a listed reason ends an open thread');
+  }
   adapter.denySelection('b');
   assert.equal(adapter.snapshot().context, null);
 });

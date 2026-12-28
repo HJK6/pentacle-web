@@ -40,6 +40,7 @@ const { trackScroll } = require('./scroll_activity');
 const { createShellBridge } = require('./shell_bridge');
 const { promiseMarkers } = require('./promise_markers');
 const { createThreadPopover } = require('./thread_popover');
+const { retryPause } = require('./thread_read_session');
 const { rememberBoundary } = require('./history_boundary');
 const { decodeThreadTimelineKey, readAssistantHistoryPage } = require('./threads_read_model');
 const { createChatWindow, chatFor, renderLedgerHistory, setDashboardBoards, paneFor, selecting, atLatest, moveTo, transcriptPlace, restoreTranscriptPlace } = require('./chat');
@@ -705,7 +706,7 @@ function setListCurrent(current) {
   const reconnecting = !listCurrent && current;
   listCurrent = current;
   if (threadContext?.chat) {
-    if (!current || reconnecting) threadContext.summaryActions?.clearExchanges?.();
+    if (!current || reconnecting) threadContext.summaryActions?.clearExchanges?.('scope');
     if (reconnecting) void threadContext.summaryActions?.refreshExchanges?.();
   }
   if (!current) return;
@@ -1335,7 +1336,7 @@ function syncLayout(admitted = null) {
   const stream = seat && threadStream();
   if (seat && !stream && threadContext?.chat && cards[seat].id === threadContext.chat.stream_id) {
     threadContext.hue = 'neutral';
-    threadContext.summaryActions?.clearExchanges?.();
+    threadContext.summaryActions?.clearExchanges?.('withdrawn');
     activeThread?.invalidateFiling(threadContext.id);
   }
   if (!stream || stream === NEW_CHAT || cards[seat].id !== stream) chatWindow.clearBoundMarkers();
@@ -2053,17 +2054,27 @@ async function loadSnapshot() {
       if (cc.webConnectionState?.()?.epoch === recoveryEpoch) {
         store.webHostReady?.(recoveryEpoch); recoveryEpoch = null;
         const restore = reconnectThread; reconnectThread = null;
-        if (restore && !activeThread && !state.popover && state.layout === restore.layout) {
-          const scope = await cc.threadScopeGet?.();
-          if (scope?.namespace === restore.namespace && scope.connectionGeneration === String(current.epoch) && !activeThread && !state.popover && state.layout === restore.layout) {
-            ordinaryThreadLink = restore.id;
-            try { openThreads(); } finally { ordinaryThreadLink = null; }
-          }
-        }
+        if (restore) void restoreThread(restore, current.epoch);
       }
     }
     render();
   } finally { recoveryPending = false; if (recoveryEpoch !== null && readySignals !== signal && cc.webConnectionState?.()?.open) void loadSnapshot().catch(() => {}); }
+}
+// The thread that a dropped connection closed opens again for the same account.
+async function restoreThread({ id, namespace, layout: place }, epoch) {
+  const due = () => cc.webConnectionState?.()?.epoch === epoch && !activeThread && !state.popover && state.layout === place;
+  for (let failures = 1; due(); failures++) {
+    const scope = await cc.threadScopeGet?.();
+    if (scope === undefined && cc.threadScopeGet) {
+      await new Promise(resolve => setTimeout(resolve, retryPause(failures)));
+      continue;
+    }
+    if (due() && scope?.namespace === namespace && scope.connectionGeneration === String(epoch)) {
+      ordinaryThreadLink = id;
+      try { openThreads(); } finally { ordinaryThreadLink = null; }
+    }
+    return;
+  }
 }
 cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
   // A browser can miss the daemon reconnect. Revisions belong to the old connection.
