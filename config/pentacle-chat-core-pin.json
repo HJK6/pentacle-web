@@ -4,7 +4,7 @@
   "path": "pentacle-chat-core",
   "tree": "ecfa15520b8fc03a1a21dad9edbad3f2d9c1811a",
   "repository": "HJK6/pentacle",
-  "commit": "fd49d4f5ba9c660a3a8697d000323f97c54254f7",
+  "commit": "65a64812e45ffae553a9af2957456d46342ab46a",
   "upstream_tree": "42984e1155fcc4e76049228f4a3f0f97261d7784",
   "test_fixtures": [
     "chat_video_attachment_v1.json",
