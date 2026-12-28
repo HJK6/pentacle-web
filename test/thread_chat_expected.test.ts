@@ -116,6 +116,29 @@ test('a thread message that may have arrived never counts as unsent', async t =>
   assert.deepEqual(unsent(unclear.store), []);
 });
 
+for (const [name, refusal] of Object.entries({
+  'the service says so': { type: 'send.error', error_code: 'host_offline', error: 'The computer is offline: connection closed', phase: 'not_started' },
+  'a result says so': { type: 'send.result', delivery: 'not_landed', reason: 'pool_at_cap' },
+  'nobody says so': { type: 'send.error', error_code: 'receipt_lost', error: 'The receipt was lost' },
+})) for (const gone of [false, true])
+  test(`any refusal before input returns the words when ${name} (agent gone ${gone})`, async t => {
+    // The real host handler; only the service's answer is made up.
+    const collector = createCollector(); let answer: (() => void) | undefined;
+    createCcHandlers({ CONFIG: { chatStream: {} }, harness: true, chatStreamClient: { sendMessage: () => new Promise((resolve, reject) => {
+      answer = () => refusal.type === 'send.error' ? reject({ ...refusal }) : resolve({ ...refusal });
+    }) } }).register(collector);
+    const store = new ChatStoreController();
+    t.after(() => store.dispose());
+    store.applyFrame({ type: 'snapshot', sessions: [{ stream_id: STREAM, host: 'fixture', session_name: 'lead', provider: 'claude', session_generation: 'first' }], events: [] });
+    store.setSendBridge(async ({ text, requestId, optimisticId }) => collector.table['chat-stream:send'].handler({}, 'fixture', 'lead', text, requestId, optimisticId, []));
+    store.sendTurn(STREAM, 'Keep these words', [], { registered: { verify: guard(), onAdmitted() {} } });
+    await flush();
+    if (gone) store.applyFrame({ type: 'snapshot', sessions: [{ stream_id: 'fixture:next', host: 'fixture', session_name: 'next', provider: 'claude' }], events: [] });
+    answer!();
+    await flush();
+    assert.deepEqual(unsent(store), name === 'nobody says so' ? [] : ['Keep these words']);
+  });
+
 test('a message refused before its box gave it up stays there, and a retried one is no longer unsent', async t => {
   const first = controller(t, () => stale);
   first.store.sendTurn(STREAM, 'Still in the box', [], { registered: { verify: guard(() => true), onAdmitted() {} } });

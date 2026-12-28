@@ -171,7 +171,7 @@ export type ChatSendBridge = (args: {
   replyToMessageId?: string;
   replyToQuestionId?: string;
   expectedChat?: { thread_id: string; generation: string };
-}) => Promise<{ ok?: boolean; error?: string; code?: string; provider_queued?: boolean; reason?: string; delivery?: string; action_committed?: boolean; confirmation_pending?: boolean } | undefined>;
+}) => Promise<{ ok?: boolean; error?: string; code?: string; phase?: string; provider_queued?: boolean; reason?: string; delivery?: string; action_committed?: boolean; confirmation_pending?: boolean } | undefined>;
 
 // B3 (chat_send_turn_lifecycle_batch2): how the controller asks main to
 // interrupt the RUNNING turn for a stream (daemon injects Escape into the agent
@@ -1450,13 +1450,15 @@ export class ChatStoreController {
         if (result && result.ok === false) {
           const changed = result.code === 'thread_chat_stale' ? 'The thread’s agent changed.' : '';
           if (changed) try { refused?.(new Error(changed)); } catch (_) { /* The failed row still records the refusal. */ }
+          // Refused before anything was typed.
+          const refusal = !!changed || result.phase === 'not_started' || result.delivery === 'not_landed';
           // The list lost its agent while the message was on its way, and the row with it.
-          if (changed && firstWrite && !this.state.optimisticSends?.[optimisticId]) {
+          if (refusal && firstWrite && !this.state.optimisticSends?.[optimisticId]) {
             this.keepUnsent(registered, optimisticId, text, attachments);
             this.notifyListeners();
             return;
           }
-          this.resolveSendDispatchError(streamId, optimisticId, requestId, changed || String('error_code' in result && result.error_code === 'voice_answers_invalid' ? result.error_code : result.error || 'send_error'), reconciling, undefined, !!changed);
+          this.resolveSendDispatchError(streamId, optimisticId, requestId, changed || String('error_code' in result && result.error_code === 'voice_answers_invalid' ? result.error_code : result.error || 'send_error'), reconciling, undefined, refusal, refusal && firstWrite);
           return;
         }
         if (result?.reason === 'provider_prompt_waiting' && result.action_committed === true) {
@@ -1762,7 +1764,7 @@ export class ChatStoreController {
    * the reconnect. A refused question binding is terminal even while offline;
    * other errors retain their existing connected/transient handling.
    */
-  private resolveSendDispatchError(streamId: string, optimisticId: string, requestId: string, reason: string, reconciling = false, webLossEpoch?: number, unsent = false): void {
+  private resolveSendDispatchError(streamId: string, optimisticId: string, requestId: string, reason: string, reconciling = false, webLossEpoch?: number, unsent = false, terminal = false): void {
     const send = this.state.optimisticSends?.[optimisticId];
     // A late reconciliation error cannot undo authoritative receipt evidence.
     if (this.disposed || !send || send.request_id !== requestId || ['failed', 'cancelled', 'acked', 'echoed', 'reconciled'].includes(send.status)) return;
@@ -1770,7 +1772,7 @@ export class ChatStoreController {
       const previous = this.webRecovery.get(requestId);
       this.webRecovery.set(requestId, { ...previous, optimisticId, lostEpoch: Math.max(previous?.lostEpoch ?? 0, webLossEpoch) });
     }
-    const transient = webLossEpoch !== undefined || reconciling || (reason !== 'voice_answers_invalid'
+    const transient = webLossEpoch !== undefined || reconciling || (reason !== 'voice_answers_invalid' && !terminal
       && (send.status === 'indeterminate' || this.state.connected !== true
         || /disconnect|closed|not open|reconnect|socket|ECONN|timed out/i.test(reason)));
     if (transient) {
