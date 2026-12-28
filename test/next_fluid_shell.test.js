@@ -2013,7 +2013,7 @@ test('Threads opens a chat pane, sends in its own scope and survives other menus
   const pane = s.$('.stage .threads-detail').closest('.chat-card');
   assert.ok(pane.querySelector('.card-head'));
   assert.ok(pane.querySelector('.thread .thread-inner'));
-  assert.equal(pane.querySelector('.terminal,.status,[aria-label=Delete],[aria-label=Rename]'), null);
+  assert.equal(pane.querySelector('.terminal,.status'), null);
   const title = pane.querySelector('.next-chat-title');
   title.getBoundingClientRect = () => ({left: 453});
   title.closest('.card-title').getBoundingClientRect = () => ({bottom: 72});
@@ -3089,6 +3089,49 @@ test('registered thread Status chip opens the single side panel without replacin
   assert.equal(chip.querySelector('.thread-status-chip-close').hidden, false);
   chip.click(); assert.equal(card.querySelector('.thread-status-panel').hidden, true);
   assert.equal(input.value, 'Draft stays');
+});
+
+test('Rename and Delete in a registered thread act on the thread and never on its chat', async t => {
+  const s = boundShell(t), changes = [];
+  const service = { title: 'Existing', state: 'open', revision: 'r1', archive_protocol: 'thread_archive_v1' };
+  const show = s.window.cc.threadShow, list = s.window.cc.threadList;
+  s.window.cc.threadShow = async (...args) => ({ ...await show(...args), ...service });
+  s.window.cc.threadList = async (...args) => { const reply = await list(...args); return { ...reply, threads: reply.threads
+    .filter(row => row.thread_id !== threadWire.show.thread_id || service.state === 'open')
+    .map(row => row.thread_id === threadWire.show.thread_id ? { ...row, title: service.title } : row) }; };
+  s.window.cc.threadChange = async (_scope, frame) => {
+    changes.push(frame);
+    if (frame.title) service.title = frame.title; else service.state = 'finished';
+    return { type: frame.type + '.ok', thread_id: frame.thread_id, request_id: frame.request_id };
+  };
+  await flush(); s.$('[aria-label=Threads]').click();
+  (await eventually(() => s.$('.popover .threads-row'))).click();
+  const card = await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]')?.closest('.chat-card'));
+  const tool = name => card.querySelector(`.card-head > [aria-label=${name}]`);
+  await eventually(() => !tool('Delete').hidden && !tool('Delete').disabled);
+  assert.equal(card.classList.contains('thread-card'), false);
+  tool('Rename').click();
+  const input = card.querySelector('.next-chat-edit');
+  assert.equal(input.value, 'Existing');
+  input.value = 'Garden plan';
+  input.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(card.querySelector('.next-chat-title').textContent, 'Garden plan', 'the new name shows at once');
+  await eventually(() => !tool('Rename').disabled);
+  assert.equal(card.querySelector('.next-chat-title').textContent, 'Garden plan');
+  tool('Delete').click();
+  assert.match(card.querySelector('.next-chat-question').textContent, /history is kept/);
+  assert.equal(tool('Close').hidden, true);
+  card.querySelector('.next-chat-confirm').click();
+  await eventually(() => card.hidden);
+  assert.deepEqual(changes.map(({ request_id, ...frame }) => frame), [
+    { type: 'thread_ledger.thread.rename', thread_id: threadWire.show.thread_id, title: 'Garden plan' },
+    { type: 'thread_ledger.thread.archive.v1', thread_id: threadWire.show.thread_id, expected_revision: 'r1', expected_lead: binding }]);
+  assert.equal(s.calls.some(([name]) => name === 'rename' || name === 'close'), false);
+  // The archived thread is gone from the list even while the next list read gets no answer.
+  s.window.cc.threadList = async () => { throw new Error('timeout'); };
+  s.$('[aria-label=Threads]').click();
+  await eventually(() => s.$('.popover .threads-row'));
+  assert.equal(s.$('.popover [aria-label="Open Garden plan"]'), null);
 });
 
 for (const heldReader of [false,true]) test(heldReader ? 'QA held reader revocation clears labels' : 'Assistant mounted reply labels use the real history fixture, exact older source and addressed native composer', async t => {

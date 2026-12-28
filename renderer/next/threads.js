@@ -1,6 +1,7 @@
 'use strict';
 
 const { mountChat, threadMarkSvg } = require('./chat');
+const { mountHeadActions } = require('./head_actions');
 const { mountAllPending } = require('./thread_review_view');
 const { pendingDecisions } = require('./thread_review');
 const { mountThreadStatus } = require('./thread_summary_view');
@@ -23,7 +24,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   let listBody = null, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
-  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, staleNote = null;
+  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, staleNote = null, headActions = null;
   const el = (tag, cls, text) => {
     const n = doc.createElement(tag);
     n.className = cls;
@@ -211,7 +212,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     host.append(row);
     if (thread.id === focusedId) row.focus?.({ preventScroll: true });
   }
-  let links;
+  let links, manage;
   function showLinks(thread) {
     links.replaceChildren();
     if (thread.combined) {
@@ -229,13 +230,20 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       link.innerHTML = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10m0-2c0-7 12 0 12-7m-3-3h6m-3-3v6"/></svg>';
       links.append(link);
     }
-    links.hidden = !links.childElementCount;
+    links.hidden = !links.childElementCount || !!headActions?.asking;
   }
   function paintThread(thread) {
     links = el('div', 'threads-links'); showLinks(thread);
     detailMark = mark(thread);
     setLaneHue(detailMark, thread.hue);
-    const frame = createFrame(root, { icons, subject: 'thread', leading: detailMark, tools: [links], onClose,
+    const tool = (label, icon, glyph) => {
+      const n = button('icon-button', icon ? null : glyph, () => {});
+      if (icon) n.innerHTML = icon;
+      n.title = label; n.setAttribute('aria-label', label); n.hidden = true;
+      return n;
+    };
+    const renameButton = tool('Rename', icons?.rename, '✎'), deleteButton = tool('Delete', icons?.trash, '×');
+    const frame = createFrame(root, { icons, subject: 'thread', leading: detailMark, tools: [links, renameButton, deleteButton], onClose,
       onSwitch: event => { event.stopPropagation?.(); if (onSwitch) onSwitch(thread.id, frame.title); else select(null); },
       onFullScreen: onFullScreen || (() => { maximized = !maximized; paint(); }) });
     frame.title.className += ' threads-back';
@@ -249,6 +257,16 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       frame.closeButton.textContent = '×';
       frame.fullButton.setAttribute('aria-label', maximized ? 'Restore thread' : 'Maximize thread');
     }
+    manage = thread.manage;
+    headActions = mountHeadActions({ card: root, head: frame.head, heading: frame.heading, title: frame.title, renameButton, deleteButton,
+      controls: [links, renameButton, deleteButton, frame.fullButton, frame.closeButton], target: () => manage || null,
+      onAsk() {
+        const current = threads.find(item => item.id === selected);
+        if (current) showLinks(current);
+        frame.fullButton.hidden = frame.closeButton.hidden = false;
+        headActions?.update();
+      } });
+    headActions.update();
     historyThreadId = thread.id;
     historyHost = frame.body; historyHost.className += ' threads-history';
     historyHost.setAttribute('aria-label', 'Thread history');
@@ -283,6 +301,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     void composer?.dispose?.(); composer = null; composerHost = null; historyHost = null;
     historyChat?.destroy(); historyChat = null; historyThreadId = null;
     detailMark = null; detailTitle = null; detailSubtitle = null; summaryView?.destroy(); summaryView = null;
+    headActions?.reset(); headActions?.destroy(); headActions = null; manage = null;
     root.replaceChildren();
     if (showPending) {
       root.className = (hostClass + ' threads-view threads-pending').trim();
@@ -304,7 +323,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       if (pending) pending.update(decisions(), notice);
       else if (listBody) paintList();
     },
-    updateSummary(model) { summaryView?.update(model); historyChat?.updateSummary(model.summary, model.hue); historyChat?.setQuestions(questionController?.(), { threadId: selected, questions: model.questions, review: model.review, verify: summaryActions.verifyQuestion }); },
+    updateSummary(model) { manage = model.manage; headActions?.update(); summaryView?.update(model); historyChat?.updateSummary(model.summary, model.hue); historyChat?.setQuestions(questionController?.(), { threadId: selected, questions: model.questions, review: model.review, verify: summaryActions.verifyQuestion }); },
     jumpSource(source, control, valid) { const id = selected; if (valid()) historyChat?.prepare(); return control.jump(() => historyChat?.findSource(source), () => !!id && selected === id && valid()); },
     jumpQuestion(id, control, valid) {
       if (!historyChat?.openQuestion(id)) return false;
@@ -337,6 +356,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
         }
         if (filingOnly) return;
         staleNote.hidden = !current.stale;
+        manage = current.manage; headActions?.update();
         summaryView?.setEnabled(!current.historyRevoked);
         summaryView?.update(current);
         showLinks(current);
@@ -354,6 +374,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       rememberScroll(); rememberHistoryPosition();
       pending?.destroy();
       summaryView?.destroy();
+      headActions?.destroy();
       historyChat?.destroy();
       const cleanup = composer?.dispose?.();
       composerDrafts.clear(); threads = []; selected = null; root.replaceChildren();

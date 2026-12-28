@@ -10,6 +10,19 @@ const { isCurrentCommandTimeout } = require('../main/command_timeout');
 const { validTime, advances } = require('../renderer/next/thread_timeline_key');
 const present = value => typeof value === 'string' && value.length > 0;
 
+const agent = value => value && Object.keys(value).length === 2 && present(value.stream_id) && present(value.generation);
+const CHOICE = ['host', 'provider', 'model', 'effort', 'catalog_version', 'resolution_source'];
+const choice = value => value && typeof value === 'object' && CHOICE.every(key => present(value[key]))
+  && Object.keys(value).every(key => CHOICE.includes(key) || (key === 'account' && present(value.account)));
+// Each change names what the reader saw. The daemon compares it in the write transaction.
+const CHANGES = {
+  'thread_ledger.thread.rename': { title: present },
+  'thread_ledger.thread.archive.v1': { expected_revision: present, expected_lead: value => value === null || agent(value) },
+  'thread_ledger.thread.replace.v1': { expected_lead: agent, target: choice, prompt: value => value === undefined || present(value) },
+  'thread_ledger.thread.replace.dismiss.v1': { operation_id: present },
+};
+const DENIED = ['thread_ledger_unauthorized', 'thread_not_found', 'thread_disabled', 'thread_direct_unauthorized'];
+
 // Web-only scoped routes. The picker can only start an empty, daemon-bound Chat.
 function createThreadRpc({ client, authority } = {}) {
   if (!client || !authority?.isCurrent) throw new TypeError('Thread RPC dependencies required');
@@ -260,6 +273,26 @@ function createThreadRpc({ client, authority } = {}) {
       throw error;
     }
   }
+  // Rename, archive or replace the agent of one thread. A refusal is returned by its code alone.
+  async function change({ sender }, scope, payload) {
+    const fields = Object.hasOwn(CHANGES, payload?.type) && CHANGES[payload.type];
+    if (!fields || ![payload.thread_id, payload.request_id].every(present)
+      || Object.keys(payload).some(key => !['type', 'thread_id', 'request_id'].includes(key) && !Object.hasOwn(fields, key))
+      || Object.entries(fields).some(([key, valid]) => !valid(payload[key]))) throw new TypeError('Invalid thread change');
+    const { type, thread_id, request_id } = payload;
+    return scoped(sender, scope, async () => {
+      try {
+        // Closing or starting an agent can take longer than a read.
+        const reply = await client.sendCommand({ ...payload }, type, { rawResponse: true, requestId: request_id, timeoutMs: 30000,
+          beforeSend() { if (!current(sender, scope)) throw new Error('Thread scope unavailable'); } });
+        return { type: reply?.type, thread_id: reply?.thread_id, request_id };
+      } catch (error) {
+        if (error?.type !== type + '.error' || error.request_id !== request_id || DENIED.includes(error.error_code)
+          || !/^[a-z0-9_]{1,80}$/.test(error.error_code)) throw error;
+        return { type: error.type, thread_id, request_id, error_code: error.error_code };
+      }
+    });
+  }
   function validTimelineKey(key) {
     return key == null || decodeThreadTimelineKey(key) !== null;
   }
@@ -326,6 +359,6 @@ function createThreadRpc({ client, authority } = {}) {
     });
   }
   function invalidate(sender) { openings.delete(sender); shows.delete(sender); showEpoch.set(sender, (showEpoch.get(sender) || 0) + 1); }
-  return { list, show, timeline, threadSummary, threadSource, threadQuestion, reviewAnswer, checkins, homeResolve, homeHistory, status, statusV2, pending, append, spawn, start, startStatus, invalidate };
+  return { list, show, timeline, threadSummary, threadSource, threadQuestion, reviewAnswer, change, checkins, homeResolve, homeHistory, status, statusV2, pending, append, spawn, start, startStatus, invalidate };
 }
 module.exports = { createThreadRpc };

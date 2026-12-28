@@ -77,6 +77,14 @@ session, and the configured assistant cannot be renamed or deleted. Full screen
 and Leave full screen have different icons: arrows pointing out, and arrows
 pointing in.
 
+An open thread shows the same Rename and Delete in its header, and there they act on
+the thread. Delete archives it: the daemon finishes the thread, keeps its history
+and closes its agent only if the agent has no other work. A refusal names what is
+still open and leaves the thread and its draft as they were. Delete is hidden while
+the daemon does not advertise `archive_protocol: "thread_archive_v1"`. After a lost
+answer, Delete repeats the same request while the thread is unchanged. A thread that was
+reopened since gets a new one.
+
 A chat closed anywhere else (another client, the agent itself, or the daemon)
 leaves the screen too. Its card closes when the daemon's open inventory marks the
 chat closed, or when the chat drops out between two inventories on the same
