@@ -45,10 +45,11 @@ function createLocalThreadPairing({ profilePath, appRoot, operator, authorized, 
     clients.delete(sender);
     for (const [id, request] of requests) if (request.sender === sender) requests.delete(id);
   }
+  // The browser removes what it saved only for a pairing that ended, never because the daemon went away.
   function revoke(sender) {
-    const client = clients.get(sender);
+    const client = clients.get(sender), ended = !!client?.proof && store.ended(client.proof.namespace);
     invalidate(sender);
-    client?.disconnect();
+    client?.disconnect(ended);
   }
   function state(sender) {
     const client = clients.get(sender);

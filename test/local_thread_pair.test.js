@@ -110,7 +110,7 @@ for (const login of [false, true]) {
       assert.equal((await other.call('thread-ledger:list', scope.namespace)).error.code, 'thread_unavailable');
       const revoked = once(first.socket, 'close');
       stdin.write('unpair\n');
-      await revoked;
+      assert.equal((await revoked)[0], 4003);
       assert.equal((await other.call('thread-scope:get')).result, null);
     });
 }
@@ -143,7 +143,7 @@ function setup(t, { profilePath = privateProfile(t), tty = true, env = {} } = {}
     const headersDistinct = { host: [authority], origin: [origin], ...headers };
     pairing.attach(sender, { url, headersDistinct, headers: { origin: headersDistinct.origin[0] },
       socket: { localPort: 7795, localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', ...socket } },
-    () => { sender.closed = true; });
+    ended => { sender.closed = true; sender.ended = ended; });
     return { event, scope: () => pairing.get(event), challenge: () => pairing.challenge(event),
       prove: (key, issued) => pairing.prove(event, key.publicKey, key.sign(origin, issued.challenge), issued.enroll) };
   }
@@ -261,6 +261,30 @@ test('a revoked binding blocks late replies and retires idle sockets', async t =
   await assert.rejects(reply, /scope unavailable/);
   assert.equal(f.pairing.isCurrent(sender, namespace), false);
   assert.equal(sender.closed, true);
+  assert.equal(sender.ended, true);
+});
+
+test('a daemon that goes away or comes back ends the connection but not the pairing', async t => {
+  const f = setup(t), key = signingKey(), first = f.connect();
+  await f.command('pair ' + first.prove(key, first.challenge()).id);
+  const paired = () => { const page = f.connect(); assert.ok(page.prove(key, page.challenge())); return page; };
+  const { actor } = f.model;
+  for (const [change, undo] of [
+    [() => { f.model.actor = null; }, () => { f.model.actor = actor; }],
+    [() => { f.model.actor = { ...actor }; }, () => {}],
+    [() => { f.model.actor = { identity: 'd'.repeat(64) }; }, () => { f.model.actor = actor; }],
+    [() => fs.chmodSync(path.join(path.dirname(f.profilePath), 'thread-local-browser.v1.json'), 0o644),
+      () => fs.chmodSync(path.join(path.dirname(f.profilePath), 'thread-local-browser.v1.json'), 0o600)],
+  ]) {
+    const { sender } = paired().event;
+    change(); f.pairing.revalidate(); undo();
+    assert.equal(sender.closed, true);
+    assert.equal(sender.ended, false);
+  }
+  const { sender } = paired().event;
+  fs.unlinkSync(path.join(path.dirname(f.profilePath), 'thread-local-browser.v1.json'));
+  f.pairing.revalidate();
+  assert.equal(sender.ended, true);
 });
 
 test('changed daemon socket, unsafe files and aliases fail closed', async t => {

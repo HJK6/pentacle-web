@@ -81,11 +81,11 @@ confirm a pairing. Avoid terminal sharing and remote desktop access.
 To change browsers, finish any pending drafts, then type `unpair` in the
 local Web terminal. This closes the paired connections. Reload Web before
 pairing again. The next pairing uses fresh draft storage.
-Signing out this way, or losing the pairing because the credential was withdrawn,
-removes everything that account wrote and saved in each connected browser: drafts
-and unsent messages. A lost connection removes nothing. A browser that is closed or
-offline at that moment keeps its copy. Clear its site data for this address. What
-was already shown cannot be recalled. Changing installation, endpoint or operator
+`unpair` also removes everything the pairing wrote and saved in each connected browser:
+drafts and unsent messages. A lost connection or a credential that stops working
+removes nothing. A browser that is closed or offline at that moment keeps its copy.
+Clear its site data for this address. What was already shown cannot be recalled.
+Changing installation, endpoint or operator
 credential also prevents access to the old drafts. Keep the profile and its
 private directory intact across upgrades.
 
