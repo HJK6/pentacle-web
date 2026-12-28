@@ -1934,13 +1934,13 @@ test('registered chat covers the native time boundary and preserves the reading 
   assert.equal(body.scrollTop, 100);
 });
 
-test('registered chat fails closed on unsupported history and across a daemon reconnect', async t => {
+test('registered chat keeps its exchange through an unknown history error and closes it across a daemon reconnect', async t => {
   const s = await openExchange(t, after => after ? [] : [linkedAnswer, linkedInput]);
   const read = s.window.cc.threadTimeline;
   assert.deepEqual(chatWords(s), ['Which colour?', 'Navy.']);
   s.window.cc.threadTimeline = async () => ({ type: 'thread_ledger.error', error_code: 'unsupported' });
   await s.poll();
-  assert.deepEqual(chatWords(s), []);
+  assert.deepEqual(chatWords(s), ['Which colour?', 'Navy.']);
   s.window.cc.threadTimeline = read;
   await s.poll();
   assert.deepEqual(chatWords(s), ['Which colour?', 'Navy.']);

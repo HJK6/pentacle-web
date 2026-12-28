@@ -23,7 +23,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   let listBody = null, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
-  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null;
+  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, staleNote = null;
   const el = (tag, cls, text) => {
     const n = doc.createElement(tag);
     n.className = cls;
@@ -260,6 +260,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     historyChat.setScroll(attachTranscriptScroll?.(frame.inner, undefined, { counted: true }));
     historyChat.ledger(thread, false, thread.historyPosition);
     historyChat.setQuestions(questionController?.(), { threadId: thread.id, questions: thread.questions, review: thread.review, verify: summaryActions.verifyQuestion });
+    staleNote = el('p', 'threads-stale', 'Connection is slow. Trying again…'); staleNote.setAttribute('role', 'status');
+    staleNote.hidden = !thread.stale; frame.composerMount.before(staleNote);
     const compose = composerHost = frame.composerMount; compose.className += ' threads-compose';
     summaryView = mountThreadStatus(root, { head: frame.head, body: historyHost, ...summaryActions, onOlder: () => onOlder(thread.id) });
     summaryView.update(thread);
@@ -310,9 +312,11 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     },
     // Direct links and restored sources need not be in the attention list.
     // Start with a blank detail so no cached title or revoked composer carries over.
-    openChecked(id) {
-      threads = threads.filter(row => row.id !== id);
-      threads.push({ id, title: '' });
+    openChecked(id, keep = false) {
+      if (!keep) {
+        threads = threads.filter(row => row.id !== id);
+        threads.push({ id, title: '' });
+      }
       select(id);
     },
     open(id) {
@@ -332,6 +336,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
           detailSubtitle.hidden = !detailSubtitle.textContent;
         }
         if (filingOnly) return;
+        staleNote.hidden = !current.stale;
         summaryView?.setEnabled(!current.historyRevoked);
         summaryView?.update(current);
         showLinks(current);

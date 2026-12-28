@@ -9,6 +9,11 @@ const origin = row => row.subjectStream.startsWith('thread:') ? row.subjectStrea
 const independent = row => !row.mergedInto && row.id === row.canonicalThreadId;
 const homeEntry = (row, stream) => !!stream && row.subjectStream === stream && !stream.startsWith('thread:')
   && (row.subjectKind === 'publication' || row.subjectKind === 'operator_message');
+// Only these answers end access. A timeout, an overload, a lost connection or an unknown error says
+// nothing about it: what is shown stays, marked as stale, until the next read.
+const readDenied = value => ['thread_unavailable', 'thread_ledger_unauthorized', 'thread_not_found', 'thread_disabled',
+  'thread_public_read_unauthorized', 'thread_direct_unauthorized']
+  .includes(value?.code ?? value?.error_code);
 function createThreadReadCache() {
   const listeners = new Set(), pages = new Map(), pendingPages = new Map(), pageFloors = new Map();
   let list = null, listTicket = 0, resetTicket = 0, retired = false;
@@ -118,11 +123,11 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
   let historyEpoch = 0, revisionEpoch = 0, recheckThrough = null, recheckTimer = null;
   let historyShowTicket = 0, historyRevision = null;
   let nativeSince = null;
-  let sources = new Set(), historyHidden = false, unverifiedChat = null;
+  let sources = new Set(), historyHidden = false, unverifiedChat = null, routineCheck = false;
   let listSource = null, listTicket = 0, contextSource = null, factsShow = null, factsEpoch = 0;
   let listFilings = new Map(), filingShow = null;
   let initialPage = null, selectionTicket = 0, openingShow = false, cachedPosition = null, revalidation = null;
-  let loading = false, error = '', started = false, denied = false;
+  let loading = false, error = '', started = false, denied = false, stale = false, recheckAccess = false;
   filings.observeInventory(getInventory());
   const id = item => JSON.stringify([item.happenedAt, ...item.identity]);
   const compare = (a, b) => {
@@ -185,8 +190,10 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
   }
   // Keep the mounted range intact for one atomic replacement. Retire the
   // cache immediately so a second reader cannot reopen the old snapshot.
-  function recheckHistory(ticket, deniedSource = false, chat = null) {
+  // A routine check has no reason to doubt the rows. Without one they outlast a failed read.
+  function recheckHistory(ticket, deniedSource = false, chat = null, routine = false) {
     historyEpoch++;
+    routineCheck = routine && (!recheckThrough || routineCheck);
     unverifiedChat = chat && new Set(chat.map(id));
     extendRecheck((chat || entries).at(-1));
     retirePage(selected, ticket);
@@ -224,7 +231,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       nextKey: boundary?.cursor?.slice() ?? null, latestRequested, latestAccepted, loading, error: denied ? 'Thread unavailable' : error, started, denied,
       hasOlder: known && boundary?.state === 'more', timelineComplete: known && boundary?.state === 'finished',
       retryHistory: available && boundary?.state === 'unknown',
-      cachedPosition, historyHidden };
+      cachedPosition, historyHidden, stale: stale && !!selected && !denied };
   }
   const notify = (filingOnly = false) => onChange(state(), { filingOnly });
   function allowedList(reply, ticket) {
@@ -372,6 +379,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     notify();
   }
   function deselect() {
+    stale = recheckAccess = false;
     finishRecheck();
     clearFacts(); contextSource = null;
     filingShow = null;
@@ -379,6 +387,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     initialPage = null; latestAccepted = 0; loading = false; error = ''; started = false; denied = false; openingShow = false; cachedPosition = null; notify();
   }
   function invalidateSelection(retainSelection = false, ticket, notifyOwner = false) {
+    stale = recheckAccess = false;
     finishRecheck();
     // Invalidate in-flight show and timeline requests without choosing a
     // replacement. A later selection must start with a fresh show.
@@ -399,7 +408,11 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     filingShow = null;
     const pending = (async () => {
       let shown;
-      try { shown = await show(threadId); } catch (_) {}
+      try { shown = await show(threadId); } catch (failure) {
+        if (current === selectionEpoch && !denied && !readDenied(failure)) {
+          stale = recheckAccess = true; notify(); return;
+        }
+      }
       if (current !== selectionEpoch || ticket !== cache.listTicket || denied) return;
       if (!shown || shown.detail.mergedInto || (shown.detail.canonicalThreadId && shown.detail.canonicalThreadId !== threadId)
         || shown.detail.state === 'unregistered') invalidateSelection(false, ticket, true);
@@ -418,6 +431,8 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     let late = false;
     try {
       const reply = await request({ type: 'thread_ledger.thread.show', thread_id: threadId, include_context: true }, false, filingOnly);
+      // A thread that is no longer registered can be named by nothing but its ID.
+      if (reply?.thread_id === threadId && reply.state === 'unregistered' && !reply.title) throw { code: 'thread_not_found' };
       const detail = { ...readThreadContext(reply, threadId, getInventory()), state: reply.state ?? null,
         canonicalThreadId: reply.canonical_thread_id ?? null, mergedInto: reply.merged_into ?? null };
       if (current()) {
@@ -442,7 +457,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       }
       return { reply, detail, late };
     } catch (error) {
-      if (current()) {
+      if (current() && readDenied(error)) {
         filingShow = filings.observe(threadId, null, ticket, filingShow);
         filings.publish();
       }
@@ -462,6 +477,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
         response = result.response;
       } else response = await request({ type: 'thread_ledger.thread.list', overview: true, view: 'open_attention' }, passive);
       if (!current() || ticket < cache.listTicket) return;
+      if (readDenied(response)) throw response;
       if (ticket === cache.listTicket) {
         if (cache.list) onAccepted?.(cache.list.reply);
         return;
@@ -476,8 +492,12 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
         filings.publish(); onAccepted?.(reply);
         if (revalidation?.ticket === ticket) await revalidation.pending;
       }
-    } catch (_) {
-      if (current() && ticket >= cache.listTicket) {
+    } catch (failure) {
+      if (!current() || ticket < cache.listTicket) return;
+      if (!readDenied(failure)) {
+        // The confirmed list stays until a newer one arrives.
+        if (!cache.list && !selected) { error = 'List unavailable'; notify(); }
+      } else {
         for (const id of cache.list?.filings.keys() || []) filings.observe(id, null, ticket);
         cache.clear(ticket); filings.publish();
       }
@@ -525,12 +545,14 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       // the view reverses ledger order. Never derive it from displayed rows.
       boundary = rememberBoundary(cursor ? previous : null, page); started = true;
       if (latest !== null) { latestAccepted = latest; savePage(page, pageTicket); }
-    } catch (_) { if (epoch === selectionEpoch && history === historyEpoch && revision === revisionEpoch && previous === boundary) {
+    } catch (failure) { if (epoch === selectionEpoch && history === historyEpoch && revision === revisionEpoch && previous === boundary) {
       boundary = rememberBoundary(boundary);
-      if (contextSource?.chat) clearExchanges();
+      if (contextSource?.chat && readDenied(failure)) clearExchanges();
       if (replaceCached && (recheckThrough || recheckTimer !== null)) hideUnverified();
       if (factsTicket === factsEpoch) clearFacts();
-      if (!replaceCached) error = 'History unavailable';
+      // The newest page is read again by itself, an earlier one by its button.
+      if (!cursor && !readDenied(failure)) stale = true;
+      else if (!replaceCached) error = 'History unavailable';
     } }
     finally {
       finishPage();
@@ -548,6 +570,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     finishRecheck();
     const factsTicket = clearFacts(); contextSource = null; filingShow = null;
     selectionTicket = filings.begin();
+    stale = recheckAccess = false;
     selected = threadId; context = null; entries = []; initialPage = null; boundary = null; latestAccepted = 0;
     started = false; loading = false; denied = false; error = ''; openingShow = true; cachedPosition = null;
     const saved = cachedPage(threadId);
@@ -578,8 +601,9 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       notify();
       const pending = loadPage(epoch, !!saved); initialPage = pending;
       try { await pending; } finally { if (initialPage === pending) initialPage = null; }
-    } catch (_) { if (epoch === selectionEpoch && selected === threadId) {
+    } catch (failure) { if (epoch === selectionEpoch && selected === threadId) {
       openingShow = false;
+      if (!readDenied(failure)) { stale = true; notify(); return; }
       retirePage(threadId);
       clearFacts(); contextSource = null; context = null; entries = []; boundary = null; started = false; loading = false; cachedPosition = null;
       error = 'Thread unavailable'; notify();
@@ -604,7 +628,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       let shown = null;
       if (refreshShow || refreshFiling) {
         try { shown = await show(threadId, !refreshShow, true); } catch (_) {
-          if (current() && contextSource?.chat) clearExchanges();
+          if (current()) { stale = true; notify(); }
           if (refreshShow) return false;
         }
         if (!current()) return false;
@@ -615,7 +639,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       // Reuse the same replacement range and omission checks as a revision.
       if (contextSource?.chat && !recheckThrough) {
         const chat = entries.filter(row => homeEntry(row, contextSource.stream_id));
-        if (chat.length) recheckHistory(undefined, false, chat);
+        if (chat.length) recheckHistory(undefined, false, chat, true);
       }
       // Publish only a complete bridge between the latest and loaded windows.
       const unseen = new Set(entries.map(id)), fresh = [], cursors = new Set();
@@ -674,7 +698,9 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       latestAccepted = latest;
       savePage(firstPage, pageTicket);
       if (shown && refreshShow) acceptFacts(shown.reply, factsTicket);
+      if (shown || !(refreshShow || refreshFiling)) stale = false;
       error = ''; notify();
+      if (recheckAccess) { recheckAccess = false; revalidateFiltered(cache.listTicket); }
     } catch (failure) {
       // Retry a pending range on the next refresh. A timeout cannot
       // restore unverified rows or their cursor.
@@ -682,9 +708,12 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
         // A passive timeout alone supplies no reason to reopen a confirmed end.
         if (failure?.code !== 'thread_read_timeout' || boundary?.state !== 'finished')
           boundary = rememberBoundary(boundary);
-        if (contextSource?.chat) clearExchanges();
-        if (recheckThrough || recheckTimer !== null) hideUnverified();
-        if (!started) error = 'History unavailable';
+        if (contextSource?.chat && readDenied(failure)) clearExchanges();
+        // Rows that a change put in doubt wait out of sight.
+        if (unverifiedChat && routineCheck && !hasOtherThread() && !readDenied(failure)) cancelDeadline();
+        else if (recheckThrough || recheckTimer !== null) hideUnverified();
+        stale = !readDenied(failure);
+        if (!started && !stale) error = 'History unavailable';
         notify();
       }
     } finally { finishPage(); }
@@ -710,4 +739,4 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     rememberPosition: (id, position) => { if (ownsCache()) cache.rememberPosition(id, position); },
     destroy() { finishRecheck(); unsubscribe(); unsubscribeCache(); listEpoch++; selectionEpoch++; } };
 }
-module.exports = { createFixtureReadAdapter, createThreadReadCache, homeEntry };
+module.exports = { createFixtureReadAdapter, createThreadReadCache, homeEntry, readDenied };

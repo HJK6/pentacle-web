@@ -16,7 +16,7 @@ const SHOW = 'thread_ledger.thread.show', LIST = 'thread_ledger.thread.list', TI
 const flush = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
 const refusal = (type, error_code) => ({ type: type + '.error', error_code, error: 'Private detail' });
 
-async function open(t, { fail = {}, select = true } = {}) {
+async function open(t, { fail = {}, select = true, show = wire.show } = {}) {
   const dom = new JSDOM('<div id="host"></div>', { pretendToBeVisual: true }), env = dom.window, doc = env.document;
   installSharedChatView(env);
   env.indexedDB = fakeIndexedDB();
@@ -29,7 +29,7 @@ async function open(t, { fail = {}, select = true } = {}) {
     options.beforeSend(); reads.push(frame.type);
     if (fail[frame.type]) throw fail[frame.type];
     if (frame.type === LIST) return list;
-    if (frame.type === SHOW) return wire.show;
+    if (frame.type === SHOW) return show;
     if (frame.type === TIMELINE) return { has_more: false, ...wire.timeline };
     return { type: prefix + '.ok', request_id: options.requestId };
   } };
@@ -47,16 +47,17 @@ async function open(t, { fail = {}, select = true } = {}) {
     return new Promise((resolve, reject) => { waiting.set(++sequence, { resolve, reject });
       void bridge.handleMessage(socket, JSON.stringify({ id: sequence, method, args })); });
   } }, {});
-  const host = doc.querySelector('#host'), mount = createThreadPopover(cc), lost = [], revoked = [];
-  const control = mount(host, { env, onScopeLost: () => lost.push(true), onRevoke: (_handle, thread) => revoked.push(thread) });
+  const host = doc.querySelector('#host'), mount = createThreadPopover(cc), lost = [], revoked = [], bound = [];
+  const control = mount(host, { env, onScopeLost: () => lost.push(true), onRevoke: (_handle, thread) => revoked.push(thread),
+    onBinding: (_handle, _thread, chat) => bound.push(chat) });
   t.after(() => { control.destroy(); env.close(); });
   await flush();
   if (select) { host.querySelector('[aria-label="Open Existing"]').click(); await flush(); }
-  return { host, env, fail, reads, lost, revoked, timedOut, mount,
+  return { host, env, fail, reads, lost, revoked, bound, timedOut, mount,
     setList(value) { list = value; }, setScope(value) { scope = value; },
     text: () => host.textContent, note: () => host.querySelector('.threads-stale:not([hidden])')?.textContent ?? null,
     title: () => host.querySelector('.next-chat-title')?.textContent,
-    pauses: () => [...timers.values()].map(item => item.ms).filter(ms => ms >= 1000).sort((a, b) => a - b),
+    pauses: () => [...timers.values()].map(item => item.ms).filter(ms => ms >= 1000 && ms !== 30000), // Promise markers have their own 30 seconds.
     async poll() { for (const [key, item] of [...timers]) { timers.delete(key); await item.fn(); } await flush(); } };
 }
 const visible = s => {
@@ -89,6 +90,22 @@ for (const type of [TIMELINE, SHOW]) for (const [name, failure] of FAILURES) {
     assert.equal(s.note(), null);
   });
 }
+
+test('a thread with its own chat stays bound to it while reads fail, and a refusal ends that at once', async t => {
+  const chat = { stream_id: 'fixture:agent', generation: 'one' };
+  const s = await open(t, { show: { ...wire.show, chat, lead: chat, lead_qualifies: true } });
+  assert.deepEqual(s.bound.at(-1), chat);
+  for (const type of [TIMELINE, SHOW]) {
+    s.fail[type] = refusal(type, 'server_overloaded');
+    await s.poll(); await s.poll();
+    assert.deepEqual(s.bound.at(-1), chat); assert.equal(s.title(), 'Existing');
+    delete s.fail[type];
+    await s.poll();
+  }
+  s.fail[SHOW] = refusal(SHOW, 'thread_ledger_unauthorized');
+  await s.poll();
+  assert.equal(s.bound.at(-1), null); assert.deepEqual(s.revoked, [id]);
+});
 
 test('repeated failures pause longer and longer, and one good read returns to the usual pace', async t => {
   const s = await open(t), pauses = [];

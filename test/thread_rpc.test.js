@@ -182,7 +182,7 @@ test('only browsing requests open plus attention, audit readers still get the or
   assert.equal(Object.hasOwn(frames[1], 'view'), false);
 });
 
-test('only a local read deadline on the same authorized connection is transient', async t => {
+test('a failed read is an interruption for its current reader, and only a local deadline is a timeout', async t => {
   const client = new (require('../main/chat_stream_client').constructor)();
   const scope = 'a'.repeat(64), replies = [];
   let authorized = true, action;
@@ -207,8 +207,11 @@ test('only a local read deadline on the same authorized connection is transient'
   }
   assert.equal(await read(packet => queueMicrotask(() => client._handleCommandResponse({
     type: packet.type + '.error', request_id: packet.request_id, error: 'timed_out',
-  }))), 'thread_unavailable', 'daemon error is never a local deadline');
-  assert.equal(await read(() => { client._socketGeneration++; }), 'thread_unavailable');
+  }))), 'thread_read_interrupted', 'daemon error is never a local deadline');
+  assert.equal(await read(packet => queueMicrotask(() => client._handleCommandResponse({
+    type: packet.type + '.error', request_id: packet.request_id, error_code: 'thread_not_found', error: 'thread_not_found',
+  }))), 'thread_unavailable');
+  assert.equal(await read(() => { client._socketGeneration++; }), 'thread_read_interrupted');
   assert.equal(await read(() => { authorized = false; }), 'thread_unavailable');
   authorized = true;
   assert.equal(await read(), 'thread_read_timeout');

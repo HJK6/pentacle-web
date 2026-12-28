@@ -9,7 +9,7 @@ const { createThreadSummarySession } = require('./thread_summary_session');
 const { decodeThreadSource, sourceKey } = require('../../pentacle-chat-core/src/services/threadSummary.ts');
 const { readRolling, createReviewActions } = require('./thread_review');
 const { mountThreads } = require('./threads');
-const { createFixtureReadAdapter, homeEntry } = require('./thread_read_session');
+const { createFixtureReadAdapter, homeEntry, readDenied } = require('./thread_read_session');
 const { threadMarks } = require('../../pentacle-chat-core/src/services/threadMarks.ts');
 const { openThreadIndexedStore } = require('./thread_indexed_store');
 const { createThreadOutbox } = require('./thread_outbox');
@@ -23,11 +23,6 @@ const { threadOpeningView } = require('./thread_opening');
 const { replyRoute } = require('./assistant_thread_labels');
 const { renderLedgerDelivery } = require('./chat');
 
-// The web bridge deliberately collapses rejected scoped RPCs to
-// thread_unavailable. This includes denials whose daemon detail is private.
-const readDenied = value => ['thread_unavailable', 'thread_ledger_unauthorized', 'thread_not_found', 'thread_disabled',
-  'thread_public_read_unauthorized', 'thread_direct_unauthorized']
-  .includes(value?.code ?? value?.error_code);
 const bindingPair = value => [value?.stream_id, value?.generation];
 const filingBindingKey = show => show && JSON.stringify([show.state, bindingPair(show.lead), bindingPair(show.chat),
   bindingPair(show.append_target ?? show.lead), show.lead_qualifies]);
@@ -131,7 +126,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       isCompactSource: source => compactSources.has(JSON.stringify(sourceKey(source))),
       isChatSource: source => chatStream !== null && source.subject_stream === chatStream,
       ...(native && { exchanges, homeStream: lastShow?.stream_id }),
-      timelineStarted: state.started, timelineComplete: state.timelineComplete, timelineLoading: state.loading, timelineError: !!state.error,
+      timelineStarted: state.started, timelineComplete: state.timelineComplete, timelineLoading: state.loading, timelineError: !!state.error || (state.stale && !state.started),
       waiting: overview?.waiting === true || ids.length > 0,
       questions: questionRows.filter(row => (!state.historyHidden || row.origin_thread_id === state.selected)
         && ids.includes(row.question_id) && questionRows.filter(q => q.question_id === row.question_id).length === 1)
@@ -400,19 +395,31 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     const epoch = refreshEpoch;
     refreshTimer = env.setTimeout(() => refreshBrowse(epoch), 5000);
   }
+  // Reads that fail are repeated after 5, 10, 20, 40 and then every 60 seconds.
+  let failures = 0;
+  async function retryOpening(threadId, epoch) {
+    let failed;
+    try { failed = !await cc.threadShow(namespace, threadId, 'composite_v2', 'refresh'); }
+    catch (error) { failed = !readDenied(error); }
+    // An answer, also a refusal, opens the thread the ordinary way.
+    if (!failed && !disposed && epoch === refreshEpoch && boundary.current().threadId === threadId) view.openChecked(threadId, true);
+  }
   function scheduleRefresh(threadId, epoch) {
     if (disposed || epoch !== refreshEpoch || boundary.current().threadId !== threadId) return;
+    failures = session.snapshot().stale ? failures + 1 : 0;
     refreshTimer = env.setTimeout(async () => {
       refreshTimer = null;
       if (disposed || epoch !== refreshEpoch || boundary.current().threadId !== threadId) return;
       try {
+        const { stale, context } = session.snapshot();
+        if (stale && !context) { await retryOpening(threadId, epoch); return; }
         // The manual-change composer already rechecks show in its serialized
         // status refresh. Reuse that reading while it still owns the route.
         const refreshed = await session.refreshLatest({ refreshShow: native, refreshFiling: !change || selectionLocked });
         if (disposed || epoch !== refreshEpoch || refreshed === false) return;
         await activeComposer?.refreshStatuses?.();
       } catch (_) {} finally { scheduleRefresh(threadId, epoch); }
-    }, 5000);
+    }, Math.min(60000, 5000 * 2 ** Math.max(0, failures - 1)));
   }
   // The combined source keeps its selection, but no longer owns a history or
   // composer. Passive shows cannot grant a send or replace a different route.
@@ -495,6 +502,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   }
   async function checkScope(detached = false) {
     const value = await cc.threadScopeGet();
+    // An answer that did not come in time says nothing about the account.
+    if (value === undefined) throw Object.assign(new Error('Thread read interrupted'), { code: 'thread_read_interrupted' });
     if ((!detached && disposed) || !value || value.namespace !== namespace || value.connectionGeneration !== initial.connectionGeneration
       || (!detached && (boundary.current().scope !== namespace || boundary.current().connectionGeneration !== initial.connectionGeneration))) {
       loseScope();
@@ -691,8 +700,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
           revokeHistory(now.threadId);
         let currentScope = null;
         try { currentScope = await cc.threadScopeGet(); } catch (_) {}
-        if (!currentScope || currentScope.namespace !== namespace
-          || currentScope.connectionGeneration !== initial.connectionGeneration) loseScope();
+        if (currentScope !== undefined && (!currentScope || currentScope.namespace !== namespace
+          || currentScope.connectionGeneration !== initial.connectionGeneration)) loseScope();
       }
       throw error;
     }
@@ -733,7 +742,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       canLink: state.context && selectionRecord && opening.canLink(),
       history: native ? state.history.filter(row => !homeEntry(row, lastShow?.stream_id)) : state.history,
       sends, latestAccepted: state.latestAccepted,
-      historyError: !!state.error && !combined,
+      historyError: !!state.error && !combined, stale: state.stale,
       historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
     }), { filingOnly });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);

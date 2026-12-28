@@ -204,21 +204,24 @@ test('a registered conversation never reopens linked content from a cached page 
   assert.deepEqual(reader.snapshot().history, []);
 });
 
-test('a failed reread of an older page withdraws the entire registered exchange until it is verified again', async t => {
-  let failed = false;
+test('a failed reread of an older page keeps the registered exchange, and a refusal withdraws it', async t => {
+  let failed = null;
   const reader = exchangeReader(t, after => {
     if (!after) return [wire.timeline.entries[4]];
-    if (failed) throw new Error('unavailable');
+    if (failed) throw failed;
     return after === '2' ? [wire.timeline.entries[5]] : [];
   });
   await reader.select(wire.show.thread_id);
   await reader.loadOlder();
   const ids = () => reader.snapshot().history.map(row => row.subjectId);
   assert.deepEqual(ids(), ['1', '2']);
-  failed = true;
+  failed = new Error('unavailable');
+  await reader.refreshLatest({ refreshShow: true });
+  assert.deepEqual(ids(), ['1', '2']); assert.equal(reader.snapshot().stale, true);
+  failed = { code: 'thread_not_found' };
   await reader.refreshLatest({ refreshShow: true });
   assert.deepEqual(ids(), []);
-  failed = false;
+  failed = null;
   await reader.refreshLatest({ refreshShow: true });
   assert.deepEqual(ids(), ['1', '2']);
 });
