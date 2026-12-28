@@ -59,7 +59,7 @@ function createThreadChat({ namespace, store, cc }) {
       const prior = await tx.get(bindingKey(id));
       if (!show) return { native: !!prior || !!reply?.chat, chat: null };
       if (!Object.hasOwn(show, 'chat')) {
-        if (leadsByThread(show) && show.state === 'open' && show.append_protocol === 'composite_v2') return { native: false, chat: null };
+        if (leadsByThread(show) && show.state === 'open' && show.append_protocol === 'composite_v2') return { native: false, chat: null, prior };
         const native = !!prior && show.state === 'open';
         const lead = show.lead;
         const route = (show.append_protocol === 'composite_v1' && same(lead, show.append_target))

@@ -1372,7 +1372,7 @@ summary.thread-event-head::-webkit-details-marker{display:none}
 .thread-replace button:disabled{opacity:.4;cursor:default}
 .thread-replace-button{color:var(--dim)}
 .thread-replace-picker{width:min(calc(100vw - 32px),524px);max-height:min(calc(100dvh - 32px),760px);margin:auto;padding:0;overflow:auto;border:0;border-radius:22px;background:var(--float);box-shadow:0 0 0 1px var(--line-strong),0 24px 80px var(--shade-pop);color:var(--text)}
-.thread-replace-picker::backdrop{background:rgb(0 0 0/.55)}
+.thread-replace-picker::backdrop{background:var(--shade-pop)}
 .thread-replace-picker .page.setup{min-height:0;padding:24px 28px 28px}
 .thread-replace-picker .shead p{margin:8px 0 0;color:var(--dim);font-size:13px}
 .thread-replace-body{min-height:120px;text-align:center}.thread-replace-body:not(:has(.page)){padding:52px 28px;color:var(--dim)}

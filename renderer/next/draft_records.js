@@ -1,5 +1,7 @@
 'use strict';
 
+const { createDraftClaim } = require('./draft_claim');
+
 const ATTACHMENT_LIMIT = 5;
 const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 const ATTACHMENT_MIMES = new Set(['image/jpeg', 'image/png']);
@@ -78,6 +80,7 @@ function createDraftPictures(env) {
   return {
     get items() { return items; },
     reading: () => items.some(item => item.reading),
+    shown: () => views.size > 0,
     watch(view) {
       views.add(view);
       return () => views.delete(view);
@@ -159,9 +162,16 @@ function draftRecord(drafts, key, env) {
   if (typeof record.text !== 'string') record.text = '';
   if (!Number.isSafeInteger(record.version)) record.version = 0;
   record.pictures ??= createDraftPictures(env);
+  // A remount shares the draft record while its first send still uploads or
+  // checks registration.
+  record.claim ??= createDraftClaim();
   drafts.set(key, record);
   return record;
 }
+
+// A thread keeps its draft when another agent takes over, so no agent is part of the key.
+const threadDraftKey = id => JSON.stringify(['thread-chat', id]);
+const isThreadDraft = key => key.startsWith('["thread-chat",');
 
 // The drafts of the agent chats, by the account that wrote them. Only a name from the host
 // changes the account. What was written before the first one goes to it as it is.
@@ -173,8 +183,16 @@ function createAccountDrafts() {
     get: key => drafts.get(key),
     set: (key, record) => drafts.set(key, record),
     watch(box) { boxes.add(box); return () => boxes.delete(box); },
-    // Native thread composers share their stream's Chat box. Remove only
-    // thread edits until the same account has been verified again.
+    // A draft that goes on in another composer. One that is being sent stays, and one in an open box
+    // unless that box closes for it.
+    take(key, closing = false) {
+      const record = drafts.get(key);
+      if (!record || record.claim?.held || (record.pictures?.shown() && !closing)) return null;
+      drafts.delete(key);
+      for (const box of [...boxes]) box();
+      return record;
+    },
+    // Remove only thread edits until the same account has been verified again.
     suspendThreads(namespace, revoked, owns) {
       const held = new Map();
       for (const [key, record] of drafts) {
@@ -205,4 +223,4 @@ function createAccountDrafts() {
   };
 }
 
-module.exports = { createDraftPictures, pagePictures, discardPagePictures, draftRecord, createAccountDrafts };
+module.exports = { threadDraftKey, isThreadDraft, createDraftPictures, pagePictures, discardPagePictures, draftRecord, createAccountDrafts };

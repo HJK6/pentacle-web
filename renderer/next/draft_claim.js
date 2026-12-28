@@ -14,6 +14,7 @@ function createDraftClaim() {
       return () => { if (held === mine) { held = null; settle(); } };
     },
     settled: () => held || Promise.resolve(),
+    get held() { return !!held; },
   };
 }
 module.exports = { createDraftClaim, ALREADY_SENDING, DRAFT_CHANGED };

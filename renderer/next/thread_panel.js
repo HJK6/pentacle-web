@@ -10,7 +10,7 @@ const { decodeThreadSource, sourceKey } = require('../../pentacle-chat-core/src/
 const { readRolling, createReviewActions } = require('./thread_review');
 const { mountThreads } = require('./threads');
 const { createThreadManage, canArchive, shownLead } = require('./thread_manage');
-const { createThreadReplace, rerouted } = require('./thread_replace');
+const { createThreadReplace, leadsByThread, rerouted } = require('./thread_replace');
 const { createFixtureReadAdapter, homeEntry, readDenied, scopeLost, retryPause } = require('./thread_read_session');
 const { threadMarks } = require('../../pentacle-chat-core/src/services/threadMarks.ts');
 const { openThreadIndexedStore } = require('./thread_indexed_store');
@@ -19,7 +19,7 @@ const { createThreadActions } = require('./thread_actions');
 const { hydrateDesignPreviews } = require('./design_links');
 const { promiseMarkers } = require('./promise_markers');
 const { createThreadDraftQueue } = require('./thread_draft_queue');
-const { pagePictures } = require('./draft_records');
+const { pagePictures, threadDraftKey } = require('./draft_records');
 const { createThreadChat } = require('./thread_chat');
 const { threadOpeningView } = require('./thread_opening');
 const { replyRoute } = require('./assistant_thread_labels');
@@ -56,7 +56,7 @@ function exactThreadQuestion(reply, requestId, threadId, candidate) {
     ? question : null;
 }
 
-async function mountThreadPanel(host, { cc, boundary, questionController, reviewAttempts = new Map(), archives, carryDraft = {}, replaceView, env = host.ownerDocument.defaultView,
+async function mountThreadPanel(host, { cc, boundary, questionController, reviewAttempts = new Map(), archives, threadDrafts, replaceView, env = host.ownerDocument.defaultView,
   leadChange = () => ({ name: 'A new agent' }),
   icons, initialThreadId, switchFrom, onFullScreen, onNavigate, onBinding, onFiling, onRevoke, onSummary, onQuestion, jumpNativeSource, onSwitch, attachTranscriptScroll, onClose = () => {}, onScopeLost = () => {}, openStore = openThreadIndexedStore, filingsFor, browseStateFor,
   getInventory = () => ({}), subscribeInventory = () => () => {}, recorderOptions, addressedRoute, addressedVoice, addressedScope, addressedConversation, onDelivery, onDeliveryStates = () => {}, cacheFor, ownsCache, readList, markLinks = () => {} } = {}) {
@@ -305,34 +305,15 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     onChange(id) { if (!disposed && session && boundary.current().threadId === id) refresh(session.snapshot()); },
     refresh: async id => { if (!disposed && boundary.current().threadId === id) await session.refreshFiling(); } });
   // The show that the open conversation was built on. Another agent needs another conversation.
-  let routeShow = null, reopening = false;
+  let routeShow = null;
   // Returns true when the conversation is opened anew instead of taking this show.
   function followReplacement(id, show) {
     if (addressedRoute || !show || show.thread_id !== id) return false;
     if (replace.observe(id, show) && session.snapshot().context) refresh(session.snapshot());
     if (!rerouted(routeShow, show)) { routeShow = show; return false; }
     // A recording belongs to its composer. Look again with the next show.
-    if (!reopening && !activeComposer?.recording?.()) void reopen(id, show);
+    if (!activeComposer?.recording?.()) view.reopen(id);
     return true;
-  }
-  async function reopen(id, show) {
-    reopening = true;
-    try {
-      const chat = show.chat || null, prior = routeShow.chat || null;
-      if (chat && !prior) {
-        await activeComposer?.dispose();
-        const draft = await draftQueue.load(id, draftOutbox);
-        if (carryDraft.toChat?.(id, chat, draft.text || '', pagePictures(env, namespace, id))) await draftQueue.save(id, '', undefined, []);
-      } else if (prior && !chat) {
-        const words = carryDraft.fromChat?.(id, prior, pagePictures(env, namespace, id));
-        if (words) {
-          const draft = await draftQueue.load(id, draftOutbox);
-          await draftQueue.save(id, [draft.text, words].filter(Boolean).join('\n'), draft.resumeId, draft.attachments);
-        }
-      }
-    } catch (_) { /* The words stay where they were written. */ }
-    finally { reopening = false; }
-    if (!disposed && boundary.current().threadId === id) view.reopen(id);
   }
   const summaryActions = {
     verifyQuestion, verifyPending, sendReview: reviews.send,
@@ -586,6 +567,44 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   } };
   const draftOutbox = createThreadOutbox({ store: detachedStore, scope: namespace, clientId: 'web-profile' });
   const draftQueue = createThreadDraftQueue({ namespace, outbox: draftOutbox });
+  // The agent's own chat and the thread itself keep the words of a thread in their own place. At every opening
+  // the composer that takes messages now gets what lies in the other place or still under an agent.
+  // A plain change of lead moves nothing: there the words come back only by choice.
+  let placedFace = null, placing = Promise.resolve(), chatDraft = null, formerChat;
+  function placeDraft(id, face, lead) {
+    if (!threadDrafts || addressedRoute || placedFace === face) return placing;
+    placedFace = face;
+    return placing = placing.then(() => gatherDraft(id, face, lead)).catch(() => { /* The words stay where they were written. */ });
+  }
+  async function gatherDraft(id, face, lead) {
+    const key = threadDraftKey(id), [to, from] = face === 'thread' ? [id, key] : [key, id];
+    const [kept, rest] = await Promise.all([to, from].map(place => draftQueue.load(place, draftOutbox)));
+    const pictures = pagePictures(env, namespace, to), left = pagePictures(env, namespace, from);
+    let text = kept.text || '', images = kept.attachments || [];
+    if (face !== 'change') {
+      const former = new Set(session.snapshot().history.filter(row => row.subjectKind === 'direct_reply').map(row => row.author)).add(formerChat);
+      former.delete(lead); former.delete(undefined);
+      const agents = threadDrafts.take(namespace, lead, [...former], face === 'chat');
+      const words = [rest.text, ...agents.map(draft => draft.text)].filter(Boolean);
+      for (const source of [left, ...agents.map(draft => draft.pictures)]) {
+        const { items } = source;
+        pictures.adopt(items); source.drop(items, true);
+      }
+      if (words.length || rest.attachments) {
+        text = [text, ...words].filter(Boolean).join('\n'); images = [...images, ...rest.attachments || []];
+        // The other place gives its words up only once they are kept here.
+        await draftQueue.save(to, text, undefined, images)
+          .then(() => (rest.text || rest.attachments) && draftQueue.save(from, '')).catch(() => {});
+      }
+    }
+    if (face === 'thread') return;
+    pictures.restore(images);
+    chatDraft = threadDrafts.open(namespace, id, { text, pictures, save() {
+      const { version } = this;
+      draftQueue.save(key, this.text, undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version)
+        .catch(() => { /* The queue keeps the words for this page. */ });
+    } });
+  }
   const chat = createThreadChat({ namespace, store: scopedStore, cc });
   let native = false, change = null;
   const currentChange = () => change && leadChange(boundary.current().threadId, change);
@@ -675,6 +694,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
           return active.threadId === payload.thread_id && active.selectionGeneration === selection.selectionGeneration
             && factsTicket === factsShowEpoch && filingTicket === filingBindingTicket;
         });
+        if (selected) formerChat = binding.prior?.stream_id;
+        if (selected && binding.chat) await placeDraft(payload.thread_id, 'chat', binding.chat.stream_id);
+        else if (selected && binding.change) await placeDraft(payload.thread_id, 'change');
         const current = boundary.current();
         if (!disposed && current.threadId === payload.thread_id && current.selectionGeneration === selection.selectionGeneration
           && !(factsAcceptedShow && factsAcceptedShow.ticket > factsTicket)) {
@@ -864,6 +886,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
         } });
       const selectedState = session.snapshot();
       const composerThread = selectedState.error && !selectedState.context ? { ...thread, title: 'Thread unavailable' } : thread;
+      if (lastShow && leadsByThread(lastShow)) await placeDraft(threadId, 'thread', shownLead(lastShow)?.stream_id);
       const mounted = await conversation.composeLedger(hostNode, { thread: composerThread, outbox, draftQueue, actions, env, pictures: pagePictures(env, namespace, threadId), recorderOptions, confirmationReads, latestRead,
         leadChange: change ? currentChange : null, transcriptHost: addressedVoice,
         recordEnabled: selectionRecord, cc: media, mediaEnabled: selectionRecord && lastShow?.media_protocol === 'thread_media_v1',
@@ -930,7 +953,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       factsShowEpoch++; factsAcceptedShow = null;
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
       boundary.select(id); lastShow = null; clearSummary(id);
-      routeShow = null;
+      routeShow = null; placedFace = null;
       if (!id) { session.deselect(); selectedReady = Promise.resolve(); return; }
       const epoch = refreshEpoch;
       const cached = session.hasCachedPage(id);
@@ -963,7 +986,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       destroy() {
         if (disposed) return; disposed = true; stopRefresh(); opening.dispose(); boundary.invalidate();
         session.destroy(); clearSummary();
-        return Promise.resolve(view.destroy()).catch(() => {}).then(() => draftQueue.close()).finally(() => store.close());
+        return Promise.resolve(view.destroy()).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).finally(() => store.close());
       } };
   }
   view = mountThreads(host, { summaryActions, replaceView: replaceView && { ...replaceView, media, recorderOptions }, questionController, browseState: browseStateFor?.(initial), icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose, opening: opening.node, onLink: opening.setSource, conversation: {
@@ -1038,7 +1061,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     session.destroy();
     clearSummary();
     const cleanup = view.destroy();
-    return Promise.resolve(cleanup).catch(() => {}).then(() => draftQueue.close()).finally(() => store.close());
+    return Promise.resolve(cleanup).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).finally(() => store.close());
   } };
 }
 module.exports = { mountThreadPanel };

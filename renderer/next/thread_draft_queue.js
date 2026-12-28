@@ -44,7 +44,8 @@ function createThreadDraftQueue({ namespace, outbox } = {}) {
     }
   }
   const claim = threadId => item(threadId).claim;
-  async function close() { await Promise.allSettled([...own]); outbox.invalidate(); }
+  // A message still on its way takes its words out of the draft when it leaves.
+  async function close(sending) { await sending; await Promise.allSettled([...own]); outbox.invalidate(); }
   return { save, load, claim, close };
 }
 // Detach revoked edits without cancelling an already accepted store write.

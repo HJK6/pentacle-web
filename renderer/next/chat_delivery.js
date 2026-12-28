@@ -227,7 +227,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
           await getShow(thread.id);
           if (!usable() || sending || input.value || composer.snapshot().attachmentCount || version !== draftVersion
             || leadChange()?.text !== transition.text) return;
-          composer.setText(transition.text); changed(); restore.remove(); input.focus();
+          composer.setText(transition.text); changed(); transition.restored?.(); restore.remove(); input.focus();
         } catch (_) {
           if (readable()) { intentError = 'Could not restore draft. Reopen the thread.'; announce(); }
         } finally { restoring = false; release?.(); if (readable()) update(); }
