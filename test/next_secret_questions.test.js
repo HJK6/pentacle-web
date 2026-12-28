@@ -197,11 +197,14 @@ test('Save sends the values with secret.put only, then the card reads Saved, Sav
   const password = canary();
   s.type(s.field('user'), user);
   s.type(s.field('password'), password);
+  // The fixture hides the receipt after 30 ms. Keep both expiry checks
+  // fixed while the save settles, even if the event loop is busy.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   s.save().click();
   await flush();
   assert.deepEqual(s.puts, [{ question_id: 'q-secret-login', values: { user, password } }]);
   assert.equal(s.resolves.length, 0, 'the values never go through notification.resolve');
-  await until(() => s.$('#card .next-question-sent-label'));
+  assert.ok(s.$('#card .next-question-sent-label'));
   assert.equal(s.$('#card .next-question-sent-label').textContent, 'Saved');
   assert.equal(s.$('#card .next-question-sent-answer').textContent, 'Saved as portal/bids');
   const page = s.document.body.innerHTML;
