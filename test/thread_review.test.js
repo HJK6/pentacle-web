@@ -291,3 +291,58 @@ test('finished chat rechecks the exact open question before delivery', async t =
     list.remove();
   }
 });
+
+const utc = '2026-12-29T17:00:00.000000Z';
+function localTime(t) {
+  const saved = process.env.TZ;
+  process.env.TZ = 'America/Chicago';
+  t.after(() => { if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved; });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T14:00:00Z') });
+}
+
+test('thread local time on a hold with a deadline', async t => {
+  localTime(t);
+  const { state, get, click } = await panel(t);
+  state.threads.find(thread => thread.thread_id === 'hold').rolling.hold.until = utc;
+  await click('[data-thread-id="hold"]');
+  assert.equal(get('.threads-review-hold span').textContent, 'On hold until 11:00 AM CST');
+});
+
+test('thread local time on a return proposal', async t => {
+  localTime(t);
+  const { state, get, click } = await panel(t);
+  state.threads.find(thread => thread.thread_id === 'return').rolling.proposal.due_at = utc;
+  await click('[data-thread-id="return"]');
+  assert.equal(get('.threads-review-date').textContent, 'Return 11:00 AM CST');
+});
+
+for (const [field, selector, expected] of [
+  ['summary', 'strong', 'Meet at 11:00 AM CST'],
+  ['next', 'span:last-child', 'Next · Meet at 11:00 AM CST'],
+]) {
+  test('thread local time in recap ' + field, async t => {
+    localTime(t);
+    const { state, get, click } = await panel(t);
+    state.threads.find(thread => thread.thread_id === 'ordinary').rolling.recap = {
+      revision: 'one', summary: 'Ready', owner: '', next: '', sources: wire.timeline.entries.slice(0, 1),
+      [field]: 'Meet at 17:00 UTC',
+    };
+    await click('[data-thread-id="ordinary"]');
+    assert.equal(get('.thread-recap ' + selector).textContent, expected);
+  });
+}
+
+test('thread local time in the pending list title', async t => {
+  localTime(t);
+  const { state, get, click } = await panel(t);
+  state.threads.find(thread => thread.thread_id === 'return').rolling.proposal.reason = 'Meet at ' + utc;
+  await state.panel.refreshReview();
+  await click(pending);
+  assert.equal(get(select('q-return') + ' .threads-preview').textContent, 'Meet at 11:00 AM CST');
+});
+
+test('a hold without a deadline stays undated', async t => {
+  const { get, click } = await panel(t);
+  await click('[data-thread-id="hold"]');
+  assert.equal(get('.threads-review-hold span').textContent, 'On hold');
+});

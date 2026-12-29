@@ -1,7 +1,7 @@
 'use strict';
 
 const { setLaneHue } = require('./thread_filing');
-const { localizeUtcInText } = require('../../pentacle-chat-core/src/services/utcProse.ts');
+const { utcLocalizer } = require('../../pentacle-chat-core/src/services/utcProse.ts');
 
 function add(host, tag, cls, label) {
   const node = host.ownerDocument.createElement(tag);
@@ -24,18 +24,19 @@ function mountThreadDecision(host, controller, context) {
   const { threadId, review, threadScope } = context;
   if (!review) return controller.mountCards(host, context);
   const { proposal, hold, notice, back, sendReview, recap } = review;
+  const localize = utcLocalizer(new Date().toISOString());
   if (recap) {
     const note = add(host, 'section', 'thread-recap');
     add(note, 'small', '', 'Recap');
-    add(note, 'strong', '', localizeUtcInText(recap.summary));
+    add(note, 'strong', '', localize(recap.summary));
     if (recap.owner) add(note, 'span', '', 'Owner · ' + recap.owner);
-    if (recap.next) add(note, 'span', '', 'Next · ' + localizeUtcInText(recap.next));
+    if (recap.next) add(note, 'span', '', 'Next · ' + localize(recap.next));
   }
   if (back) button(host, 'threads-review-link', '‹ All pending', back);
   if (notice) add(host, 'p', 'threads-review-notice', notice).setAttribute('role', 'status');
   if (hold) {
     const line = add(host, 'div', 'threads-review-hold');
-    add(line, 'span', '', hold.until ? localizeUtcInText('On hold until ' + hold.until) : 'On hold');
+    add(line, 'span', '', hold.until ? localize('On hold until ' + hold.until) : 'On hold');
     const release = button(line, 'threads-review-link', 'Release hold', async () => {
       release.disabled = true;
       try { await sendReview(threadId, hold, null, () => threadScope.active); }
@@ -52,7 +53,7 @@ function mountThreadDecision(host, controller, context) {
         add(info, 'span', '', preview.link_count + (preview.link_count === 1 ? ' link' : ' links')
           + (preview.released_lead ? ' · Lead released: ' + preview.released_lead.stream_id : ''));
       }
-      if (kind === 'defer') add(host, 'p', 'threads-review-date', localizeUtcInText('Return ' + proposal.due_at));
+      if (kind === 'defer') add(host, 'p', 'threads-review-date', localize('Return ' + proposal.due_at));
       Object.assign(context, { proposal, sendReview });
     }
     const cards = add(host, 'div', 'threads-decision');
@@ -115,6 +116,7 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
     const signature = JSON.stringify([active?.id, notice, needs.length, items.map(item => [item.id, item.title,
       item.notificationId, item.revisionId, item.proposal, item.thread.id, item.thread.title, item.thread.threadState, item.thread.hue, item.thread.mark])]);
     if (prior === signature) return;
+    const localize = utcLocalizer(new Date().toISOString());
     const top = prior ? body.scrollTop : browseState.pendingTop || 0;
     const focus = list.contains(doc.activeElement) ? controller.captureFocus?.() : null;
     const nextKey = active && !active.proposal ? JSON.stringify([active.thread.id, active.thread.threadState,
@@ -150,7 +152,7 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
         select.append(glyph);
         const words = add(select, 'span', 'threads-row-body');
         add(words, 'strong', '', thread.title);
-        add(words, 'span', 'threads-preview', localizeUtcInText(title));
+        add(words, 'span', 'threads-preview', localize(title));
         const link = button(row, 'threads-review-link', 'Open chat ›', () => onThread(thread.id, id));
         link.setAttribute('aria-label', 'Open ' + thread.title + ' in chat');
         if (item !== active) continue;
