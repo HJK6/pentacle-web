@@ -1795,7 +1795,7 @@ test('removing an image during upload cannot send the changed draft or the old p
   finish(uploaded); await flush();
   assert.equal(page.calls(appendV2).length, 0);
   assert.equal(page.input.value, 'Caption');
-  assert.match(page.doc.body.textContent, /Draft changed/);
+  assert.match(page.doc.body.textContent, /Not sent/);
 });
 
 test('linked first send keeps the original source and image across a lost reply', async t => {
@@ -3362,10 +3362,10 @@ test('Back during a held thread send leaves one claim, the words and one later S
   assert.equal(page.doc.querySelectorAll('.voice-host').length, 1);
   assert.equal(box(page).value, 'say it once');
   page.button('Send').click(); await flush();
-  assert.match(page.doc.querySelector('.composer-host').textContent, /A message is already sending\. Please wait\./);
+  assert.match(page.doc.querySelector('.composer-host').textContent, /Sending/);
   assert.equal(page.calls(appendV2).length, 0);
   first(); await flush(); await flush();
-  assert.doesNotMatch(page.doc.querySelector('.composer-host').textContent, /already sending/, 'the notice ends with the abandoned send');
+  assert.doesNotMatch(page.doc.querySelector('.composer-host').textContent, /Sending/, 'the notice ends with the abandoned send');
   assert.equal(page.calls(appendV2).length, 0); assert.equal(box(page).value, 'say it once');
   page.button('Send').click(); await flush(); await flush();
   assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['say it once']);
@@ -3667,7 +3667,7 @@ test('a picture-only Send from a second box does not replace the words of the fi
   const send = async () => { second.querySelector('[data-next-send]').click(); await by.rest(); };
   await send();
   assert.deepEqual([by.sent(page), second.querySelector('[data-next-message]').value, second.querySelector('[role=alert]').textContent],
-    [[], 'words of the first box', 'Draft changed. Check your message and send again.']);
+    [[], 'words of the first box', 'Not sent']);
   await send();
   assert.deepEqual(by.sent(page), [['words of the first box', 'a.png']]);
 });

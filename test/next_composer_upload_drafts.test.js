@@ -150,19 +150,21 @@ test('a refused upload sends nothing and keeps the words and picture in their ch
   assert.deepEqual([p.text(), p.pictures()], ['keep me', 1]);
 });
 
-test('without an account the box warns before Send and throughout the upload', async t => {
+test('without an account the browser asks before a reload that would lose the upload', async t => {
   const p = page(t);
   await p.open('fixture:a');
   p.type('keep this');
   await p.attach();
-  const warning = 'Reloading during upload will lose this message.';
-  assert.equal(p.status(), warning);
+  const asks = () => { const event = new p.window.Event('beforeunload', { cancelable: true }); p.window.dispatchEvent(event); return event.defaultPrevented; };
+  assert.equal(asks(), true);
   p.send();
   await until(() => p.uploads.length === 1, 'the upload');
-  assert.equal(p.status(), warning);
+  assert.equal(asks(), true);
+  assert.equal(p.status(), 'Uploading');
   p.uploads[0]({ ok: true, blob_sha: 'a'.repeat(64) });
   await until(() => p.sends.length === 1, 'the send');
   assert.equal(p.status(), '');
+  assert.equal(asks(), false);
   assert.equal(p.sends[0].length, 3, 'no stored request identity');
 });
 
@@ -181,7 +183,7 @@ test('without an account a queued file holds the next send across a remount', as
   p.send();
   await flush();
   assert.equal(p.uploads.length, 1);
-  assert.equal(p.status(), 'Still sending');
+  assert.equal(p.status(), 'Sending');
   p.settle();
   p.send();
   await until(() => p.uploads.length === 2, 'second upload after acceptance');

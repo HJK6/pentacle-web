@@ -6,17 +6,15 @@ const {
   uploadVoiceBlob,
   MAX_DURATION_S,
 } = require('../web_voice');
-const { ALREADY_SENDING, DRAFT_CHANGED } = require('./draft_claim');
+const { ALREADY_SENDING, DRAFT_CHANGED, NOT_SENT } = require('./draft_claim');
 const { draftRecord } = require('./draft_records');
 const documents = require('./composer_documents');
 
 const MAX_TEXTAREA_HEIGHT = 160;
 const VOICE_SAMPLE_MS = 70;
-const HIDDEN_START = 'Recording did not start because the page was hidden.';
+const HIDDEN_START = 'Recording did not start';
 const VOICE_VISIBLE_BARS = 110;
 const VOICE_BUBBLE_BARS = 22;
-const IMAGES_LOADING = 'Wait for the images to finish loading before sending.';
-const FILES_LOADING = 'Wait for the files to finish loading before sending.';
 
 let captureOwner = null;
 let voiceRequest = 0;
@@ -220,9 +218,7 @@ function mountComposer({
       || voicePhase === 'sending' || voicePhase === 'cancelling'
       || !env.isSecureContext || typeof env.navigator?.mediaDevices?.getUserMedia !== 'function';
     if (!scoped) sendButton.disabled = draftOnly || sendPending || !!draft.waits;
-    const warn = draft.warnOnReload && pictures.items.some(item => !item.saved);
-    upload.textContent = draft.waits && (hasText || hasAttachments) ? 'Still sending'
-      : warn ? 'Reloading during upload will lose this message.' : uploading ? 'Uploading' : '';
+    upload.textContent = draft.waits && (hasText || hasAttachments) ? 'Sending' : uploading || pictures.reading() ? 'Uploading' : '';
     upload.hidden = !upload.textContent;
   }
 
@@ -286,7 +282,7 @@ function mountComposer({
   }
 
   function checkAccount(own) {
-    if (drafts.get(key) !== own) throw new Error('The account changed. Check your message and send again.');
+    if (drafts.get(key) !== own) throw new Error(NOT_SENT);
   }
 
   async function uploadItems(items, own) {
@@ -311,7 +307,7 @@ function mountComposer({
     if (disposed || draftOnly) return;
     if (scoped) {
       if (sendButton.disabled || sendPending) return;
-      if (pictures.reading()) { setError(IMAGES_LOADING); return; }
+      if (pictures.reading()) return;
       if (!pictures.items.length) {
         if (input.value.trim()) await submitText(input.value);
         return;
@@ -327,7 +323,7 @@ function mountComposer({
         if (disposed || version !== draft.version || images.some(item => !pictures.items.includes(item))) throw new Error(DRAFT_CHANGED);
         const saved = await submitMedia(input.value, { attachments }, undefined,
           message => pictures.carry(images, message), release);
-        if (!saved) throw new Error('Could not save the images. Check the thread and try again.');
+        if (!saved) return; // The thread has said so itself.
       } catch (reason) {
         setError(reason.message || 'Image upload failed.');
       } finally { release(); sendPending = false; }
@@ -335,10 +331,7 @@ function mountComposer({
     }
     const stream = currentStreamId();
     const literal = input.value;
-    if (!sendPending && pictures.reading()) {
-      setError(pictures.items.some(item => item.reading && documents.isDocument(item)) ? FILES_LOADING : IMAGES_LOADING);
-      return;
-    }
+    if (pictures.reading()) return;
     const attachments = pictures.items.slice(), own = draft;
     const refuse = message => own === draft ? setError(message) : own.pictures.say(message);
     if (sendPending || draft.waits || (!literal.trim() && !attachments.length)) return;
@@ -389,11 +382,11 @@ function mountComposer({
       checkAccount(own);
       if (generation && !chatStore.getState().sessions?.some(row =>
         row.stream_id === stream && row.session_generation === generation && !row.closed && !row.closed_at && row.status !== 'closed'))
-        throw new Error(registered ? 'The thread’s agent changed.' : 'The chat session changed. Check the conversation before sending.');
+        throw new Error(NOT_SENT);
       optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered: {
         verify: registered.verify,
         onAdmitted: admitted,
-        onRefused(error) { refuse(error?.message || 'Couldn’t verify the thread’s agent. Your draft is saved.'); finish(); },
+        onRefused(error) { refuse(error?.message || NOT_SENT); finish(); },
       } }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
         : chatStore.sendTurn(stream, text, descriptors, ...(kept?.request ? [{ identity: { requestId: kept.request } }] : []));
       if (!optimisticId) throw new Error('Chat send failed.');
@@ -547,7 +540,7 @@ function mountComposer({
     if (state.status === 'failed') {
       const detail = document.createElement('span');
       detail.className = 'next-voice-error';
-      detail.textContent = state.error || 'Voice send failed.';
+      detail.textContent = state.error || '';
       const retry = makeButton(document, 'next-voice-retry', 'Retry voice message', 'nextVoiceRetry');
       retry.textContent = 'Retry';
       retry.addEventListener('click', () => { if (!pendingReply || pendingReply.connected()) void pendingTake?.run(); });
@@ -720,8 +713,7 @@ function mountComposer({
       });
       voicePhase = 'sending';
       micButton.disabled = true;
-      const held = reply && (reply.refused ? 'Thread reply unavailable.' : reply.connected() ? '' : 'Not connected.');
-      if (held) { renderPendingBubble({ ...pending, status: 'failed', error: held }, interrupted); return; }
+      if (reply && (reply.refused || !reply.connected())) { renderPendingBubble({ ...pending, status: 'failed' }, interrupted); return; }
       await pendingTake.run();
       const result = pendingTake?.snapshot?.();
       if (result?.status === 'failed') renderPendingBubble(result, interrupted);
@@ -806,6 +798,10 @@ function mountComposer({
     if (remove && attachmentTray.contains(remove)) removeAttachment(remove.dataset.attachmentId || '');
   });
   on(micButton, 'click', () => { void startVoice(); });
+  // Without a store for this account an upload is lost with the page, so the browser asks first.
+  on(env, 'beforeunload', event => {
+    if (draft.warnOnReload && pictures.items.some(item => !item.saved)) event.preventDefault();
+  });
 
   renderAttachments();
   fitInput();

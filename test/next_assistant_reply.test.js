@@ -501,8 +501,8 @@ for (const route of ROUTES) {
       const s = await shell(t, { route, capabilities });
       const box = s.type('Draft in Home');
       await s.reply();
-      assert.equal(s.title(), 'Thread reply unavailable');
-      assert.equal(s.notice(), 'Thread unavailable. Your draft is saved.');
+      assert.equal(s.title(), 'Thread unavailable');
+      assert.equal(s.notice(), '', 'the label says it');
       assert.equal(s.box(), box);
       assert.equal(box.value, 'Draft in Home');
       s.button('send').click();
@@ -534,7 +534,7 @@ test('protected Home: Cancel after a refused tap keeps the draft and clears the 
   const s = await shell(t, { capabilities: { thread_home_v2: true, protected_home_v1: true } });
   const box = s.type('Keep these words');
   await s.reply();
-  assert.equal(s.title(), 'Thread reply unavailable');
+  assert.equal(s.title(), 'Thread unavailable');
   s.$('[aria-label="Cancel thread reply"]').click();
   assert.equal(s.label(), null);
   assert.equal(s.notice(), '');
@@ -651,7 +651,7 @@ test('flag: a change of the lead or a short disconnect does not lock the label, 
   other.disconnect();
   other.state.namespace = 'c'.repeat(64);
   other.reconnect();
-  await eventually(() => other.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => other.title() === 'Thread unavailable', 'locked label');
   await settle();
   assert.equal(other.box().value, '', 'the words left with their account');
   other.disconnect();
@@ -701,12 +701,12 @@ test('flag: a change while the label is open locks it and keeps the words', asyn
   s.type('Words stay');
   s.sessions[0].capabilities = {};
   s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   assert.equal(s.box().value, 'Words stay');
   s.button('send').click();
   await settle();
   assert.equal(s.left(), 0);
-  assert.equal(s.notice(), 'Thread unavailable. Your draft is saved.');
+  assert.equal(s.notice(), '', 'the label says it');
   s.$('[aria-label="Cancel thread reply"]').click();
   assert.equal(s.notice(), '');
   assert.equal(s.box().value, 'Words stay');
@@ -721,7 +721,7 @@ for (const route of ROUTES) test(`${route}: the flag that appears while the labe
   s.type('For the direct way');
   s.sessions[0].capabilities = { home_direct_reply_v1: true };
   s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   await settle();
   assert.equal(s.left(), 0);
   s.$('[aria-label="Cancel thread reply"]').click();
@@ -781,7 +781,7 @@ test('flag: a voice reply whose flag is gone stays with Retry and takes no other
   await eventually(() => words, 'transcription started');
   s.sessions[0].capabilities = {};
   s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   words({ ok: true, text: 'spoken words' });
   await eventually(() => s.$('[data-next-voice-retry]'), 'Retry');
   assert.equal(s.left(), 0);
@@ -802,14 +802,14 @@ test('flag: a locked label starts no recording, a discarded one keeps the label'
   assert.equal(s.title(), 'Reply in Existing');
   s.sessions[0].capabilities = {};
   s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   s.button('mic').click();
   await settle();
   assert.equal(s.$('[data-next-voice-send]'), null);
   assert.equal(s.left() + s.commits.length, 0);
 });
 
-const OFFLINE = 'Not connected. Try again when the connection is back.';
+const OFFLINE = 'Not sent';
 const LOST = () => Object.assign(new Error('pentacle web host connection lost'), { code: 'pentacle_web_host_connection_lost', webEpoch: 1 });
 const otherAccount = s => { s.disconnect(); s.state.namespace = 'c'.repeat(64); s.reconnect(); };
 const askQuestion = s => {
@@ -904,11 +904,11 @@ test('flag: a recording under a locked label is not sent and stays with Retry an
   await s.reply();
   await s.record();
   otherAccount(s);
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   await settle();
   s.$('[data-next-voice-send]').click();
   const retry = await eventually(() => s.$('[data-next-voice-retry]'), 'Retry');
-  assert.equal(s.$('.next-voice-error').textContent, 'Thread reply unavailable.');
+  assert.equal(s.$('.next-voice-error').textContent, '');
   retry.click();
   await eventually(() => s.$('[data-next-voice-retry]'), 'still the wrong account');
   assert.equal(s.commits.length + s.uploads.length + s.left(), 0);
@@ -923,7 +923,7 @@ test('flag: a label locked during a recording sends it only with Retry, also whe
   await s.reply();
   await s.record();
   s.sessions[0].capabilities = {}; s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   s.sessions[0].capabilities = { ...DIRECT.capabilities }; s.inventory();
   await settle();
   s.$('[data-next-voice-send]').click();
@@ -956,12 +956,12 @@ test('flag: a picture whose upload ends after the account changed stays with its
   s.button('send').click();
   await eventually(() => uploaded, 'upload started');
   otherAccount(s);
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   await settle();
   uploaded({ ok: true, blob_sha: 'a'.repeat(64) }); await settle();
   assert.deepEqual([s.left(), s.rows(HOME)], [0, []]);
   assert.doesNotMatch(homeText(s), /Account one/);
-  assert.equal(s.title(), 'Thread reply unavailable', 'nothing got through');
+  assert.equal(s.title(), 'Thread unavailable', 'nothing got through');
   await asAccount(s, ONE);
   assert.deepEqual(draftNow(s), ['Account one', 1]);
 });
@@ -1088,7 +1088,7 @@ test('flag: a reply already sees the session list as not current when a card hea
   field.remove = () => { s.button('send').click(); notices.push(s.notice()); remove.call(field); };
   s.disconnect();
   assert.deepEqual(notices, [OFFLINE], 'the tap is refused at once');
-  assert.match(pane.textContent, /^Connection lost\./);
+  assert.ok(pane.querySelector('.next-ring')); assert.equal(pane.textContent, '');
   await settle();
   assert.equal(s.rows(HOME).length + s.left(), 0);
   assert.equal(s.title(), 'Reply in Existing');
@@ -1150,10 +1150,10 @@ test('flag: a tap without a connection leaves nothing behind for a service witho
   await settle();
   s.sessions[0].capabilities = {};
   s.reconnect();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   await settle(); await settle();
   assert.equal(s.rows(HOME).length + s.left(), 0);
-  assert.equal(s.notice(), 'Thread unavailable. Your draft is saved.');
+  assert.equal(s.notice(), '', 'the label says it');
   assert.equal(s.box().value, 'Waiting for the connection');
 });
 
@@ -1315,12 +1315,12 @@ for (const more of [false, true]) test(`flag: a locked label ${more ? 'with newe
   await s.voice();
   await eventually(() => words, 'transcription started');
   s.sessions[0].capabilities = {}; s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   words({ ok: true, text: 'spoken words' });
   await eventually(() => s.$('[data-next-voice-retry]'), 'Retry');
   s.sessions[0].capabilities = { ...DIRECT.capabilities }; s.inventory();
   await settle();
-  assert.equal(s.title(), 'Thread reply unavailable', 'the flag alone does not open it again');
+  assert.equal(s.title(), 'Thread unavailable', 'the flag alone does not open it again');
   if (more) s.type('Newer');
   s.$('[data-next-voice-retry]').click();
   await eventually(() => s.left() === 1, 'sent');
@@ -1339,7 +1339,7 @@ test('flag: a locked label stays while its message failed and closes when Retry 
   s.button('send').click();
   await eventually(() => uploaded, 'upload started');
   s.sessions[0].capabilities = {}; s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   uploaded({ ok: true, blob_sha: 'a'.repeat(64) });
   await eventually(() => s.rows(HOME)[0]?.status === 'failed', 'failed row');
   await settle();
@@ -1360,12 +1360,12 @@ test('flag: a discarded message does not close its locked label', async t => {
   s.button('send').click();
   await eventually(() => uploaded, 'upload started');
   s.sessions[0].capabilities = {}; s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   uploaded({ ok: true, blob_sha: 'a'.repeat(64) });
   (await eventually(() => s.$('[data-pane=assistant] .slot-chat-send-discard'), 'discard')).click();
   await settle();
   assert.equal(s.rows(HOME).length, 0);
-  assert.equal(s.title(), 'Thread reply unavailable');
+  assert.equal(s.title(), 'Thread unavailable');
 });
 
 // On a phone-wide page the assistant chat leaves when another page opens.
@@ -1485,13 +1485,13 @@ test('flag: Reply on another line while the flag is gone keeps a held reply reco
   await s.reply();
   await s.record();
   s.sessions[0].capabilities = {}; s.inventory();
-  await eventually(() => s.title() === 'Thread reply unavailable', 'locked label');
+  await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   s.$('[data-next-voice-send]').click();
   await eventually(() => s.$('[data-next-voice-retry]'), 'held');
   await settle();
   await tapReply(s, OTHER);
   assert.equal(s.notice(), RECORDING);
-  assert.equal(s.title(), 'Thread reply unavailable', 'no new label');
+  assert.equal(s.title(), 'Thread unavailable', 'no new label');
   assert.ok(s.$('[data-next-voice-retry]'));
   s.sessions[0].capabilities = { ...DIRECT.capabilities }; s.inventory();
   await settle();
@@ -1664,7 +1664,7 @@ test('a reply to a thread is refused as soon as the page knows another account',
   await s.reply();
   s.type('Reply of one');
   s.state.namespace = TWO; s.halfMinute(); await settle();
-  assert.equal(s.title(), 'Thread reply unavailable');
+  assert.equal(s.title(), 'Thread unavailable');
   assert.deepEqual([...s.window.document.querySelectorAll('textarea')].filter(node => node.value), []);
 });
 
@@ -1742,7 +1742,7 @@ test('a message whose upload ends under another account is not sent and stays wi
   uploaded({ ok: true, blob_sha: 'a'.repeat(64) }); await settle();
   assert.deepEqual([s.sends.map(call => call.text), draftNow(s), alert()], [['Words of two'], ['More of two', 0], '']);
   await asAccount(s, ONE);
-  assert.deepEqual([draftNow(s), alert()], [['Words of one', 1], 'The account changed. Check your message and send again.']);
+  assert.deepEqual([draftNow(s), alert()], [['Words of one', 1], 'Not sent']);
 });
 
 test('a second picture is not uploaded once the page knows another account', async t => {
@@ -1788,9 +1788,9 @@ test('flag: a reply whose upload ends under another account stays with its own a
   assert.deepEqual([s.left(), s.rows(HOME), draftNow(s)], [0, [], ['Words of two', 0]], 'nothing of the first account in the chat');
   await asAccount(s, ONE);
   const alert = s.$('[data-pane=assistant] .composer-host [role=alert]').textContent;
-  assert.deepEqual([draftNow(s), alert], [['Reply of one', 1], 'The account changed. Check your message and send again.']);
+  assert.deepEqual([draftNow(s), alert], [['Reply of one', 1], 'Not sent']);
   s.button('send').click(); await settle();
-  assert.deepEqual([s.left(), s.title()], [0, 'Thread reply unavailable'], 'Send waits until the label is closed');
+  assert.deepEqual([s.left(), s.title()], [0, 'Thread unavailable'], 'Send waits until the label is closed');
   s.window.cc.chatUploadBlob = async () => ({ ok: true, blob_sha: 'a'.repeat(64) });
   s.$('[aria-label="Cancel thread reply"]').click(); await settle();
   s.button('send').click();

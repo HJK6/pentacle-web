@@ -13,16 +13,18 @@ function randomId(env, prefix) {
   return uuid ? `${prefix}-${uuid}` : `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+const cannotRead = noun => `Can’t read this ${noun}`;
+
 function readFileAsDataBase64(file, env, noun = 'image') {
   const Reader = env.FileReader || globalThis.FileReader;
-  if (!Reader) return Promise.reject(new Error(noun === 'file' ? 'File reading is unavailable in this browser.' : 'Image reading is unavailable in this browser.'));
+  if (!Reader) return Promise.reject(new Error(cannotRead(noun)));
   return new Promise((resolve, reject) => {
     const reader = new Reader();
     reader.onload = () => {
       const value = String(reader.result || '');
       resolve(value.includes(',') ? value.slice(value.indexOf(',') + 1) : value);
     };
-    reader.onerror = () => reject(reader.error || new Error(`Failed to read ${noun}.`));
+    reader.onerror = () => reject(new Error(cannotRead(noun)));
     reader.readAsDataURL(file);
   });
 }
@@ -65,14 +67,14 @@ function createDraftPictures(env) {
   }
   async function read(item, file) {
     let timer;
-    const document = isDocument(item), noun = document ? 'file' : 'image', unread = `This ${noun} could not be read.`;
+    const document = isDocument(item), noun = document ? 'file' : 'image', unread = cannotRead(noun);
     try {
       const [dataBase64, { width, height }] = await Promise.race([
         Promise.all([readFileAsDataBase64(file, env, noun), document ? {} : readImageDimensions(item.previewUrl, env)]),
         new Promise((_, reject) => { timer = globalThis.setTimeout(() => reject(new Error(unread)), READ_LIMIT_MS); }),
       ]);
       if ((!document && (!width || !height)) || decodedBase64Length(dataBase64) !== item.bytes)
-        throw new Error(document ? unread : 'This JPEG or PNG image could not be decoded.');
+        throw new Error(unread);
       Object.assign(item, { dataBase64, width, height, reading: false });
       if (items.includes(item)) changed();
     } catch (reason) {
@@ -102,9 +104,9 @@ function createDraftPictures(env) {
         const names = left.filter(file => (file.moved ? 'moved' : file.unsure ? 'unsure' : 'lost') === kind).map(file => file.name);
         return names.length ? `${names.join(', ')} ${names.length > 1 ? many : one}` : '';
       };
-      return [said('moved', 'was not moved. A thread takes pictures only.', 'were not moved. A thread takes pictures only.'),
-        said('lost', 'was not sent. Please attach it again.', 'were not sent. Please attach them again.'),
-        said('unsure', 'may have been sent. Look in the chat before you send it again.', 'may have been sent. Look in the chat before you send them again.')].filter(Boolean).join(' ');
+      return [said('moved', 'was not moved', 'were not moved'),
+        said('lost', 'was not sent', 'were not sent'),
+        said('unsure', 'may have been sent', 'may have been sent')].filter(Boolean).join(' · ');
     },
     // What a new page would miss: after Send also the files that are only on this page.
     missing: () => [...left, ...(tried ? items.filter(item => !item.saved).map(item => ({ name: item.name })) : [])],
@@ -135,10 +137,10 @@ function createDraftPictures(env) {
       const accepted = selected.filter(file => file && (typeOf(file) || ATTACHMENT_MIMES.has(String(file.type || '').toLowerCase())));
       let problem = accepted.length === selected.length ? '' : offered ? UNSUPPORTED_TYPE : 'Only JPEG and PNG image attachments are supported.';
       for (const file of accepted) {
-        if (items.length >= limit) { problem = `At most ${limit} ${offered ? 'files' : 'images'} can be attached.`; break; }
+        if (items.length >= limit) { problem = `At most ${limit} ${offered ? 'files' : 'images'}`; break; }
         const bytes = Number(file.size), type = typeOf(file);
         if (!bytes || !Number.isSafeInteger(bytes) || bytes > ATTACHMENT_MAX_BYTES) {
-          problem = bytes ? `Each ${type ? 'file' : 'image'} must be 25 MiB or smaller.` : `Empty ${type ? 'files' : 'images'} cannot be attached.`;
+          problem = bytes ? `At most 25 MiB for each ${type ? 'file' : 'image'}` : `This ${type ? 'file' : 'image'} is empty`;
           continue;
         }
         if (type) {

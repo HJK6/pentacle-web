@@ -39,8 +39,8 @@ function mounted(t) {
   const chat = mountChat(host);
   t.after(() => { chat.destroy(); env.close(); });
   const lines = () => [...host.querySelectorAll('.thread-event-line')];
-  const read = line => ({ label: line.querySelector('small').textContent, mark: line.querySelector('.thread-event-mark').textContent,
-    title: line.querySelector('b').textContent, number: line.querySelector('.thread-event-number').textContent });
+  const read = line => ({ label: line.querySelector('small')?.textContent ?? line.querySelector('.thread-event-mark').getAttribute('aria-label'), mark: line.querySelector('.thread-event-mark').textContent,
+    title: line.querySelector('b').textContent, number: line.classList.contains('is-decision') ? 'P' + line.dataset.sequence : '' });
   const under = line => {
     let node = line.previousElementSibling;
     while (node.classList.contains('thread-event-line')) node = node.previousElementSibling;
@@ -60,6 +60,7 @@ test('a check reads after its source as Met or Open with its mark and full words
     { label: 'Open', mark: '○', title: long, number: '' },
   ]);
   const line = view.lines()[1];
+  assert.doesNotMatch(view.host.textContent, /P4|Met|Open/, 'the mark says it, and no internal number shows');
   line.querySelector('summary').click();
   assert.equal(line.querySelector('.thread-event-words').textContent, 'The whole of message 1, in his words.');
   view.chat.updateSummary(held({ checks: [check(9, 1)], events: [decision(4, 1)] }));

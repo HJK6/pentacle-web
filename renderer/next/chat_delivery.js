@@ -4,7 +4,7 @@
 const { createThreadRecordRecovery } = require('./thread_record_recovery');
 const { threadMedia, closedDecision } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
 const { mountDeliveryRow, mountDeliveryWorking } = require('./delivery_controls');
-const { ALREADY_SENDING, DRAFT_CHANGED } = require('./draft_claim');
+const { ALREADY_SENDING, DRAFT_CHANGED, NOT_SENT } = require('./draft_claim');
 const { createDraftPictures } = require('./draft_records');
 
 async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, actions, makeIntent, getShow, isCurrent, isCurrentRead = isCurrent,
@@ -66,7 +66,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   let voiceHandoff;
   let statusChecks = new Map(), recoveryRevision = 0;
   function announce() {
-    status.textContent = waiting ? ALREADY_SENDING : sending ? 'Sending' : '';
+    status.textContent = failed ? NOT_SENT : waiting || sending ? ALREADY_SENDING : '';
   }
   const usable = () => !disposed && isCurrent() === true;
   const readable = () => !disposed && isCurrentRead() === true;

@@ -258,7 +258,7 @@ test('Target State 6: attachment validation rejects unsupported, empty, oversize
     set src(_value) { queueMicrotask(() => this.onerror()); }
   };
   await select(new u.dom.window.File([new Uint8Array([1, 2, 3])], 'bad.png', { type: 'image/png' }));
-  assert.match(u.document.querySelector('.next-composer-error').textContent, /could not be decoded/);
+  assert.match(u.document.querySelector('.next-composer-error').textContent, /Can’t read this image/);
   assert.equal(u.document.querySelector('[data-attachment-id]'), null);
   assert.equal(u.calls.some(call => call.type === 'chatUploadBlob'), false);
 });
@@ -425,12 +425,12 @@ test('a voice reply discarded while it waits for the connection is never sent', 
 });
 
 test('registered draft refusal keeps the input and sends no ordinary turn', async t => {
-  const u = fixture(t, { registered: { verify: async () => { throw new Error('The thread’s agent changed.'); } } });
+  const u = fixture(t, { registered: { verify: async () => { throw new Error('Not sent'); } } });
   u.input.value = 'stay in this thread'; u.input.dispatchEvent(new u.dom.window.Event('input')); u.send.click();
   await flush(); await flush();
   assert.equal(u.calls.filter(row => row.type === 'sendTurn').length, 0);
   assert.equal(u.input.value, 'stay in this thread');
-  assert.match(u.document.querySelector('[role="alert"]').textContent, /thread’s agent changed/);
+  assert.match(u.document.querySelector('[role="alert"]').textContent, /Not sent/);
 });
 
 test('one registered draft claim survives Back and reopen until admission, without clearing a new edit', async t => {
@@ -482,7 +482,7 @@ test('an ordinary Chat draft sends once when Send is pressed again after Back an
   assert.equal(u.sent().length, 1);
   assert.deepEqual(u.sent()[0].args.slice(0, 2), ['fixture:chat', 'with a photo']);
   assert.equal(u.calls.filter(row => row.type === 'chatUploadBlob').length, 1, 'the second press starts no second upload');
-  assert.equal(notice, 'A message is already sending. Please wait.');
+  assert.equal(notice, 'Sending');
   assert.equal(u.input.value, ''); assert.equal(u.photos(), 0);
   assert.equal(u.document.querySelector('[role="alert"]').hidden, true, 'the notice ends with the send');
 });
@@ -527,8 +527,8 @@ test('a refusal after admission says why and does not release a newer send', asy
   const { registered } = turns()[0].args[3];
   registered.onAdmitted();
   write('second'); await waitFor(() => hold, 'the second verification');
-  registered.onRefused(new Error('The thread’s agent changed.'));
-  assert.match(u.document.querySelector('#host').textContent, /The thread’s agent changed\./);
+  registered.onRefused(new Error('Not sent'));
+  assert.match(u.document.querySelector('#host').textContent, /Not sent/);
   u.send.click(); await flush(); await flush();
   assert.equal(verified, 2, 'the second send is still the only one under way');
   hold(); await waitFor(() => turns().length === 2, 'the second send');
@@ -599,7 +599,7 @@ test('Send waits until every picture is read', async t => {
   u.input.value = 'with both'; u.input.dispatchEvent(new u.dom.window.Event('input'));
   pictures.pick('one.png'); pictures.pick('two.png'); await pictures.finish();
   u.send.click(); await flush();
-  assert.equal(u.document.querySelector('[role="alert"]').textContent, 'Wait for the images to finish loading before sending.');
+  assert.equal(u.document.querySelector('[role="alert"]').textContent, '');
   assert.equal(u.calls.length, 0);
   await pictures.finish(); u.send.click();
   await waitFor(() => u.calls.some(call => call.type === 'sendTurn'), 'the message');
@@ -617,9 +617,9 @@ test('a picture that is never read leaves after a minute and says so, the rest o
     drafts: u.drafts, cc: u.cc, chatStore: u.chatStore, env: u.env, recorder: u.recorder });
   t.after(() => back.dispose());
   const state = () => [u.input.value, pictures.names(), u.document.querySelector('[role="alert"]').textContent];
-  assert.deepEqual(state(), ['words', ['one.png'], 'This image could not be read.']);
+  assert.deepEqual(state(), ['words', ['one.png'], 'Can’t read this image']);
   await pictures.finish();
-  assert.deepEqual(state(), ['words', ['one.png'], 'This image could not be read.'], 'a late result changes nothing');
+  assert.deepEqual(state(), ['words', ['one.png'], 'Can’t read this image'], 'a late result changes nothing');
   u.send.click(); await waitFor(() => u.calls.some(call => call.type === 'sendTurn'), 'the message');
   assert.deepEqual(u.calls.find(call => call.type === 'sendTurn').args[2].map(item => item.name), ['one.png']);
 });
@@ -682,5 +682,5 @@ test('a reply whose account changes while it is checked uploads nothing and goes
   assert.equal(u.document.querySelector('[data-next-upload]').hidden, true, 'the box of the other account shows no upload');
   drafts.name('first');
   assert.deepEqual([u.input.value, pictures.names()], ['words of one', ['one.png']]);
-  assert.equal(u.document.querySelector('[role="alert"]').textContent, 'The account changed. Check your message and send again.');
+  assert.equal(u.document.querySelector('[role="alert"]').textContent, 'Not sent');
 });

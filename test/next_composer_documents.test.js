@@ -212,14 +212,14 @@ test('each refusal has its own message', async t => {
   await u.select({ name: 'notes', size: 10, type: 'text/plain' });
   assert.equal(u.error, 'This file type cannot be attached.', 'no extension, no type');
   await u.select(u.file([], 'empty.txt', 'text/plain'));
-  assert.equal(u.error, 'Empty files cannot be attached.');
+  assert.equal(u.error, 'This file is empty');
   await u.select({ name: 'huge.zip', size: 25 * 1024 * 1024 + 1, type: 'application/zip' });
-  assert.equal(u.error, 'Each file must be 25 MiB or smaller.');
+  assert.equal(u.error, 'At most 25 MiB for each file');
   assert.equal(u.chips().length, 0);
   await u.select(...['a', 'b', 'c', 'd', 'e'].map(name => u.file([`made-up ${name}`], `${name}.txt`)));
   await waitFor(() => u.chips().length === 5, 'five chips');
   await u.select(u.file(['made-up f'], 'f.txt'));
-  assert.equal(u.error, 'At most 5 files can be attached.');
+  assert.equal(u.error, 'At most 5 files');
   assert.equal(u.chips().length, 5);
   assert.equal(u.calls.some(call => call.type === 'chatUploadBlob'), false);
 });
@@ -230,7 +230,7 @@ test('images and documents together count to five', async t => {
   await u.select(u.file([new Uint8Array([1, 2, 3, 4])], 'one.png', 'image/png'), u.file([new Uint8Array([5, 6, 7, 8])], 'two.png', 'image/png'));
   await waitFor(() => u.chips().length === 5, 'five mixed chips');
   await u.select(u.file([new Uint8Array([9, 9, 9, 9])], 'three.png', 'image/png'));
-  assert.equal(u.error, 'At most 5 files can be attached.');
+  assert.equal(u.error, 'At most 5 files');
 });
 
 test('a mixed send uploads the image as today and the document with its purpose and name', async t => {
@@ -387,7 +387,7 @@ test('an account change during a document upload sends nothing and keeps the doc
   assert.equal(u.chips().length, 0);
   drafts.name('first');
   assert.equal(u.chips().length, 1);
-  assert.equal(u.error, 'The account changed. Check your message and send again.');
+  assert.equal(u.error, 'Not sent');
 });
 
 test('a document that is still being read holds the send back', async t => {
@@ -396,7 +396,8 @@ test('a document that is still being read holds the send back', async t => {
   u.dom.window.FileReader.prototype.readAsDataURL = function (file) { start = () => read.call(this, file); };
   await u.select(u.file(['made-up plan body'], 'plan.pdf'));
   u.write('see attached'); u.send.click();
-  assert.equal(u.error, 'Wait for the files to finish loading before sending.');
+  assert.equal(u.error, '');
+  assert.equal(u.dom.window.document.querySelector('.next-upload').textContent, 'Uploading');
   assert.deepEqual([u.chips().length, u.calls.length], [0, 0]);
   start(); await waitFor(() => u.chips().length === 1, 'the document chip');
 });

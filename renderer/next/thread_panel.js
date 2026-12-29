@@ -858,7 +858,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       if (state.denied) {
         if (addressedDelivery) { addressedDelivery.replaceChildren(); addressedDelivery.hidden = true; }
         void activeComposer?.dispose();
-        host.textContent = 'Thread unavailable. Your draft is saved.';
+        host.textContent = 'Thread unavailable';
       } else if (addressedDelivery) {
         renderLedgerDelivery(addressedDelivery, state.history, sends, state.latestAccepted);
         images.hydrate(addressedDelivery);
@@ -922,7 +922,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       if (started) return;
       if (closed || disposed || boundary.current().threadId !== threadId) return;
       if (native || (addressedRoute && (selectionLocked || !lastShow))) {
-        if (addressedRoute) hostNode.textContent = 'Thread unavailable. Your draft is saved.';
+        if (addressedRoute) hostNode.textContent = 'Thread unavailable';
         else hostNode.hidden = true;
         return;
       }

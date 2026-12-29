@@ -36,7 +36,7 @@ function mounted(t) {
   t.after(() => { chat.destroy(); env.close(); });
   const lines = () => [...host.querySelectorAll('.thread-event-line')];
   const read = line => ({ label: line.querySelector('small').textContent, title: line.querySelector('b').textContent,
-    number: line.querySelector('.thread-event-number').textContent });
+    number: line.classList.contains('is-decision') ? 'P' + line.dataset.sequence : '' });
   const after = line => {
     let node = line.previousElementSibling;
     while (node.classList.contains('thread-event-line')) node = node.previousElementSibling;

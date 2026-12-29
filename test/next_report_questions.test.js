@@ -709,7 +709,7 @@ for (const [name, box] of [['the reason box', rejectBox], ['the comment box', co
     held.resolve(); setHidden(s.document, false); await flush();
     assert.deepEqual(voice.microphone.recorders, []);
     assert.deepEqual([box.hidden(s), box.field(s).value, box.error(s).textContent],
-      [false, 'typed first', 'Recording did not start because the page was hidden.']);
+      [false, 'typed first', 'Recording did not start']);
     assert.deepEqual(box.sent(s), []); assert.equal(voice.listeners(), 0);
   });
 

@@ -1668,7 +1668,7 @@ for (const step of ['open', 'resume']) {
     setHidden(s.document, false); await flush();
     assert.deepEqual(tracks(), [true]);
     assert.deepEqual(voice.microphone.recorders, []);
-    assert.deepEqual(box(), [false, 'typed', 'Recording did not start because the page was hidden.']);
+    assert.deepEqual(box(), [false, 'typed', 'Recording did not start']);
     assert.equal(s.calls.length, 0); assert.equal(voice.listeners(), 0);
     voice.microphone.media[step] = null;
     s.$('.nq-mic').click(); await flush();
@@ -1695,7 +1695,7 @@ test('feedback: a stream that ended while audio started stays ended when the pag
   setHidden(s.document, true); setHidden(s.document, false);
   held.resolve(); await flush();
   assert.deepEqual(tracks(), [true]);
-  assert.deepEqual(box(), [false, 'typed', 'Recording did not start because the page was hidden.']);
+  assert.deepEqual(box(), [false, 'typed', 'Recording did not start']);
 });
 
 test('feedback: a recording cancelled while the microphone opens never starts and says nothing', async t => {

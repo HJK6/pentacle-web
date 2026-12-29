@@ -33,7 +33,7 @@ const { applyVersionedConnectionState } = require('../chat_stream_connection_sta
 const { mountChatList, PENCIL, TRASH } = require('./chat_list');
 const { isProtectedAssistant } = require('../chat_presentation');
 const { configuredAssistantRole } = require('../assistant_role');
-const { isWorking, hasConfirmedWork, workingClock, createSeenMarks, mountWorkingRow } = require('./chat_status');
+const { isWorking, hasConfirmedWork, workingClock, createSeenMarks, mountWorkingRow, loadingRing } = require('./chat_status');
 const { createReadingWidth } = require('./reading_width');
 const { createMicrophonePreference } = require('./microphone');
 const { mountSettingsFields } = require('./settings_fields');
@@ -50,6 +50,7 @@ const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assist
 const { registeredSendGuard } = require('./thread_chat');
 const { createDirectDrafts } = require('./direct_drafts');
 const { createAccountDrafts, draftRecord, isThreadDraft, threadDraftKey } = require('./draft_records');
+const { NOT_SENT } = require('./draft_claim');
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const store = window.PentacleChatStore;
 const view = window.PentacleChatView;
@@ -169,10 +170,9 @@ root.classList.add('next-shell');
 root.innerHTML = '<div class="version-notice" role="status" hidden></div><div class="next-app"><div class="stage"></div><nav class="rail" aria-label="Navigation"></nav></div>';
 const versionNotice = root.querySelector('.version-notice');
 function renderVersionNotice() {
-  const copy = { app_too_old: 'Your daemon requires a newer version of Pentacle Web. Update Pentacle Web.',
-    daemon_too_old: 'Pentacle Web requires a newer version of your daemon. Update the daemon.' }[laneConnection.error] || '';
-  versionNotice.textContent = copy;
-  versionNotice.hidden = !copy;
+  const old = ['app_too_old', 'daemon_too_old'].includes(laneConnection.error);
+  versionNotice.textContent = old ? 'Update Pentacle' : '';
+  versionNotice.hidden = !old;
 }
 const stage = root.querySelector('.stage'); const rail = root.querySelector('.rail');
 const assistant = node('section', 'pane', stage);
@@ -708,16 +708,14 @@ function cancelAddress() {
   clearAddress(); mountAssistantComposer(assistantSession()?.stream_id);
   assistantComposerControl?.focus();
 }
-const ADDRESS_LOST = 'Thread unavailable. Your draft is saved.';
 function refuseAddress(address) {
   if (addressedThread !== address || address.refused) return;
   address.refused = true;
   address.dispose?.();
-  address.root.querySelector('.assistant-thread-address-heading span').textContent = 'Thread reply unavailable';
-  if (address.messageId) { showAddressNotice(ADDRESS_LOST); return; }
+  address.root.querySelector('.assistant-thread-address-heading span').textContent = 'Thread unavailable';
+  if (address.messageId) return;
   address.editor.replaceChildren();
   address.voice.replaceChildren();
-  address.editor.textContent = ADDRESS_LOST;
   if (currentPicture?.addressed === address) closeDashboard();
 }
 function addressHeading(label) {
@@ -734,7 +732,7 @@ function addressHeading(label) {
 const homeReplies = () => assistantSession()?.capabilities?.home_direct_reply_v1 === true;
 // A protected assistant reply keeps its parent even when the server cannot take it.
 const usesHomeComposer = () => homeReplies() || assistantSession()?.capabilities?.protected_home_v1 === true;
-const NOT_CONNECTED = 'Not connected. Try again when the connection is back.';
+const NOT_CONNECTED = NOT_SENT;
 // Home replies and linked history need the list from the present connection.
 let listCurrent = false;
 const listWaiters = [];
@@ -747,7 +745,7 @@ function setListCurrent(current) {
   }
   if (!current) return;
   for (const resolve of listWaiters.splice(0)) resolve();
-  if (addressText === NOT_CONNECTED) showAddressNotice(addressedThread?.refused ? ADDRESS_LOST : '');
+  if (addressText === NOT_CONNECTED) showAddressNotice();
 }
 const freshList = () => listCurrent ? Promise.resolve() : new Promise(resolve => { listWaiters.push(resolve); });
 function addressHomeReply(label, messageId) {
@@ -766,7 +764,7 @@ function addressHomeReply(label, messageId) {
       const scope = await cc.threadScopeGet();
       if (!listCurrent) return false;
       if (scope?.namespace !== label.scope.namespace || assistantSession()?.stream_id !== home || !homeReplies())
-        throw new Error('Thread reply unavailable.');
+        throw new Error(NOT_SENT);
       return true;
     },
     async verify() { do await freshList(); while (!await address.check()); } };
@@ -787,7 +785,7 @@ async function addressAssistantReply(id, messageId) {
   const ticket = ++addressRevision; showAddressNotice(); dismissReplies(); replySentAt = -Infinity;
   const failed = () => {
     if (ticket !== addressRevision) return;
-    showAddressNotice('Thread unavailable. Select it again.');
+    showAddressNotice('Thread unavailable');
     assistantLabels.suspend(id); void assistantLabels.request(true);
   };
   if (usesHomeComposer()) { if (messageId) addressHomeReply(label, messageId); else failed(); return; }
@@ -1108,7 +1106,7 @@ function openPicture(transcript, thumbnail, source, addressed) {
   syncLayout();
 }
 let assistantQuote = null;
-const assistantQuoteBack = button('Back to reply', 'Back to reply', 'assistant-thread-source-back');
+const assistantQuoteBack = button('Back to reply', 'Back', 'assistant-thread-source-back');
 assistantQuoteBack.hidden = true;
 assistantHead.append(assistantQuoteBack);
 function clearAssistantQuote() {
@@ -1141,11 +1139,11 @@ async function jumpAssistantQuote(key) {
   if (assistantQuote !== saved) return;
   if (!current()) { clearAssistantQuote(); return; }
   if (!row) {
-    assistantQuoteBack.textContent = 'Source unavailable · Back'; assistantQuoteBack.hidden = false; return;
+    assistantQuoteBack.hidden = false; return;
   }
   saved.row = row; row.classList.add('thread-source-highlight');
   row.scrollIntoView?.({ block: 'center' });
-  assistantQuoteBack.textContent = 'Back to reply'; assistantQuoteBack.hidden = false;
+  assistantQuoteBack.hidden = false;
 }
 function copyChatText(copy) {
   void navigator.clipboard.writeText(copy.dataset.copyText || '');
@@ -1647,10 +1645,12 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
   dialog.setAttribute('aria-label', 'Earlier history');
   const frame = node('section', 'threads-detail', dialog);
   const closeButton = node('button', 'threads-older', frame);
-  closeButton.textContent = 'Back to conversation';
+  closeButton.textContent = 'Back';
   const body = node('div', 'thread threads-history', frame);
   const older = node('button', 'threads-older', body);
   older.hidden = true;
+  const wait = loadingRing(document, 'Loading messages');
+  wait.hidden = true; body.append(wait);
   const transcript = node('div', 'thread-inner', body);
   const entries = new Map();
   const markers = promiseMarkers(cc, window);
@@ -1658,7 +1658,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
   function accept(page) {
     boundary = rememberBoundary(boundary, page);
     older.hidden = boundary.state === 'finished';
-    older.textContent = boundary.state === 'unknown' ? 'Retry earlier history' : 'Load earlier messages';
+    older.textContent = boundary.state === 'unknown' ? 'Try again' : 'Show earlier messages';
   }
   function matchesScope(current) {
     return current?.namespace === scope.namespace && current.connectionGeneration === scope.connectionGeneration;
@@ -1694,7 +1694,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
     images.hydrate(transcript);
     markLinks(transcript);
     markers.showHistory(transcript, 'home', streamId, rows);
-    if (!rows.length && (anchorKey === null || boundary?.state === 'finished')) chatFor(transcript).clear('Earlier history unavailable');
+    if (!rows.length && (anchorKey === null || boundary?.state === 'finished')) chatFor(transcript).clear();
   }
   const reader = { streamId, transcript, refresh, checkScope, close: () => { entries.clear(); if (dialog.open) dialog.close(); } };
   earlierAssistantReader = reader;
@@ -1721,7 +1721,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
   async function load() {
     if (!dialog.open || loading || boundary?.state === 'finished' || anchorKey === null) return;
     loading = true;
-    older.disabled = true;
+    older.disabled = true; wait.hidden = false;
     const cursor = boundary?.cursor;
     const first = !cursor;
     try {
@@ -1758,7 +1758,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
       if (earlierAssistantReader === reader) reader.close();
     } finally {
       loading = false;
-      older.disabled = false;
+      older.disabled = false; wait.hidden = true;
     }
   }
   older.onclick = () => void load();
