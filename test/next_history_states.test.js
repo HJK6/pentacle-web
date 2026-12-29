@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { openApp, assistant, chat, settle } = require('./helpers/next_real_shell');
-const { hasRows } = require('../renderer/next/chat_history');
+const { hasRows, FIRST_ROWS } = require('../renderer/next/chat_history');
 
 const ANSWERS = '<details class="slot-chat-v3-answers"><summary>You answered 2 questions</summary></details>';
 const answered = count => Array.from({ length: count }, (_, i) => ({ id: `answer-${i}`, eventCase: 'agent-question-answer' }));
@@ -119,4 +119,64 @@ test('a loaded answer retrieves its own question on cold open and renders once a
   assert.equal(app.$$('[data-pane=chat] .nq-completed').length, 1);
   assert.equal(card().open, true);
   assert.match(card().querySelector('details > div').textContent, /\$10.*Buy.*RECOMMENDED.*Don’t buy/);
+});
+
+test('chat demand shares five recent answers per connection and scrolling restores an older card by ID', async t => {
+  let epoch = 1;
+  const recent = [], exact = [];
+  const saved = { notification_id: 'old-notice', producer: 'agent_question.v1', state: 'answered',
+    title: 'Earlier decision', body: 'Choose one', question: {
+      producer_stream_id: 'fixture:a', question_id: 'old-question', response_mode: 'single_choice', state: 'answered',
+      options: [{ label: 'First', value: 'first' }, { label: 'Second', value: 'second' }],
+      card: { v: 1, kind: 'decision', recommended: 'first' }, answer: { selections: ['second'] },
+    } };
+  const latest = { id: 'message', text: 'New message', kind: 'USER', isUser: true, displayRule: 'bubble:user' };
+  const older = { id: 'old', eventCase: 'agent-question-answer', notificationId: saved.notification_id,
+    text: 'Operator answered: second', displayRule: 'activity:question', kind: 'USER', tone: 'system' };
+  const app = openApp(t, {
+    sessions: [chat('a'), chat('b')],
+    cc: { webConnectionState: () => ({ open: true, epoch }), notificationList: async args => {
+      if (args.states?.includes('answered')) return new Promise(resolve => recent.push({ limit: args.limit, resolve }));
+      if (!args.notification_ids) return { notifications: [] };
+      exact.push(...args.notification_ids);
+      return { notifications: [saved] };
+    } },
+    configure(window) {
+      const select = window.PentacleChatStore.selectSessionDetail.bind(window.PentacleChatStore);
+      window.PentacleChatStore.selectSessionDetail = (id, options) => {
+        if (id !== 'fixture:a') return select(id, options);
+        const more = options?.visibleCount === 'all' || options?.visibleCount > FIRST_ROWS;
+        return { transcriptItems: more ? [older, latest] : [latest], remainingCount: more ? 0 : 1 };
+      };
+    },
+  });
+  await settle();
+  assert.deepEqual(recent, []);
+  app.open('fixture:a'); await settle();
+  assert.deepEqual(recent.map(page => page.limit), [5]);
+  assert.deepEqual(exact, []);
+  const pane = app.$('[data-pane=chat] .thread-inner').parentElement;
+  pane.scrollTop = 0;
+  pane.dispatchEvent(new app.window.Event('scroll'));
+  pane.querySelector('.next-history-earlier').click();
+  await settle();
+  assert.deepEqual(exact, ['old-notice']);
+  assert.match(pane.querySelector('.nq-completed summary').textContent, /Answer sent.*Earlier decision.*Second/);
+  app.open('fixture:b'); await settle();
+  assert.deepEqual(recent.map(page => page.limit), [5]);
+  assert.ok(app.cards().includes('fixture:b'));
+  assert.equal(app.$('.thread-inner[data-stream-id="fixture:b"] .nq-completed'), null);
+  app.reconnect({ epoch: ++epoch }); await settle();
+  app.open('fixture:a'); await settle();
+  assert.deepEqual(recent.map(page => page.limit), [5, 5]);
+  const unseen = { ...saved, notification_id: 'unseen', title: 'No echo',
+    question: { ...saved.question, question_id: 'unseen-question' } };
+  const text = () => app.$('.thread-inner[data-stream-id="fixture:a"]').textContent;
+  recent[0].resolve({ notifications: [unseen] });
+  await settle();
+  assert.doesNotMatch(text(), /No echo/);
+  recent[1].resolve({ notifications: [unseen] });
+  await settle();
+  assert.match(text(), /Answer sent.*No echo.*Second/s);
+  assert.equal(recent.length, 2);
 });

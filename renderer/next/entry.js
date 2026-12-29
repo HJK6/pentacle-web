@@ -87,6 +87,28 @@ const questionNotifications = createQuestionNotifications(() => {
 }, {
   promptList: args => cc.promptList(args), notificationList: args => cc.notificationList(args),
 });
+function readQuestionPage(args, connection) {
+  if (typeof cc.notificationList !== 'function') return;
+  const startedAt = questionNotifications.readVersion();
+  void cc.notificationList(args).then(reply => {
+    const latest = cc.webConnectionState?.();
+    if (connection && (!latest?.open || latest.epoch !== connection.epoch)) return;
+    if (Array.isArray(reply?.notifications)) questionNotifications.ingest(reply.notifications, startedAt);
+  }).catch(() => {});
+}
+
+// A confirmation may have no transcript echo. Share one small page across
+// chats on this connection. Older visible answers still load by exact ID.
+let recentAnswersEpoch;
+function chatQuestionHistory(rows, streamId) {
+  const connection = cc.webConnectionState?.();
+  const epoch = connection?.epoch ?? 0;
+  if (streamId && connection?.open !== false && recentAnswersEpoch !== epoch) {
+    recentAnswersEpoch = epoch;
+    readQuestionPage({ states: ['answered', 'resolved'], limit: 5 }, connection);
+  }
+  return questionNotifications.history(rows, streamId);
+}
 function applyLaneFrame(frame) {
   if (!frame) return;
   laneFeed.frame(frame);
@@ -260,7 +282,7 @@ const chatWindow = createChatWindow({
   },
   actions: { cc },
   extras: {
-    resolvedQuestions: questionNotifications.history,
+    resolvedQuestions: chatQuestionHistory,
     secretViewQuestions: () => questionNotifications.secretViewValues(),
     laneTargets: laneNameTargets,
     assistantLabels: assistantLabels.labels,
@@ -2090,16 +2112,7 @@ async function loadSnapshot() {
     applyLaneFrame(snapshotFrame); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
     void questionNotifications.refreshIdentities();
     if (snapshot?.connected) directDrafts.again();
-    if (typeof cc.notificationList === 'function') {
-      const startedAt = questionNotifications.readVersion();
-      // A resolved question can have no visible event. Keep its bounded read
-      // separate so recent answers cannot displace waiting questions.
-      for (const states of [['open'], ['answered', 'resolved']]) void cc.notificationList({ states }).then(reply => {
-        const latest = cc.webConnectionState?.();
-        if (current && latest?.epoch !== current.epoch) return;
-        if (Array.isArray(reply?.notifications)) questionNotifications.ingest(reply.notifications, startedAt);
-      }).catch(() => {});
-    }
+    readQuestionPage({ states: ['open'] }, current);
     if (snapshot?.connected && recoveryEpoch !== null && current?.epoch === recoveryEpoch) {
       const unresolved = Object.values(store.getState().optimisticSends || {}).filter(send => ['queued','dispatched','indeterminate'].includes(send.status));
       for (const id of new Set(unresolved.map(send => send.stream_id))) {

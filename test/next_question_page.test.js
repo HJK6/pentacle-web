@@ -72,10 +72,26 @@ test('a page that loads after the daemon snapshot learns open cards from either 
     notificationList: async args => { reads.push(JSON.parse(JSON.stringify(args))); return { notifications: [notice('q-noticed'), { notification_id: 'other', producer: 'memory-cadence', state: 'open' }] }; },
   } });
   await flush();
-  assert.deepEqual(reads, [{ states: ['open'] }, { states: ['answered', 'resolved'] }]);
+  assert.deepEqual(reads, [{ states: ['open'] }]);
   assert.equal(fromNotices.questions().dataset.count, '1', 'notification.list alone, unrelated notices ignored');
   fromNotices.questions().click();
   assert.match(fromNotices.$('.questions-face').textContent, /Card q-noticed/);
+});
+
+test('startup and reconnect without a chat leave completed questions alone', async t => {
+  let epoch = 1;
+  const reads = [];
+  const page = openPage(t, { cc: {
+    webConnectionState: () => ({ open: true, epoch }),
+    notificationList: async args => { reads.push(JSON.parse(JSON.stringify(args))); return { notifications: [] }; },
+  } });
+  await flush();
+  const startup = reads.splice(0);
+  page.reconnect({ epoch: ++epoch });
+  await flush();
+  assert.deepEqual({ startup, reconnect: reads }, {
+    startup: [{ states: ['open'] }], reconnect: [{ states: ['open'] }],
+  });
 });
 
 test('when both open-question reads fail the page still loads and says the questions could not be read', async t => {
