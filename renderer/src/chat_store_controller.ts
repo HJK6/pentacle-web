@@ -4,6 +4,7 @@ import {
   applyPentacleEvent,
   applyFetchedStreamEvents,
   decodeThreadOrigin,
+  threadOriginSequence,
   replaceThreadOrigins,
   applyPentacleWorkingState,
   applyPentacleHostStatus,
@@ -662,6 +663,11 @@ export class ChatStoreController {
     const current = this.state.historyExpandedStreamIds ?? [];
     if (current.includes(streamId)) return;
     this.setState({ ...this.state, historyExpandedStreamIds: [...current, streamId] });
+  }
+
+  // The private echo proof belongs to the store bundle, not the page bundle.
+  threadOriginSequence(event: PentacleEvent): number | undefined {
+    return threadOriginSequence(event);
   }
 
   /** Current immutable read-path state. */

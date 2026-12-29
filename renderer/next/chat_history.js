@@ -93,7 +93,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
       if (origin?.parent && acceptedAt.get(origin.parent.daemon_seq) > issued) {
         // A loaded post has already lost its quote under the scoped
         // withdrawal. Do not replay its previous display over that change.
-        if (!Array.isArray(reply.events) || retainedEvents(id).some(held => held.daemon_seq === row.daemon_seq)) return [];
+        if (!Array.isArray(reply.events) || retainedEvents(id).some(held => originSequence(held) === row.daemon_seq)) return [];
         const { parent, ...label } = origin;
         return [{ ...row, raw: { ...row.raw, thread_origin: label } }];
       }
@@ -108,7 +108,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
     if (Array.isArray(reply.events)) {
       // The RPC owns this page. It has not been pushed through the shared frame path.
       const events = reply.events.filter(row => !acceptedAt.has(row.daemon_seq) || acceptedAt.get(row.daemon_seq) === issued
-        || !retainedEvents(id).some(held => held.daemon_seq === row.daemon_seq && held.message_id === row.message_id));
+        || !retainedEvents(id).some(held => originSequence(held) === row.daemon_seq && held.message_id === row.message_id));
       // Paired pages skip the push, but use the same window and cursor rules.
       const args = reply[pageStamp]?.args;
       const frame = { type: 'stream_events', stream_id: id, events,
@@ -128,7 +128,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
       || (event.session_generation && event.session_generation !== originGeneration)) return false;
     if (!readerCurrent(frame.threadOriginNamespace)) { loseOrigins(); return false; }
     // A delivered publication repeated after a correction cannot reauthorize the old row.
-    if (retainedEvents(id).some(row => row.daemon_seq === event.daemon_seq)) return false;
+    if (retainedEvents(id).some(row => originSequence(row) === event.daemon_seq)) return false;
     const issued = ++order, page = [event];
     store.applyFrame(frame, { page, publish() {
       acceptedAt.set(event.daemon_seq, issued);
@@ -198,14 +198,16 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
     if (id && !gaps.has(id) && (id === previous || retainedEvents(id).length > lazy.HISTORY_PAGE_EVENTS)) readOrigins(id);
   }
   const retainedEvents = id => store.getState?.()?.eventBucketsByStream?.[id]?.events || [];
+  const originSequence = event => event.client_origin ? store.threadOriginSequence(event) : event.daemon_seq;
   // Labels have the same proof as history, but contain neither quoted text
   // nor duty. Carry either only from an unchanged, still authorized link.
   function joinLabels(id, rows) {
-    const events = new Map(retainedEvents(id).map(row => [row.daemon_seq, row]));
+    const events = new Map(retainedEvents(id).map(row => [originSequence(row), row]));
     const items = new Map(select(id, 'all')?.transcriptItems?.map(item => [item.daemonSeq, item]));
     return rows.flatMap(row => {
       const event = events.get(row.daemon_seq), item = items.get(row.daemon_seq);
-      if (!event || event.client_origin || !event.message_id) return [];
+      if (!event || !event.message_id || event.stream_id !== id || (row.stream_id && row.stream_id !== id)
+        || (event.session_generation && event.session_generation !== originGeneration)) return [];
       const held = item?.messageId === event.message_id && item.threadOrigin;
       const origin = row.message_id === event.message_id && row.raw?.thread_origin;
       const proof = origin ? { ...origin } : {};
@@ -217,6 +219,10 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
         && held.threadId === origin.thread_id && prior.streamId === parent.stream_id
         && prior.messageId === parent.message_id && prior.daemonSeq === parent.daemon_seq)
         proof.parent = { ...parent, preview:prior.preview };
+      // A direct echo keeps its local display identity. Only the separate
+      // label page uses the confirmed server sequence and message identity.
+      if (event.client_origin) return [{ stream_id:id, daemon_seq:row.daemon_seq, kind:event.kind,
+        message_id:event.message_id, raw:{ assistant_composite:event.raw?.assistant_composite, thread_origin:proof } }];
       return [{ ...event, raw:{ ...event.raw, thread_origin:proof } }];
     });
   }
@@ -267,7 +273,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
   }
   function readOrigins(id, before, targets, history = true) {
     if (!id || id !== originStream) return;
-    const held = new Set(retainedEvents(id).map(row => row.daemon_seq));
+    const held = new Set(retainedEvents(id).map(originSequence));
     for (const item of select(id, 'all')?.transcriptItems || []) held.add(item.daemonSeq);
     for (const seq of dirty.keys()) if (!held.has(seq)) { dirty.delete(seq); deferred.delete(seq); }
     for (const seq of targets || held) {
