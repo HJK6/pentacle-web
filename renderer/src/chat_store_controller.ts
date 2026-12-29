@@ -709,7 +709,7 @@ export class ChatStoreController {
     streamId: string,
     options?: Parameters<typeof selectSessionDetail>[2],
   ): PentacleSessionDetail | null {
-    const detail = selectSessionDetail(this.state, streamId, options);
+    const detail = selectSessionDetail(this.state, streamId, { includeTurnTimes: true, ...options });
     if (!detail) return null;
     // Renderer-local bridge for now: rebuilding this map on each render belongs
     // in chat-core when its shared event-to-row projection carries meta.voice.

@@ -97,7 +97,7 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | `dashboards.modeler3d.url` | String; absent | Absolute HTTP(S) viewer URL without embedded credentials. No default host; keep it in private local configuration. See [Dashboards view](https://github.com/HJK6/pentacle/blob/main/docs/dashboards_view.md) for states, sandbox limits and compatibility checks. |
 | `features.mic` | Boolean; false | Allow the host to contact the configured microphone service. Browser recording uses device permissions. |
 | `features.sourceTags` | Boolean; false | Host tags on sessions. Reload after changing. |
-| `features.showTurnDuration` | Boolean; false | Timing annotations in Chat; changes live. |
+| `features.showTurnDuration` | Legacy, ignored | Chat shows elapsed time when a completed turn includes it. Raw terminal dividers stay hidden. |
 | `features.assistantRole` | String; absent or empty | Private opt-in for a daemon session with exactly this existing `role`. That row pins first and cannot be deleted in the browser. Public examples leave it off; do not commit a private role value. |
 | `features.rawTmux` | Boolean; example false | Retained compatibility flag; currently unused. |
 | `mic` | Object; absent | Optional microphone settings below. |
