@@ -26,28 +26,6 @@ const CHAT_DELIVERY = new Set([
   'chat-stream:notification-resolve', 'chat-stream:asset-comments-send-to-chat',
 ]);
 
-function chatPopoutContextFromSearch(search) {
-  // URLSearchParams already percent-decodes the value. Decoding a second time
-  // would eat a literal % in a title and can turn a valid context into null.
-  const raw = new URLSearchParams(search || '').get('pentacle-chat-popout');
-  if (!raw) return null;
-  try {
-    const context = JSON.parse(raw);
-    if (!context?.stream_id || !context?.host || !context?.session_name) return null;
-    return {
-      stream_id: String(context.stream_id),
-      host: String(context.host),
-      desktop_host: String(context.desktop_host || context.host),
-      session_name: String(context.session_name),
-      title: String(context.title || context.session_name),
-      assistant_source_stream_id: String(context.assistant_source_stream_id || ''),
-      assistant_generation: String(context.assistant_generation || ''),
-    };
-  } catch (_) {
-    return null;
-  }
-}
-
 function createTransport({ url, page, logger = console, setTimer = setTimeout, clearTimer = clearTimeout,
   appendTimeoutMs = THREAD_RPC_TIMEOUT_MS } = {}) {
   const pending = new Map();
@@ -371,8 +349,8 @@ function renderWebContextMenu(items, { document: doc = (typeof document !== 'und
   return menu;
 }
 
-function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext = null, env = globalThis.window,
-  popouts = null, reload = () => window.location.reload(), config = {} }) {
+function buildCc(transport, { clipboard, env = globalThis.window,
+  reload = () => window.location.reload(), config = {} }) {
   const call = transport.call.bind(transport);
   const fire = transport.fire.bind(transport);
   const on = transport.on.bind(transport);
@@ -581,11 +559,6 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
     assetCommentResolve: (args) => call('chat-stream:asset-comment-resolve', args || {}),
     assetReviewSet: (args) => call('chat-stream:asset-review-set', args || {}),
     assetCommentsSendToChat: (args) => call('chat-stream:asset-comments-send-to-chat', args || {}),
-    assetPopOut: (args) => popouts ? popouts.openAsset(args || {}) : call('chat-stream:asset-pop-out', args || {}),
-    assetDock: (args) => popouts ? popouts.dockAsset(args || {}) : call('chat-stream:asset-dock', args || {}),
-    chatPopoutContext: () => chatPopoutContext,
-    chatPopOut: (args) => popouts ? popouts.openChat(args || {}) : call('chat-stream:chat-pop-out', args || {}),
-    chatDock: (args) => popouts ? popouts.dockChat(args || {}) : call('chat-stream:chat-dock', args || {}),
 
     perfRecord: (event, details) => { try { fire('perf-telemetry:record', { event, details: details || null }); } catch (_) {} },
     perfState: () => call('perf-telemetry:state'),
@@ -608,12 +581,6 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
     onAssignSlot: (callback) => on('assign-slot', (slot, sessionName, hostId) => callback(slot, sessionName, hostId || 'local')),
     onAction: (callback) => on('action', (action, sessionName, extra) => callback(action, sessionName, extra)),
     onChatStreamFrame: (callback) => on('chat-stream:frame', (frame) => callback(frame)),
-    onAssetPopoutInit: (callback) => {
-      on('asset-popout:init', (payload) => callback(payload));
-      if (popouts && assetPopoutContext) callback(assetPopoutContext);
-    },
-    onAssetDock: (callback) => popouts ? popouts.onAssetDock(callback) : on('asset:dock', (payload) => callback(payload)),
-    onChatPopoutDock: (callback) => popouts ? popouts.onChatDock(callback) : on('chat:popout-dock', (payload) => callback(payload)),
   };
 }
 
@@ -624,8 +591,6 @@ function buildHost(config) {
     platform: config.platform || 'linux',
     isClient: config.isClient !== undefined ? !!config.isClient : !!config.remote,
     hasRemote: !!config.remote,
-    hasDashboardHub: !!(config.dashboardHub && config.dashboardHub.url),
-    dashboardHubConfig: (config.dashboardHub && config.dashboardHub.url) ? config.dashboardHub : null,
   };
 }
 
@@ -634,7 +599,6 @@ function buildHost(config) {
  * both at module scope, so this must run before any renderer script.
  */
 function installWebCc({
-  browserPopouts = null,
   clipboard = browserClipboard(),
   location = window.location,
   logger = console,
@@ -644,11 +608,6 @@ function installWebCc({
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const transport = createTransport({ url: `${scheme}//${location.host}/cc?lists=changes`,
     page: config.verifyPageViewer === true ? window : null, logger });
-  const chatPopoutContext = browserPopouts && chatPopoutContextFromSearch(location.search);
-  const assetPopoutContext = browserPopouts?.parseAssetContext(location.search);
-  const popouts = browserPopouts?.createBrowserPopouts({ win: window, location, chatPopoutContext,
-    assetPopoutContext, toast: showWebToast });
-  if (popouts) window.PentacleWebPopoutBridge = popouts;
   window.HOST = buildHost(config);
   // Capture where a context menu is requested (capture phase, so it runs before
   // app.js's own contextmenu handler calls showContextMenu).
@@ -660,9 +619,6 @@ function installWebCc({
   }
   window.cc = buildCc(transport, {
     clipboard,
-    chatPopoutContext,
-    assetPopoutContext,
-    popouts,
     config,
   });
   return transport;
@@ -674,7 +630,6 @@ module.exports = {
   buildCc,
   buildHost,
   browserClipboard,
-  chatPopoutContextFromSearch,
   showWebToast,
   browserDownloadImage,
   webContextMenuItems,

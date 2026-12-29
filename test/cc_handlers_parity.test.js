@@ -12,7 +12,6 @@ const {
   createCollector,
   WEB_LOCAL,
   WEB_UNSUPPORTED,
-  UNIMPLEMENTED,
   UNCALLED,
   PUSH_EVENTS,
 } = require('../main/cc_handlers');
@@ -38,7 +37,7 @@ function fullTable() {
 const BROWSER_LOCAL = new Set([
   'writeClipboard', 'readClipboard', 'openExternal', 'reloadApp',
   'openMeeting', 'closeMeeting', 'saveImage', 'showContextMenu',
-  'chatPopoutContext', 'onReconnect', 'onDisconnect', 'webConnectionState',
+  'onReconnect', 'onDisconnect', 'webConnectionState',
 ]);
 const scope = 'a'.repeat(64);
 const threadCalls = new Map([
@@ -109,7 +108,7 @@ test('every window.cc method is accounted for by exactly one contract', () => {
       continue;
     }
     for (const { mode, channel } of calls) {
-      if (WEB_LOCAL[channel] || WEB_UNSUPPORTED[channel] || UNIMPLEMENTED[channel]) continue;
+      if (WEB_LOCAL[channel] || WEB_UNSUPPORTED[channel]) continue;
       if (mode === 'on') {
         if (!PUSH_EVENTS.includes(channel)) unresolved.push(`${name}: push channel '${channel}' is not in PUSH_EVENTS`);
         continue;
@@ -170,15 +169,9 @@ test('the documented sets describe reality and nothing more', () => {
   for (const calls of SURFACE.values()) {
     for (const { channel } of calls) channels.add(channel);
   }
-  for (const [label, set] of [['UNIMPLEMENTED', UNIMPLEMENTED]]) {
-    const stale = Object.keys(set).filter((c) => !channels.has(c));
-    assert.deepEqual(stale, [], `${label} lists channels the browser no longer has`);
-  }
   assert.deepEqual(PUSH_EVENTS.filter((c) => !channels.has(c)), []);
   assert.deepEqual([...BROWSER_LOCAL].filter((name) => !SURFACE.has(name)), []);
   assert.deepEqual(Object.keys(UNCALLED).filter((c) => !TABLE[c]), [], 'UNCALLED lists channels that are not registered');
-  // UNIMPLEMENTED must never overlap a channel that IS served.
-  assert.deepEqual(Object.keys(UNIMPLEMENTED).filter((c) => TABLE[c]), []);
 });
 
 test('the terminal channels the web host depends on are present and correctly moded', () => {

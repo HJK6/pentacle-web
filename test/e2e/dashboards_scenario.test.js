@@ -8,8 +8,6 @@ const { startModelerFixture } = require('./lib/modeler_fixture_server');
 const { writeProfile } = require('./web_gate');
 const { bind } = require('./lib/daemon_checkout');
 
-const fixtureUrl = 'http://127.0.0.1:9031/modeler_viewer.html';
-
 test('hosted dashboard fixture closes cleanly after an upgraded upstream socket resets', { timeout: 5000 }, async t => {
   const http = require('node:http');
   const tls = require('node:tls');
@@ -42,22 +40,19 @@ test('hosted dashboard fixture closes cleanly after an upgraded upstream socket 
   assert.match(response, /^HTTP\/1\.1 101 /);
 });
 
-test('hermetic profile enables dashboards and uses catalog membership without a Modeler profile override', t => {
+test('hermetic profile uses catalog membership for dashboards', t => {
   // require() caches by real path; macOS tmpdir is a symlink, so resolve it before
   // evicting the cache entry or the second read returns the stale profile.
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-profile-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   function read(catalog) {
-    const profile = writeProfile(dir, 19031, fixtureUrl, catalog);
+    const profile = writeProfile(dir, 19031, catalog);
     delete require.cache[profile]; return require(profile);
   }
-  const off = read(null);
-  assert.equal(off.features.dashboards, true); assert.equal(off.dashboards?.modeler3d?.url, undefined);
-  assert.equal(off.dashboardHub.url, fixtureUrl);
+  assert.equal(read(null).dashboards?.catalogSpecId, undefined);
   const on = read({ specId: 'example__catalog', root: '/scratch/catalog' });
   assert.equal(on.dashboards.catalogSpecId, 'example__catalog');
   assert.equal(on.dashboards.catalogRoot, '/scratch/catalog');
-  assert.equal(on.dashboards.modeler3d, undefined);
   assert.equal(read(null).dashboards?.catalogSpecId, undefined);
   const modules = [{ id: 'fixture-board', path: '/scratch/module.cjs', options: {} }];
   assert.deepEqual(read({ specId: 'example__catalog', root: '/scratch/catalog', serverModules: modules }).dashboards.serverModules, modules);

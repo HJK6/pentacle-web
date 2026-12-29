@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  buildCc, buildHost, createTransport, browserClipboard, chatPopoutContextFromSearch,
+  buildCc, buildHost, createTransport, browserClipboard,
   showWebToast, browserDownloadImage, webContextMenuItems, renderWebContextMenu,
 } = require('../renderer/web_cc');
 
@@ -56,14 +56,14 @@ function fakeTransport() {
 }
 
 test('the web bridge exposes its connection lifecycle', () => {
-  const cc = buildCc(fakeTransport(), { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(fakeTransport(), { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
   assert.equal(typeof cc.onDisconnect, 'function');
   assert.equal(typeof cc.webConnectionState, 'function');
 });
 
 test('send-mode methods return undefined and invoke-mode methods return promises', () => {
   const transport = fakeTransport();
-  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
 
   assert.equal(cc.writePty(0, 'x'), undefined);
   assert.equal(cc.resizePty(0, 80, 24), undefined);
@@ -84,7 +84,7 @@ test('send-mode methods return undefined and invoke-mode methods return promises
 
 test('hostId defaults are preserved for every defaulted argument', () => {
   const transport = fakeTransport();
-  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
 
   cc.createPty(0, 'sess');
   cc.checkSession('sess');
@@ -101,7 +101,7 @@ test('hostId defaults are preserved for every defaulted argument', () => {
 
 test('web newSession preserves omission arity and explicit accounts', async () => {
   const transport = fakeTransport();
-  const web = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const web = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
   await web.newSession('codex');
   await web.newSession('codex', 'peer', undefined);
   await web.newSession('codex', 'peer', 'spare');
@@ -115,7 +115,7 @@ test('web newSession preserves omission arity and explicit accounts', async () =
 
 test('an answer reaches the host with the revision of its plan', () => {
   const t = fakeTransport();
-  const cc = buildCc(t, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(t, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
   cc.notificationResolve('n-1', 'yes_no', { selections: ['approve'], plan_revision: 'a'.repeat(64) });
   assert.equal(t.calls[0].method, 'chat-stream:notification-resolve');
   assert.equal(t.calls[0].args[0].plan_revision, 'a'.repeat(64));
@@ -128,7 +128,7 @@ test('chat send/spawn reach the bridge with the right method and host mapping', 
   // with the expected channels and argument shapes, defaulting host to
   // 'local' and preserving an explicit host.
   const transport = fakeTransport();
-  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
 
   cc.chatSpawn('claude');
   cc.chatSpawn('codex', 'host-a.example');
@@ -153,7 +153,7 @@ test('chat send/spawn reach the bridge with the right method and host mapping', 
 
 test('push subscriptions replace the previous handler, as removeAllListeners does', () => {
   const transport = fakeTransport();
-  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
   const seen = [];
 
   cc.onPtyData(() => seen.push('first'));
@@ -168,7 +168,7 @@ test('openExternal opens a tab for http(s) and refuses anything else', async () 
   const realOpen = global.window;
   global.window = { open: (...args) => opened.push(args) };
   try {
-    const cc = buildCc(fakeTransport(), { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+    const cc = buildCc(fakeTransport(), { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
     // The browser opens the requested public URL.
     assert.deepEqual(await cc.openExternal('https://example.com/x'), { ok: true });
     assert.deepEqual(await cc.openExternal('file:///etc/passwd'), { ok: false, error: 'unsupported URL' });
@@ -184,7 +184,7 @@ test('clipboard methods delegate to the injected clipboard and never hit the wir
   const written = [];
   const transport = fakeTransport();
   const clipboard = { writeText: (t) => { written.push(t); }, readText: async () => 'from-clipboard' };
-  const cc = buildCc(transport, { clipboard, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard, reload() {} });
 
   cc.writeClipboard(null);
   cc.writeClipboard('copied');
@@ -207,49 +207,16 @@ test('the browser clipboard falls back to an empty read rather than throwing', a
 
 test('window.HOST supplies synchronous host metadata', () => {
   assert.deepEqual(
-    buildHost({ hostname: 'host-a.example', platform: 'linux', isClient: false, dashboardHub: { url: 'http://h' } }),
+    buildHost({ hostname: 'host-a.example', platform: 'linux', isClient: false }),
     {
       isWeb: true,
       hostname: 'host-a.example',
       platform: 'linux',
       isClient: false,
       hasRemote: false,
-      hasDashboardHub: true,
-      dashboardHubConfig: { url: 'http://h' },
     },
   );
   assert.equal(buildHost({ remote: { host: 'x' } }).isClient, true, 'a remote block means client mode');
-  assert.equal(buildHost({}).hasDashboardHub, false);
-  assert.equal(buildHost({ dashboardHub: {} }).dashboardHubConfig, null, 'a hub without a url is not configured');
-});
-
-test('the chat popout context comes from the query string', () => {
-  const ctx = { stream_id: 'host-a.example:v2-1', host: 'host-a.example', session_name: 'sess', title: 'T' };
-  const search = `?pentacle-chat-popout=${encodeURIComponent(JSON.stringify(ctx))}`;
-
-  assert.deepEqual(chatPopoutContextFromSearch(search), {
-    stream_id: 'host-a.example:v2-1',
-    host: 'host-a.example',
-    desktop_host: 'host-a.example',
-    session_name: 'sess',
-    title: 'T',
-    assistant_source_stream_id: '',
-    assistant_generation: '',
-  });
-  const direct = { ...ctx, assistant_source_stream_id: 'home:assistant', assistant_generation: 'generation-1' };
-  assert.equal(chatPopoutContextFromSearch(`?pentacle-chat-popout=${encodeURIComponent(JSON.stringify(direct))}`).assistant_generation,
-    'generation-1');
-  // Regression: URLSearchParams already decodes, so a second decodeURIComponent
-  // ate a literal % in a title and could turn a valid context into null.
-  const percent = { stream_id: 'node-b:v2-1', host: 'node-b', session_name: 'sess', title: '100% done' };
-  assert.equal(
-    chatPopoutContextFromSearch(`?pentacle-chat-popout=${encodeURIComponent(JSON.stringify(percent))}`).title,
-    '100% done',
-  );
-  assert.equal(chatPopoutContextFromSearch(''), null);
-  assert.equal(chatPopoutContextFromSearch('?pentacle-chat-popout=not-json'), null);
-  assert.equal(chatPopoutContextFromSearch('?pentacle-chat-popout=%7B%22host%22%3A%22x%22%7D'), null,
-    'an incomplete context is rejected');
 });
 
 // ── transport behaviour, with a stand-in WebSocket ───────────────────────────
@@ -358,9 +325,9 @@ test('an error response rejects with the code the host sent', async (t) => {
   socket.open();
 
   const pending = transport.call('meeting:open');
-  socket.deliver({ id: socket.sent[0].id, ok: false, error: { code: 'web_unsupported', message: 'native BrowserWindow' } });
+  socket.deliver({ id: socket.sent[0].id, ok: false, error: { code: 'web_unsupported', message: 'unsupported browser action' } });
 
-  await assert.rejects(pending, (e) => e.code === 'web_unsupported' && /native BrowserWindow/.test(e.message));
+  await assert.rejects(pending, (e) => e.code === 'web_unsupported' && /unsupported browser action/.test(e.message));
 });
 
 test('push frames reach the registered listener and unknown ones are ignored', (t) => {
@@ -433,7 +400,7 @@ test('a reconnect handler that throws does not break the reconnect', (t) => {
 test('buildCc exposes onReconnect and wires it straight through to the transport', () => {
   let registered = null;
   const transport = { ...fakeTransport(), onReconnect(cb) { registered = cb; } };
-  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
   const handler = () => {};
   cc.onReconnect(handler);
   assert.equal(registered, handler, 'cc.onReconnect delegates to transport.onReconnect');
@@ -463,7 +430,7 @@ test('saveImage hands the paste to the viewer as a download, never over the wire
   global.document = fakeDocument();
   try {
     const transport = fakeTransport();
-    const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+    const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
     assert.ok(cc.saveImage('QUJD') instanceof Promise);
     assert.deepEqual(await cc.saveImage('QUJD'), { ok: true });
     assert.deepEqual(transport.calls, [], 'saveImage must not round-trip to the host');
@@ -476,7 +443,7 @@ test('meeting stays local while enabled microphone recovery calls the host', asy
   global.document = fakeDocument();
   try {
     const transport = fakeTransport();
-    const withMic = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {}, config: { features: { mic: true } } });
+    const withMic = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {}, config: { features: { mic: true } } });
     assert.equal(withMic.openMeeting(), undefined, 'openMeeting keeps its send-mode shape');
     assert.equal(withMic.closeMeeting(), undefined, 'closeMeeting keeps its send-mode shape');
     assert.deepEqual(await withMic.startMicServer(), {method:'mic:start-server'});
@@ -486,7 +453,7 @@ test('meeting stays local while enabled microphone recovery calls the host', asy
 
     // Feature off: silent, no toast, and mic still resolves falsy.
     global.document = fakeDocument();
-    const noMic = buildCc(fakeTransport(), { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {}, config: { features: { mic: false } } });
+    const noMic = buildCc(fakeTransport(), { clipboard: { writeText() {}, readText: () => '' }, reload() {}, config: { features: { mic: false } } });
     noMic.openMeeting();
     noMic.closeMeeting();
     assert.equal(await noMic.startMicServer(), false, 'mic is still unavailable with the feature off');
@@ -530,7 +497,7 @@ test('showContextMenu renders a menu whose clicks drive the registered listeners
   global.document = doc;
   try {
     const transport = fakeTransportWithEmit();
-    const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+    const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
     // app.js registers these; the menu must reach them.
     const assigned = [];
     const actions = [];

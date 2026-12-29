@@ -16,8 +16,7 @@ function candidateConfigPaths(root = __dirname, env = process.env) {
   return [path.join(base, 'pentacle.config.js'), path.join(base, 'pentacle.config.example.js')];
 }
 
-// Fill missing dark and terminal objects from the example. Use the inline
-// defaults if the example is unavailable. Keep supplied objects intact.
+// Keep legacy theme objects available to callers loading older profiles.
 const THEME_KEYS = ['dark', 'terminal'];
 const FALLBACK_THEMES = {
   dark: { bg: '#0c1310', bg2: '#121e18', bg3: '#1a2b22', fg: '#b5ccba', fgDim: '#4d6e56', border: '#1e3928', cyan: '#2dd4bf' },
@@ -62,7 +61,7 @@ function configWarnings(config = {}) {
     warnings.push({ code: 'mic-endpoint', message: 'Microphone enabled without an explicit endpoint. Set micServerUrl or mic.useStreamHost with chatStream.url; the fallback is http://127.0.0.1:7780.' });
   }
   const unknown = Object.keys(config).filter(key => !TOP_LEVEL_KEYS.has(key)).sort();
-  if (unknown.length) warnings.push({ code: 'unknown-top-level', message: `Unknown desktop config keys: ${unknown.map(key => JSON.stringify(key)).join(', ')}. Check docs/desktop_config.md for supported keys.` });
+  if (unknown.length) warnings.push({ code: 'unknown-top-level', message: `Unknown Web profile keys: ${unknown.map(key => JSON.stringify(key)).join(', ')}. Check docs/configuration.md for supported keys.` });
   return warnings;
 }
 

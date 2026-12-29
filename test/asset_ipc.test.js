@@ -51,18 +51,7 @@ test('main asset IPC handlers forward arguments to chatStreamClient', async () =
       return Promise.resolve({ unresolved: 1 });
     },
   };
-  const assetPopouts = {
-    open(args) {
-      calls.push(['pop-out', args]);
-      return { ok: true, windowId: 7 };
-    },
-    dock(args) {
-      calls.push(['dock', args]);
-      return { ok: true, docked: true };
-    },
-  };
-
-  registerAssetIpcHandlers(ipcMain, chatStreamClient, (error) => String(error.message || error), assetPopouts);
+  registerAssetIpcHandlers(ipcMain, chatStreamClient, (error) => String(error.message || error));
 
   assert.deepEqual(
     (await handlers.get('chat-stream:asset-list')(null, { stream_id: 'bravo:provider_c-1' })).assets,
@@ -82,8 +71,6 @@ test('main asset IPC handlers forward arguments to chatStreamClient', async () =
   await handlers.get('chat-stream:asset-comment-resolve')(null, { asset_id: 'a1', comment_id: 'c1', resolved: true });
   await handlers.get('chat-stream:asset-review-set')(null, { asset_id: 'a1', review_status: 'approved' });
   await handlers.get('chat-stream:asset-comments-send-to-chat')(null, { asset_id: 'a1' });
-  await handlers.get('chat-stream:asset-pop-out')(null, { asset_id: 'a1' });
-  await handlers.get('chat-stream:asset-dock')(null, { asset_id: 'a1' });
   assert.deepEqual(calls, [
     ['list', { stream_id: 'bravo:provider_c-1' }],
     ['get', { stream_id: 'bravo:provider_c-1', asset_id: 'a1' }],
@@ -94,14 +81,12 @@ test('main asset IPC handlers forward arguments to chatStreamClient', async () =
     ['comment-resolve', { asset_id: 'a1', comment_id: 'c1', resolved: true }],
     ['review-set', { asset_id: 'a1', review_status: 'approved' }],
     ['comments-send', { asset_id: 'a1' }],
-    ['pop-out', { asset_id: 'a1' }],
-    ['dock', { asset_id: 'a1' }],
   ]);
 
   // The bridges are registered from the shared cc handler module, against
   // whichever target the transport supplies (ipcMain, or the ws collector).
   const source = fs.readFileSync(path.join(__dirname, '..', 'main', 'cc_handlers.js'), 'utf8');
-  assert.match(source, /registerAssetIpcHandlers\(target, chatStreamClient, normalizeChatStreamError, assetPopouts\)/);
+  assert.match(source, /registerAssetIpcHandlers\(target, chatStreamClient, normalizeChatStreamError\)/);
 });
 
 test('a delete refused for an open question card keeps the question id and title for the client', async () => {

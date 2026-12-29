@@ -196,7 +196,7 @@ test('web cc exposes householdCommand with exact arguments and no reply rewritin
   const calls = [];
   const reply = { ok: false, error_code: 'unknown_outcome', error: 'Synthetic failure' };
   const transport = { on() {}, fire() {}, call(...args) { calls.push(args); return Promise.resolve(reply); } };
-  const cc = buildCc(transport, { clipboard: {}, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard: {}, reload() {} });
   const fields = { item_id: 'fixture-item' };
   assert.equal(await cc.householdCommand('household.item.done', fields), reply);
   assert.equal(await cc.householdCommand('household.snapshot'), reply);

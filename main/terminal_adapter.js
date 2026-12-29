@@ -8,7 +8,7 @@ const { isCompositeTarget } = require('./assistant_role_guard');
 
 function registerTerminalIpc(ipcMain, config, client, { pty = null, execute = run, platform = process.platform, maxPtysPerConnection = null } = {}) {
   const slots = new Map();
-  // The Web host limits open terminals per browser connection.
+  // The web host limits the number of terminals each browser connection can open.
   const perConnectionCap = Number.isInteger(maxPtysPerConnection) && maxPtysPerConnection > 0 ? maxPtysPerConnection : Infinity;
   const { executionHost, executionCommand } = require('./execution_host');
   function target(host, args) {
