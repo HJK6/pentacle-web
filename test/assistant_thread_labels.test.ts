@@ -8,17 +8,17 @@ const trip: AssistantThreadLabel = { id: 'thr-trip', title: 'Weekend in Taos', m
 const parent = { text: 'Can I see both tracks together on my phone?', sourceKey: JSON.stringify(['example:assistant', 'input-1']) };
 const read = (html: string) => new JSDOM(html).window.document;
 
-test('Assistant input has a name for a single thread, ordered accessible marks for multiple and no empty placeholder', () => {
+test('Assistant input has a name for every thread, in order, and no empty placeholder', () => {
   assert.equal(renderAssistantInputLabels([]), '');
   const single = read(renderAssistantInputLabels([music]));
   assert.equal(single.querySelector('button')?.textContent, music.title);
   assert.equal(single.querySelector('button')?.getAttribute('data-assistant-thread-open'), music.id);
   const multiple = read(renderAssistantInputLabels([trip, music]));
   assert.deepEqual([...multiple.querySelectorAll('button')].map(b => b.getAttribute('data-assistant-thread-open')), [trip.id, music.id]);
-  assert.equal(multiple.body.textContent, '');
+  assert.deepEqual([...multiple.querySelectorAll('button')].map(b => b.textContent), [trip.title, music.title]);
   assert.deepEqual([...multiple.querySelectorAll('button')].map(b => b.title), [trip.title, music.title]);
   assert.equal(multiple.querySelector('path')?.getAttribute('d'), trip.mark);
-  assert.equal(read(renderAssistantInputLabels([music], true)).body.textContent, '');
+  assert.equal(read(renderAssistantInputLabels([music], true)).body.textContent, music.title);
 });
 
 test('Assistant reply shows an exact quote and separate writable reply action, with unquoted name fallback', () => {
@@ -93,7 +93,7 @@ test('real disposable daemon history renders exact single, older quote, correcti
   assert.equal(apply(9).querySelector('.assistant-thread-reply'), null);
   const multi = apply(14);
   assert.deepEqual([...multi.querySelectorAll('.assistant-thread-input-labels [data-assistant-thread-open]')].map(node => node.getAttribute('data-assistant-thread-open')), [b, a]);
-  assert.equal(multi.querySelector('.assistant-thread-input-labels')?.textContent, '');
+  assert.equal(multi.querySelector('.assistant-thread-input-labels')?.textContent, trip.title + music.title);
   assert.ok(state.events.every(event => !event.raw?.thread_origin));
 });
 

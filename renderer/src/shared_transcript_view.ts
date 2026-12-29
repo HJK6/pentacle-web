@@ -229,7 +229,7 @@ function handoverOpen(label: AssistantThreadLabel, before: string, after = '') {
 
 export function renderAssistantInputLabels(labels: readonly AssistantThreadLabel[], multiple = labels.length > 1, key?: string, state?: string, sent?: readonly string[]): string {
   if (!labels.length) return '';
-  return `<div class="assistant-thread-input-labels${multiple && !sent ? ' multiple' : ''}"${key ? ` data-chat-control-key="${escapeHtml(key)}"` : ''}>${labels.map(label => sent?.includes(label.id) ? handoverOpen(label, 'Sent to') : assistantThreadOpen(label, multiple && !sent ? '' : label.title)).join('')}${state ? `<span class="assistant-thread-state">· ${state}</span>` : ''}</div>`;
+  return `<div class="assistant-thread-input-labels${multiple && !sent ? ' multiple' : ''}"${key ? ` data-chat-control-key="${escapeHtml(key)}"` : ''}>${labels.map(label => sent?.includes(label.id) ? handoverOpen(label, 'Sent to') : assistantThreadOpen(label, label.title)).join('')}${state ? `<span class="assistant-thread-state">· ${state}</span>` : ''}</div>`;
 }
 
 export function renderAssistantThreadReply(label: AssistantThreadLabel, quote: AssistantThreadQuote | null, bodyHtml: string, messageId = '', handover = false): string {

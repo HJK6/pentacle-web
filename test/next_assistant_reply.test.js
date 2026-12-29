@@ -2167,6 +2167,14 @@ test('a message to one thread names it at once, says Sent to only when it arrive
   assert.equal(s.$('.threads-detail .next-chat-title').textContent, 'Existing');
 });
 
+test('a message to two threads shows both names also where the service names no arrival', async t => {
+  const later = clock(t), s = await shell(t, { home: [asked()] });
+  await eventually(() => sentTo(s).length, 'filed');
+  assert.deepEqual(sentTo(s), ['Existing', 'Second']);
+  later(); s.disconnect(); await settle(); s.reconnect(); s.daemonBack()(); await settle();
+  assert.deepEqual(sentTo(s), ['Existing', 'Second'], 'reconnected');
+});
+
 test('a message to two threads that reached one says Sent to only for that one', async t => {
   const s = await shell(t, { home: [asked([OTHER]), answered(2, OTHER, 'Please check both')] });
   await eventually(() => from(s).length, 'answered');
