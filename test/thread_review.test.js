@@ -192,6 +192,7 @@ test('stale proposal is refused and the real card keeps both choice and note for
   await click(pending);
   await click(select('q-close'));
   assert.equal(get('.next-question-skip, .next-question-later'), null);
+  assert.doesNotMatch(get('.threads-decision').parentNode.textContent, /feedback only|No action will be taken/);
   assert.equal(get('.next-question-send').disabled, true);
   await click(choice('approve'));
   typeNote('Only after approval');

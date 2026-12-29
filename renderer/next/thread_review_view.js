@@ -60,7 +60,6 @@ function mountThreadDecision(host, controller, context) {
     if (review?.focusQuestion && !proposal && context.questions?.some(q => q.id === review.focusQuestion)) {
       controller.selectContextQuestion?.(context, review.focusQuestion);
     }
-    if (proposal) add(host, 'p', 'threads-review-hint', 'Adding a note sends feedback only. No action will be taken.');
   }
   if (proposal?.dismissed) {
     const reveal = button(host, 'threads-review-link', 'View suggestion', () => {
