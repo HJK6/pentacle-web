@@ -1365,6 +1365,7 @@ try {
   notificationList(args) {
     const payload = { type: 'notification.list' };
     if (args && typeof args === 'object') {
+      if (args.notification_ids !== undefined) payload.notification_ids = args.notification_ids;
       if (args.states !== undefined) payload.states = args.states;
       if (args.limit !== undefined) payload.limit = args.limit;
     }

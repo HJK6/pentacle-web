@@ -151,12 +151,42 @@ function createQuestionNotifications(onChange = () => {}, options = {}) {
     if (missingIdentity) void refreshIdentities();
   }
   function frame(payload, startedAt) {
+    if (payload?.type === '__reconnect') requested = new Set();
     if (payload?.type === 'notification') {
       const item = payload.notification || (payload.producer || payload.question ? payload : null);
       if (item) ingest([item]);
     } else if (Array.isArray(payload?.notifications)) ingest(payload.notifications, startedAt);
   }
-  return { frame, ingest, values, secretViewValues: () => [...viewRecords.values()], refreshIdentities, readVersion: () => version, readFailed: () => readFailed };
+  // Hello contains open questions only. Look up just the visible ask/answer
+  // identities once per connection. A late read cannot supersede a push.
+  let requested = new Set();
+  function history(rows, streamId) {
+    const ids = new Map();
+    for (const row of rows || []) {
+      if (row.notificationId && ['agent-question-ask', 'agent-question-answer'].includes(row.eventCase)) {
+        ids.set(row.notificationId, row.questionId);
+      }
+    }
+    const missing = [...ids.keys()].filter(id => !requested.has(id) && !records.get(id)?.question?.answer);
+    if (options.notificationList) for (let i = 0; i < missing.length; i += 100) {
+      const batch = missing.slice(i, i + 100), connection = requested, started = version;
+      batch.forEach(id => connection.add(id));
+      void options.notificationList({ notification_ids: batch }).then(reply => {
+        if (requested !== connection) return;
+        if (!Array.isArray(reply?.notifications)) throw new Error('Question history unavailable');
+        ingest(reply.notifications.filter(row => batch.includes(row.notification_id) && row.question?.answer), started);
+      }).catch(() => batch.forEach(id => connection.delete(id)));
+    }
+    // The chat owns its surfaced questions, including when no event echoed.
+    // A thread owns only full answers whose two IDs match the visible pointer.
+    return [...records.values()].filter(record => {
+      const question = record.question;
+      if (!question?.answer) return false;
+      if (streamId) return (record.surfaced_to_stream_id || question.producer_stream_id) === streamId;
+      return !!question.question_id && ids.get(record.notification_id) === question.question_id;
+    });
+  }
+  return { history, frame, ingest, values, secretViewValues: () => [...viewRecords.values()], refreshIdentities, readVersion: () => version, readFailed: () => readFailed };
 }
 
 module.exports = { createQuestionNotifications };

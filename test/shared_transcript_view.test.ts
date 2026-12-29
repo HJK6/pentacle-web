@@ -1871,3 +1871,61 @@ test('handoff notes stay visible with either duration setting and operator copie
     assert.equal(container.querySelector('.is-user, fixture'), null);
   }
 });
+
+const historyRecord = {
+  notification_id: 'saved-decision', producer: 'agent_question.v1', state: 'answered',
+  title: 'Choose a route', body: 'Choose one', resolved_at: '2026-10-27T05:47:08.081Z',
+  question: {
+    question_id: 'route', producer_stream_id: 'alpha:example', response_mode: 'single_choice', state: 'answered',
+    options: [{ label: 'Route A', value: 'first', description: 'Shorter' }, { label: 'Route B', value: 'second' }],
+    card: { v: 1, kind: 'decision', recommended: 'first', blocks: [{ type: 'text', text: 'Two routes' }],
+      blocks_after: [{ type: 'text', label: 'Why A', text: 'Less walking' }] },
+    answer: { selections: ['second'], note: 'One\nTwo' },
+  },
+};
+
+test('saved decision reopens once in place with original choices and saved selection', () => {
+  const { container } = newDom();
+  const detail = controllerWithEvents([]).selectSessionDetail(STREAM);
+  const draw = () => replaceTranscriptHtml(container, renderTranscriptTimelineHtml(detail, CHROME, {
+    document: container.ownerDocument, resolvedQuestions: [historyRecord, JSON.parse(JSON.stringify(historyRecord))],
+  }));
+  draw();
+  const summary = container.querySelector('summary')!;
+  assert.match(summary.textContent!, /Answer sent/);
+  assert.match(summary.textContent!, /Choose a route/);
+  assert.match(summary.textContent!, /Route B/);
+  assert.doesNotMatch(summary.textContent!, /Route A/);
+  assert.equal(container.querySelectorAll('details').length, 1);
+  assert.equal(container.querySelector('details')?.open, false);
+  summary.click();
+  draw();
+  assert.equal(container.querySelector('details')?.open, true);
+  const body = container.querySelector('details > div')!;
+  assert.match(body.textContent!, /Two routes.*Route A.*RECOMMENDED.*Shorter.*Route B.*Why A.*Less walking.*One\nTwo/s);
+  assert.equal(body.querySelector('.is-selected')?.textContent, 'Route B');
+  assert.equal(body.querySelectorAll('button, input, textarea, [role=radio]').length, 0);
+  container.querySelector('summary')!.click();
+  assert.equal(container.querySelector('details')?.open, false);
+});
+
+test('history does not mark unsettled, skipped or private answers sent and never copies a secret echo', () => {
+  const { container } = newDom();
+  const detail = controllerWithEvents([]).selectSessionDetail(STREAM);
+  for (const state of ['open', 'failed', 'expired', 'pending']) {
+    container.innerHTML = renderTranscriptTimelineHtml(detail, CHROME, { document: container.ownerDocument,
+      resolvedQuestions: [{ ...historyRecord, state }] });
+    assert.equal(container.querySelector('.nq-completed'), null);
+  }
+  const item = { id: 'echo', notificationId: historyRecord.notification_id, eventCase: 'agent-question-answer',
+    text: 'Operator answered: sensitive example' };
+  for (const subkind of ['secret', 'secret_view']) {
+    const question = { ...historyRecord.question, card: { subkind }, answer: { text: 'sensitive example' } };
+    const html = renderTranscriptTimelineHtml({ transcriptItems: [item] } as never, CHROME, {
+      document: container.ownerDocument, resolvedQuestions: [{ ...historyRecord, question }] });
+    assert.doesNotMatch(html, /sensitive example|Answer sent/);
+  }
+  const question = { ...historyRecord.question, answer: { custom_text: 'Skipped by operator' } };
+  assert.doesNotMatch(renderTranscriptTimelineHtml(detail, CHROME, { document: container.ownerDocument,
+    resolvedQuestions: [{ ...historyRecord, question }] }), /Answer sent/);
+});

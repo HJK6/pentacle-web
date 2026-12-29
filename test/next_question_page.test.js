@@ -72,7 +72,7 @@ test('a page that loads after the daemon snapshot learns open cards from either 
     notificationList: async args => { reads.push(JSON.parse(JSON.stringify(args))); return { notifications: [notice('q-noticed'), { notification_id: 'other', producer: 'memory-cadence', state: 'open' }] }; },
   } });
   await flush();
-  assert.deepEqual(reads, [{ states: ['open'] }]);
+  assert.deepEqual(reads, [{ states: ['open'] }, { states: ['answered', 'resolved'] }]);
   assert.equal(fromNotices.questions().dataset.count, '1', 'notification.list alone, unrelated notices ignored');
   fromNotices.questions().click();
   assert.match(fromNotices.$('.questions-face').textContent, /Card q-noticed/);
@@ -96,7 +96,7 @@ test('a notification read from a lost connection cannot add a card after the rec
   const page = openPage(t, { cc: {
     webConnectionState: () => ({ open: true, epoch }),
     promptList: async () => ({ ok: false, error: 'busy' }),
-    notificationList: () => new Promise(resolve => reads.push(resolve)),
+    notificationList: ({ states }) => states.includes('open') ? new Promise(resolve => reads.push(resolve)) : Promise.resolve({ notifications: [] }),
   } });
   await flush();
   assert.equal(reads.length, 1);

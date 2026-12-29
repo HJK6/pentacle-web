@@ -60,7 +60,7 @@ function exactThreadQuestion(reply, requestId, threadId, candidate) {
     ? question : null;
 }
 
-async function mountThreadPanel(host, { cc, boundary, questionController, reviewAttempts = new Map(), archives, threadDrafts, replaceView, env = host.ownerDocument.defaultView,
+async function mountThreadPanel(host, { cc, boundary, questionController, resolvedQuestions, reviewAttempts = new Map(), archives, threadDrafts, replaceView, env = host.ownerDocument.defaultView,
   leadChange = () => ({ name: 'A new agent' }),
   icons, initialThreadId, switchFrom, onFullScreen, onNavigate, onBinding, onFiling, onRevoke, onSummary, onQuestion, jumpNativeSource, onSwitch, attachTranscriptScroll, onClose = () => {}, onScopeLost = () => {}, openStore = openThreadIndexedStore, filingsFor, browseStateFor,
   getInventory = () => ({}), subscribeInventory = () => () => {}, recorderOptions, addressedRoute, addressedVoice, addressedScope, addressedConversation, onDelivery, onDeliveryStates = () => {}, cacheFor, ownsCache, readList, markLinks = () => {} } = {}) {
@@ -1064,7 +1064,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   }
   view = mountThreads(host, { summaryActions, replaceView: replaceView && { ...replaceView, media, recorderOptions }, questionController, browseState: browseStateFor?.(initial), icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose, opening: opening.node, conversation: {
       actions: { historyRendered(node) { activeComposer?.historyRendered(node); } },
-      extras: { paintMedia(node, entries) {
+      extras: { resolvedQuestions, paintMedia(node, entries) {
         hydrateDesignPreviews(node, fetchBlob);
         images.hydrate(node);
         node.ownerDocument.defaultView?.PentacleChatView?.hydrateVideoAttachments(node);

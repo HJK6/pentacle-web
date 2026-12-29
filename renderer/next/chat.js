@@ -117,6 +117,7 @@ function ledgerDetail(entries, summaries) {
     tone: entry.kind === 'input' ? 'user' : entry.kind === 'event' ? 'system' : 'assistant', isUser: entry.kind === 'input',
     displayRule: entry.kind === 'input' ? 'bubble:user' : entry.kind === 'event' ? 'activity:thread-event' : 'bubble:assistant',
     eventCase: '', provider: '', source: '', threadRequestId: entry.requestId,
+    ...(entry.answerId && { eventCase: 'agent-question-answer', notificationId: entry.answerId, questionId: entry.subjectId }),
     threadSourceMissing: entry.sourceMissing, threadPreview: entry.preview,
   })) };
 }
@@ -240,11 +241,12 @@ function holdingPlace(scroller, host, change) {
 // page repaints its transcripts.
 let dashboardBoards = [];
 const ledgerChats = new Set();
+function refreshLedgerChats() { for (const repaint of ledgerChats) repaint(); }
 function setDashboardBoards(boards) {
   const next = (boards || []).map(({ id, name, kind }) => ({ id, name, kind }));
   if (JSON.stringify(next) === JSON.stringify(dashboardBoards)) return false;
   dashboardBoards = next;
-  for (const repaint of ledgerChats) repaint();
+  refreshLedgerChats();
   return true;
 }
 
@@ -325,7 +327,8 @@ function mountChat(host, conversation = {}) {
     const anchorEntry = anchorIndex >= 0 ? history[newIds.indexOf(oldIds[anchorIndex])] : null;
     paintedThread = thread; paintedSummaries = messageSummaries(); watchSummaries();
     const detail = ledgerDetail(history, paintedSummaries);
-    replace(markup({ source: { detail, note: ledgerNote(thread) }, extras: { renderOptions: { allowReplies: false, allowQueuedSendNow: false, allowFailedDiscard: true } } }));
+    const resolvedQuestions = current.extras?.resolvedQuestions?.(detail.transcriptItems);
+    replace(markup({ source: { detail, note: ledgerNote(thread) }, extras: { renderOptions: { resolvedQuestions, allowReplies: false, allowQueuedSendNow: false, allowFailedDiscard: true } } }));
     decorateSendLines(host, undefined, thread.waitingFor);
     paintedHistory = history;
     paintedSummary = thread.summary;
@@ -715,7 +718,7 @@ function createChatWindow({ source, actions, extras, env }) {
     }
     detail = withHomeExchanges(detail, bound?.exchanges);
     const chat = chatFor(element);
-    const transcript = chat.markup({ source: { detail }, extras: { renderOptions: { streamId: id, threadId: bound?.id, secretViewQuestions: extras.secretViewQuestions?.() || [], allowQueuedSendNow: true, allowFailedDiscard: true, ...(context.home && { assistantThreadLabels: extras.assistantLabels?.() }) } } });
+    const transcript = chat.markup({ source: { detail }, extras: { renderOptions: { streamId: id, threadId: bound?.id, resolvedQuestions: extras.resolvedQuestions?.(detail?.transcriptItems, id), secretViewQuestions: extras.secretViewQuestions?.() || [], allowQueuedSendNow: true, allowFailedDiscard: true, ...(context.home && { assistantThreadLabels: extras.assistantLabels?.() }) } } });
     const status = historyReads.status(id);
     pane.waiting = !!status.message;
     const note = historyNote(id, detail, status, bound);
@@ -899,5 +902,5 @@ function createChatWindow({ source, actions, extras, env }) {
   return { paintTranscript, paintRows, showEarlier, attachTranscriptScroll, revealNativeSource, revealNativeOccurrence, revealNativeMessage, updateNativeSummary, clearBoundMarkers() { boundMarkers.clear(); }, clearMarkers() { homeMarkers.clear(); boundMarkers.clear(); } };
 }
 
-module.exports = { createChatWindow, mountChat, chatFor, renderLedgerHistory, renderLedgerDelivery, setDashboardBoards, revealChatRow, withThreadSends, threadChatEntryKey, threadMarkSvg,
+module.exports = { refreshLedgerChats, createChatWindow, mountChat, chatFor, renderLedgerHistory, renderLedgerDelivery, setDashboardBoards, revealChatRow, withThreadSends, threadChatEntryKey, threadMarkSvg,
   paneFor, selecting, atLatest, moveTo, transcriptRows, transcriptPlace, restoreTranscriptPlace };

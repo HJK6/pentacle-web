@@ -4,7 +4,7 @@
 // view adapter keeps the original subject and destination metadata intact.
 const {
   decodeThreadList, decodeThreadShow, decodeThreadTimeline, decodeAssistantHomeHistory, decodeThreadTimelineKey,
-  hasThreadAppendTarget, threadEntryBody, threadEntryPresentation, decodeThreadMilestone,
+  hasThreadAppendTarget, threadAnswerId, threadEntryBody, threadEntryPresentation, decodeThreadMilestone,
 } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const { readRolling } = require('./thread_review');
 const { validTime, advances } = require('./thread_timeline_key');
@@ -80,6 +80,7 @@ function presentTimelinePage(page, threadMedia, cursor) {
     && (!page.next_key || validTime(page.next_key[0]));
   return {
     entries: page.entries.map(row => {
+      const answerId = threadAnswerId(row);
       const body = threadEntryBody(row), presentation = threadEntryPresentation(row);
       const milestone = threadMedia && !body.sourceMissing ? decodeThreadMilestone(row.milestone) : null;
       const dashboardLink = presentation === 'reply' && body.full && !body.sourceMissing
@@ -87,6 +88,7 @@ function presentTimelinePage(page, threadMedia, cursor) {
       const summary = presentation === 'input' && body.full && !body.sourceMissing ? decodeMessageSummary(row.summary) : undefined;
       return {
         ...(summary && { summary }),
+        ...(answerId && { answerId }),
         identity: [row.subject_kind, row.subject_stream, row.subject_id],
         ...(row.entry_kind === row.subject_kind && (row.subject_kind === 'direct_message' || row.subject_kind === 'direct_reply')
           && { directTurn: true }),

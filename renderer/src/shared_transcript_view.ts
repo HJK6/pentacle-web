@@ -47,6 +47,8 @@ import type {
   ChatVideo,
   DesignLink,
 } from 'pentacle-chat-core';
+import { completedQuestion } from '../next/question_typed.js';
+import { savedQuestionAnswer, privateQuestionCard, type SavedQuestionAnswer } from 'pentacle-chat-core';
 import { chatVideoAttachment, chatVideoDurationLabel, chatVideoSizeLabel, splitFencedText, buildDesignPath, isDesignLink, buildWebTranscriptDisplayBody, formatAssistantActivity, isDateOrRangeStartText, localizeUtcInText, parsePentacleQuestionAnswerText, interpretPentacleEvent, MESSAGE_DUTY_LABELS, parseSecretViewNotification } from 'pentacle-chat-core';
 import { validVoiceMetadata } from './voice_metadata';
 
@@ -73,6 +75,7 @@ export type TranscriptRenderOptions = {
   pictureCards?: boolean;
   allowQueuedSendNow?: boolean;
   allowFailedDiscard?: boolean;
+  document?: Document;
   resolvedQuestions?: readonly ResolvedQuestionRecord[];
   secretViewQuestions?: readonly unknown[];
   threadId?: string | null;
@@ -109,12 +112,17 @@ function webLocalFileContext(item: PentacleTranscriptItem, options: TranscriptRe
 }
 
 export type ResolvedQuestionRecord = {
+  title?: string;
+  body?: string;
+  created_at?: string;
   notification_id?: string;
   state?: string;
   resolved_at?: string;
   resolution?: { at?: string };
   question?: {
     question_id?: string;
+    card?: unknown;
+    response_mode?: string;
     state?: string;
     answered_at?: string;
     options?: { label?: string; value?: unknown }[];
@@ -122,32 +130,45 @@ export type ResolvedQuestionRecord = {
   };
 };
 
+type AnswerRow = PentacleTranscriptItem & {
+  completed?: { record: ResolvedQuestionRecord; answer: SavedQuestionAnswer };
+};
+
 // Durable answers can arrive without an event echo (including on reload).
 // Interleave by immutable resolution time, then suppress only a matching identity.
-export function withResolvedQuestionAnswers(items: readonly PentacleTranscriptItem[], records: readonly ResolvedQuestionRecord[] = []): PentacleTranscriptItem[] {
-  const result = [...items];
-  const echoed = new Set(items.filter(item => item.eventCase === 'agent-question-answer').map(item => item.notificationId));
+export function withResolvedQuestionAnswers(items: readonly PentacleTranscriptItem[], records: readonly ResolvedQuestionRecord[] = []): AnswerRow[] {
+  const result: AnswerRow[] = [...items];
   const seen = new Set<string>();
   const time = (record: ResolvedQuestionRecord) => record.resolved_at || record.question?.answered_at || record.resolution?.at || record.question?.answer?.at || '';
   const ordered = [...records].sort((a, b) => (Date.parse(time(a)) || Infinity) - (Date.parse(time(b)) || Infinity) || String(a.notification_id).localeCompare(String(b.notification_id)));
   for (const record of ordered) {
     const id = record.notification_id;
     const question = record.question;
-    if ((question as { card?: { subkind?: string } } | undefined)?.card?.subkind === 'secret_view') continue;
-    const answer = question?.answer;
-    if (!id || !answer || echoed.has(id) || seen.has(id) || record.state === 'open' || question?.state === 'open') continue;
+    if (!id || !question || seen.has(id)) continue;
+    const secret = privateQuestionCard(question.card);
+    const answer = ['answered', 'resolved'].includes(record.state || '') && savedQuestionAnswer(question);
+    if (!answer && !secret) continue;
     seen.add(id);
-    const values = answer.selections || (answer.value !== undefined ? [answer.value] : []);
-    const selections = values.map(value => question?.options?.find(option => String(option.value) === String(value))?.label || String(value));
-    const text = answer.custom_text || answer.text || '';
-    if (!text && !selections.length) continue;
+    const completed = answer && question.question_id && record.title?.trim() ? { record, answer } : undefined;
+    // Preserve the server row's anchor, even when a replay delivered it twice.
+    let echoed = false;
+    for (let index = 0; index < result.length; index++) {
+      const item = result[index];
+      if (item.eventCase !== 'agent-question-answer' || item.notificationId !== id) continue;
+      if (secret || echoed) { result.splice(index--, 1); continue; }
+      echoed = true;
+      if (completed) result[index] = { ...item, completed };
+    }
+    if (echoed || !answer) continue;
+    const selections = answer.selectedIndices.map(index => question.options?.[index - 1]?.label);
+    const text = answer.text;
     const timestamp = time(record);
     const interpreted = interpretPentacleEvent({
       daemon_seq: Number.NaN, host: '', provider: '', stream_id: '', session_id: '', session_name: '', timestamp,
       kind: 'USER', text: JSON.stringify({ type: 'notification.answer', answer: { notification_id: id, text, selections, note: answer.note } }),
     });
-    const row: PentacleTranscriptItem = {
-      id: `answer:${id}:${question?.question_id || ''}`, timestamp, timestampLabel: '', label: interpreted.label,
+    const row: AnswerRow = {
+      completed, id: `answer:${id}:${question?.question_id || ''}`, timestamp, timestampLabel: '', label: interpreted.label,
       tone: interpreted.tone, provider: '', source: 'durable-question', text: interpreted.text,
       kind: 'USER', isUser: false, eventCase: interpreted.caseId, displayRule: interpreted.displayRule, notificationId: id,
     };
@@ -1108,10 +1129,26 @@ export function renderTranscriptTimelineHtml(
       flushTurn();
       output.push(`<div class="slot-chat-timestamp" role="separator" title="${escapeHtml(item.timestamp)}">${escapeHtml(exactTime(item))}</div>`);
     }
+    if (item.completed) {
+      flushTurn();
+      const { record, answer } = item.completed;
+      const key = JSON.stringify([options.streamId, record.notification_id, record.question?.question_id]);
+      const doc = options.document || document;
+      const pictures = {
+        frame(blob: { sha: string; mime: string }, alt: string) {
+          const template = doc.createElement('template');
+          template.innerHTML = renderAttachmentHtml({ key: blob.sha, mime: blob.mime, name: alt }, 0, key + blob.sha);
+          return template.content;
+        },
+      };
+      output.push(completedQuestion(doc, record, answer, key, JSON.stringify([options.streamId || '', item.id]), pictures));
+      lastTime = time;
+      continue;
+    }
     if (display.presentation === 'answer') {
       flushTurn();
       const group = [item];
-      while (rows[index + 1]?.display.presentation === 'answer') group.push(rows[++index].item);
+      while (rows[index + 1]?.display.presentation === 'answer' && !rows[index + 1].item.completed) group.push(rows[++index].item);
       output.push(renderAnswers(group, options));
       lastTime = Date.parse(group[group.length - 1].timestamp || '');
       continue;

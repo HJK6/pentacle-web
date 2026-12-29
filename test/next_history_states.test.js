@@ -79,3 +79,43 @@ test('answered questions hidden above the visible window are still not message h
   const visible = { transcriptItems: answered(120), remainingCount: 120 };
   assert.equal(hasRows(visible, () => ({ transcriptItems: answered(240) })), false);
 });
+
+test('a loaded answer retrieves its own question on cold open and renders once across replay', async t => {
+  const row = { id: 'answer-1', eventCase: 'agent-question-answer', notificationId: 'notice-a',
+    text: 'Operator answered: decline', displayRule: 'activity:question', kind: 'USER', tone: 'system' };
+  const record = { notification_id: row.notificationId, producer: 'agent_question.v1', state: 'answered',
+    title: 'Buy a ticket?', body: 'A day pass', question: {
+      producer_stream_id: 'fixture:a', question_id: 'ticket', response_mode: 'single_choice', state: 'consumed',
+      card: { v: 1, kind: 'approval', subkind: 'spend', recommended: 'approve',
+        blocks: [{ type: 'amount', value: '$10', caption: 'per day' }] },
+      options: [{ label: 'Buy', value: 'approve' }, { label: 'Don’t buy', value: 'decline' }],
+      answer: { selections: ['decline'] },
+    } };
+  const reads = [];
+  const app = openApp(t, {
+    sessions: [assistant, chat('a')],
+    cc: { notificationList: async args => {
+      if (!args.notification_ids) return { notifications: [] };
+      reads.push(...args.notification_ids);
+      return { notifications: [record] };
+    } },
+    configure(window) {
+      const select = window.PentacleChatStore.selectSessionDetail.bind(window.PentacleChatStore);
+      window.PentacleChatStore.selectSessionDetail = (id, options) => id === 'fixture:a'
+        ? { transcriptItems: [row, { ...row, id: 'replay' }], remainingCount: 0 } : select(id, options);
+    },
+  });
+  await settle();
+  app.open('fixture:a');
+  await settle();
+  assert.deepEqual(reads, ['notice-a']);
+  const card = () => app.$('[data-pane=chat] .nq-completed');
+  assert.match(card().querySelector('summary').textContent, /Answer sent.*Buy a ticket.*Don’t buy/);
+  assert.doesNotMatch(card().textContent, /Operator answered|decline/);
+  card().querySelector('summary').click();
+  app.frame({ type: 'notification', notification: record });
+  await settle();
+  assert.equal(app.$$('[data-pane=chat] .nq-completed').length, 1);
+  assert.equal(card().open, true);
+  assert.match(card().querySelector('details > div').textContent, /\$10.*Buy.*RECOMMENDED.*Don’t buy/);
+});

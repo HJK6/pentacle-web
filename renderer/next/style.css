@@ -1431,3 +1431,17 @@ summary.thread-event-head::-webkit-details-marker{display:none}
 .replace-prompt button{width:32px;height:32px;display:grid;place-items:center;border-radius:10px;color:var(--dim)}
 .replace-prompt button.active{background:var(--accent-soft);color:var(--accent)}.replace-prompt button:disabled{opacity:.4;cursor:default}
 .replace-prompt [role=status]:not(:empty){flex-basis:100%;padding:0 0 8px;color:var(--dim);font-size:12.5px}
+
+/* The completed card shares the active form's heading, blocks and choice rows. */
+.nq-completed{display:block;margin:0;overflow-wrap:anywhere}
+.thread-inner>.nq-completed+.nq-completed{margin-top:-6px}
+.nq-completed>summary{cursor:pointer;list-style:none}
+.nq-completed>summary::-webkit-details-marker{display:none}
+.nq-completed>summary:focus-visible{outline:2px solid var(--accent);outline-offset:4px}
+.nq-completed .next-question-card-header svg:last-child{transform:rotate(90deg)}
+.nq-completed[open] .next-question-card-header svg:last-child{transform:rotate(-90deg)}
+.nq-completed[open] .nq-saved{display:none}
+.nq-completed>div{margin-top:12px}
+.nq-completed p{margin:0}
+.nq-completed .next-question-option,.nq-completed .nq-body{white-space:pre-wrap}
+.nq-completed .next-question-option:hover{background:var(--hover)}

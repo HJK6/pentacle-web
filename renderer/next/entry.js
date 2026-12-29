@@ -44,7 +44,7 @@ const { createThreadPopover } = require('./thread_popover');
 const { retryPause } = require('./thread_read_session');
 const { rememberBoundary } = require('./history_boundary');
 const { decodeThreadTimelineKey, readAssistantHistoryPage } = require('./threads_read_model');
-const { createChatWindow, chatFor, renderLedgerHistory, setDashboardBoards, paneFor, selecting, atLatest, moveTo, transcriptPlace, restoreTranscriptPlace } = require('./chat');
+const { createChatWindow, refreshLedgerChats, chatFor, renderLedgerHistory, setDashboardBoards, paneFor, selecting, atLatest, moveTo, transcriptPlace, restoreTranscriptPlace } = require('./chat');
 const { createChatHistory } = require('./chat_history');
 const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
 const { registeredSendGuard } = require('./thread_chat');
@@ -80,7 +80,12 @@ function invalidateLaneInventory() {
 }
 let lanesControl = null;
 let questionsControl = null;
-const questionNotifications = createQuestionNotifications(() => questionsControl?.update({ notifications: questionNotifications.values() }), { promptList: args => cc.promptList(args) });
+const questionNotifications = createQuestionNotifications(() => {
+  questionsControl?.update({ notifications: questionNotifications.values() });
+  refreshLedgerChats();
+}, {
+  promptList: args => cc.promptList(args), notificationList: args => cc.notificationList(args),
+});
 function applyLaneFrame(frame) {
   if (!frame) return;
   laneFeed.frame(frame);
@@ -254,6 +259,7 @@ const chatWindow = createChatWindow({
   },
   actions: { cc },
   extras: {
+    resolvedQuestions: questionNotifications.history,
     secretViewQuestions: () => questionNotifications.secretViewValues(),
     laneTargets: laneNameTargets,
     assistantLabels: assistantLabels.labels,
@@ -1219,7 +1225,7 @@ function renderPopover() {
     if (!threadsControl) threadsControl = mountThreadPopover(popover, {
       initialThreadId: ordinaryThreadLink,  env: window, recorderOptions: microphone.recorderOptions, onClose: closeThread, onReady: anchorPopover,
       onNavigate: navigateThread, onBinding: bindThread, onSummary: updateThreadSummary, jumpNativeSource, markLinks,
-      questionController: () => questionsControl, onDeliveryStates: followRecords,
+      questionController: () => questionsControl, resolvedQuestions: questionNotifications.history, onDeliveryStates: followRecords,
       onQuestion: async (id, control, valid) => {
         const context = threadContext, seat = threadSeat(), stream = threadStream();
         if (!control || !seat || !stream || !valid() || cards[seat].id !== stream) return false;
@@ -2079,7 +2085,9 @@ async function loadSnapshot() {
     if (snapshot?.connected) directDrafts.again();
     if (typeof cc.notificationList === 'function') {
       const startedAt = questionNotifications.readVersion();
-      void cc.notificationList({ states: ['open'] }).then(reply => {
+      // A resolved question can have no visible event. Keep its bounded read
+      // separate so recent answers cannot displace waiting questions.
+      for (const states of [['open'], ['answered', 'resolved']]) void cc.notificationList({ states }).then(reply => {
         const latest = cc.webConnectionState?.();
         if (current && latest?.epoch !== current.epoch) return;
         if (Array.isArray(reply?.notifications)) questionNotifications.ingest(reply.notifications, startedAt);
