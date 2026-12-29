@@ -18,7 +18,7 @@ keeps its drafts while the page is open. Its tag expires on restart.
 
 ## Hosts and identity
 
-When multiple machines are known, the chat header identifies the host.
+When multiple machines are known, the chat header identifies the host automatically.
 Use the daemon’s actual host IDs and configure a terminal transport for
 each remote machine. A display label alone does not make a host reachable.
 
@@ -85,21 +85,15 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | --- | --- | --- |
 | `features` | Object; example flags below | Defaults before saved Settings overrides. |
 | `features.chatUi` | Legacy, ignored | Web always requests the configured assistant. The daemon decides whether to include it. |
-| `features.inputBar` | Boolean; example true | Retained compatibility flag; currently unused. |
 | `features.usage` | Legacy, ignored | Web always subscribes to available usage updates. The daemon needs a configured limits collector to supply fresh data. |
-| `features.dashboards` | Boolean; false | Dashboard/widgets controls; actual backends require external adapters. |
+| `features.dashboards` | Boolean, false | Retained for dashboard adapters. Web builds the menu from Design and the hosted catalog, then hides boards according to the viewer’s settings. |
 | `dashboards` | Object; absent | Dashboard view settings below. A host's `publicConfig` never sends `catalogRoot` to the renderer. |
 | `dashboards.catalogSpecId` | String; absent | Spec id under which the operator published the `dashboard-catalog` asset (`asset_id` `dashboard-catalog`). Unset = no catalog: the dashboards view shows only built-ins and makes no catalog call. Not secret; keep your own value in local configuration. See [Dashboards view](https://github.com/HJK6/pentacle/blob/main/docs/dashboards_view.md#runtime-catalog). |
 | `dashboards.catalogRoot` | Required directory | Absolute, readable root of the private catalog. |
 | `dashboards.designLibraryRoot` | Required directory | Absolute, readable Design library root. Neither root may contain host configuration or credentials. |
-| `dashboards.hidden` | String array; `[]` | Hide exact dashboard IDs, taking precedence over `showRetired`. |
-| `dashboards.showRetired` | Boolean; `false` | List registered retired boards after active boards. |
-| `dashboards.modeler3d.url` | String; absent | Absolute HTTP(S) viewer URL without embedded credentials. No default host; keep it in private local configuration. See [Dashboards view](https://github.com/HJK6/pentacle/blob/main/docs/dashboards_view.md) for states, sandbox limits and compatibility checks. |
 | `features.mic` | Boolean; false | Allow the host to contact the configured microphone service. Browser recording uses device permissions. |
-| `features.sourceTags` | Boolean; false | Host tags on sessions. Reload after changing. |
 | `features.showTurnDuration` | Legacy, ignored | Chat shows elapsed time when a completed turn includes it. Raw terminal dividers stay hidden. |
 | `features.assistantRole` | String; absent or empty | Private opt-in for a daemon session with exactly this existing `role`. That row pins first and cannot be deleted in the browser. Public examples leave it off; do not commit a private role value. |
-| `features.rawTmux` | Boolean; example false | Retained compatibility flag; currently unused. |
 | `mic` | Object; absent | Optional microphone settings below. |
 | `micServerUrl` | String; `http://127.0.0.1:7780` | Mic HTTP endpoint unless useStreamHost is enabled. |
 | `mic.useStreamHost` | Boolean; false | Derive `http://<chatStream.url hostname>:7780`. Missing/invalid chatStream URL falls back to micServerUrl. |
@@ -108,6 +102,9 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | `mic.startCommand` | Object; absent | Optional host-owned recovery command: absolute `file` path and string-array `args`. Requires `features.mic` and local mic mode (`useStreamHost` false). The host runs it only on a recovery request, with a 75-second timeout and readiness proof; it is stripped from browser configuration. |
 | `wakeWord` | String; absent | Display hint for compatible clients. The service owns wake detection. |
 | `machineStats` | Object; absent, ignored | Accepted compatibility key for old overlays. No fields in this object configure web stats. |
+
+Existing profiles can keep `dashboards.hidden`, `dashboards.showRetired` and
+`dashboards.modeler3d.url` for adapters. These fields do not control the Web menu.
 
 The [optional microphone service](https://github.com/HJK6/pentacle/blob/main/mic-server/README.md) runs separately.
 Keep `features.mic: false` until the intended service is ready.
@@ -136,14 +133,21 @@ characters. See [limits health contract](https://github.com/HJK6/pentacle/blob/m
 | --- | --- | --- |
 | `appName` | String; example `Pentacle` | Browser document title. Keep it present in a custom overlay. |
 | `appId` | String; example `com.pentacle.app` | Accepted compatibility metadata; no web runtime effect. |
-| `agents` | Object keyed by provider; example claude/codex labels | Provider menu labels and optional initial text. Each entry accepts `label` (provider label), `startupMessage` (absent), `startupDelayMs` (1500). A configured startupMessage is sent after a new session attaches. |
-| `dark` | Theme object; bundled example | Retained theme input, backfilled as an object when missing. Public renderer appearance is controlled by Settings/CSS; this object does not override its palette. |
-| `terminal` | Xterm theme object; bundled example | Terminal colours. Recognized fields: background, foreground, cursor, cursorAccent, selectionBackground; black/red/green/yellow/blue/magenta/cyan/white and their bright-prefixed counterparts. Exact bundled hex defaults are in the example. Missing objects are backfilled; partial objects are not deep-merged. |
+| `agents` | Object keyed by provider | Web accepts existing provider metadata. The daemon manages session startup. |
+| `dark` | Theme object | The loader keeps this compatibility input. Web uses its own palette. |
+| `terminal` | Theme object | The loader fills missing `dark` and `terminal` objects from the example. It keeps each supplied object as given. |
 | `artifactDirs` | String array; absent | Accepted compatibility key; no artifact-directory scanner is wired into the web host. |
 | `repoRoots` | String array; absent | Accepted compatibility key; no repository artifact scanner is wired into the web host. |
-| `dashboardHub` | Object; absent | The browser bridge exposes it to optional dashboard adapters when `url` (string) is set. No bundled hub is started. Additional adapter-owned fields pass through. |
+| `dashboardHub` | Object, absent by default | Optional adapters may use this setting. Supply a `url` and any fields your adapter requires. |
 
 The Web host uses `hosts`, `remote`, `peers`, `tmux` and `localWsl` through
 `main/execution_host.js`. Set host routing in the private profile. The host
 returns a limited set of presentation and transport settings to the browser.
 Keep credentials, private modules and release settings outside asset roots.
+
+## Browser pop-outs
+
+The optional `browserPopouts` adapter for `installWebCc` is deprecated.
+It remains available through 3.1.0. We plan to remove it in the following
+release after checking external integrations. The standard Web view uses
+panes in the same window.
