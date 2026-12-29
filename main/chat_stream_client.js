@@ -512,7 +512,7 @@ try {
     const payload = {
       type: 'hello',
       client: 'pentacle',
-      capabilities: { assistant_composite_v1: this._cfg?.features?.chatUi === true, work_lanes_v1: true, work_lane_updates_v1: true },
+      capabilities: { assistant_composite_v1: true, work_lanes_v1: true, work_lane_updates_v1: true },
       build_sha: this._buildSha,
       subscribe: this._helloSubscribePayload(),
     };
@@ -525,8 +525,7 @@ try {
   }
 
   _helloSubscribePayload() {
-    const cfg = this._cfg || {};
-    const chatStream = cfg.chatStream || {};
+    const chatStream = this._cfg?.chatStream || {};
     const subscribe = { include_subagents: true, events_mode: 'summary' };
     const localHostId = chatStream.hostMap && chatStream.hostMap.local;
 
@@ -535,15 +534,7 @@ try {
     }
     if (chatStream.snapshot === false) subscribe.snapshot = false;
 
-    const excludeEventTypes = [];
-    if (cfg.features && cfg.features.usage === false) {
-      excludeEventTypes.push('limits.update');
-    }
-    if (excludeEventTypes.length > 0) {
-      subscribe.exclude_event_types = excludeEventTypes;
-    }
-
-    if (!subscribe.opened_by_host_ids && !subscribe.exclude_event_types && subscribe.snapshot !== false) {
+    if (!subscribe.opened_by_host_ids && subscribe.snapshot !== false) {
       return { all: true, include_subagents: true, events_mode: 'summary' };
     }
     return subscribe;
