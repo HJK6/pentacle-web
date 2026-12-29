@@ -217,7 +217,7 @@ test('opening a list marks its scope through page one; unseen rows on every page
   assert.deepEqual(daemon.marks, [{ type: 'work_lanes.updates.seen', scope: 'all', through: 40 }]);
   assert.deepEqual(daemon.reads[0], { type: 'work_lanes.updates', limit: 30 });
   const more = byId(body, 'updates-more');
-  assert.deepEqual([more.getAttribute('role'), more.getAttribute('aria-label')], ['progressbar', 'Loading earlier updates']);
+  assert.deepEqual([more.getAttribute('role'), more.getAttribute('aria-label')], ['status', 'Loading earlier updates']);
   scrollTo(window, body, { top: 1000, height: 2400, view: 800 });
   await settle();
   assert.equal(daemon.reads.length, 1, 'far from the end nothing more is read');

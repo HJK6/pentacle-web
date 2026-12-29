@@ -980,7 +980,6 @@ div.slot-chat-disclosure,.slot-chat-disclosure>summary{display:flex;align-items:
 .next-lanes-parked-line{color:var(--dim)}
 .next-lanes-lane-counts,.next-lanes-goal-meta{margin:8px 0 0;font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
 .next-lanes-lane .next-lanes-meter,.next-lanes-goal>.next-lanes-meter{margin-top:14px}
-.next-lanes-loading,.next-lanes-wait{margin:14px 0 0;font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
 .next-lanes-retry-line{display:flex;align-items:center;min-height:44px;width:100%;text-align:left;font-size:15px;color:var(--amber)}
 .next-lanes-retry-line:hover{color:var(--text)}
 .next-lanes-question-cards:not(:empty){margin-top:14px}
@@ -1027,7 +1026,7 @@ div.slot-chat-disclosure,.slot-chat-disclosure>summary{display:flex;align-items:
 .next-lanes-updates-fill{position:absolute;inset:0;background:var(--hover);pointer-events:none}.next-lanes-updates-tile:hover .next-lanes-updates-fill{background:var(--press)}
 .next-lanes-updates-tile-main{position:relative;flex:1;min-width:0;display:flex;flex-direction:column}.next-lanes-updates-chevron{position:relative;flex:none;color:var(--dim)}
 .next-lanes-updates-heading,.next-lanes-updates-dayname{font-family:var(--label);text-transform:var(--label-case);letter-spacing:var(--label-track);font-size:12.5px;font-weight:600;color:var(--faint)}.next-lanes-updates-heading.fresh{color:var(--accent)}
-.next-lanes-updates-tile .next-lanes-update{margin-top:2px}.next-lanes-updates-empty{margin:6px 0 2px;color:var(--dim);font-size:14px}
+.next-lanes-updates-tile .next-lanes-update{margin-top:2px}
 .next-lanes-update{display:flex;gap:10px;width:calc(100% + 16px);margin:0 -8px;padding:8px;border-radius:10px;color:inherit;font:inherit;text-align:left}button.next-lanes-update:hover{background:var(--hover)}
 .next-lanes-updates-tile .next-lanes-update{width:100%;margin-left:0;margin-right:0;padding-left:0;padding-right:0}
 .next-lanes-update-mark{flex:none;display:grid;place-items:center;width:14px;height:19px;color:var(--faint)}.next-lanes-update-mark.m-done.fresh{color:var(--accent)}.next-lanes-update-mark.m-blocked{color:var(--amber)}.next-lanes-update-mark.m-waiting.fresh,.next-lanes-update-mark.m-decision.fresh{color:var(--text)}
@@ -1036,9 +1035,6 @@ div.slot-chat-disclosure,.slot-chat-disclosure>summary{display:flex;align-items:
 .next-lanes-update-when{flex:none;display:flex;align-items:center;margin-top:2px;font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--faint);white-space:nowrap}.next-lanes-update-new{width:6px;height:6px;margin-right:7px;border-radius:50%;background:var(--accent)}
 .next-lanes-update-sub{margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--label);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--faint)}
 .next-lanes-updates-dayname{margin:24px 0 4px}.next-lanes-updates-note{margin:18px 0 0;color:var(--dim);font-size:14px}.next-lanes-goal-updates{margin-top:24px}.next-lanes-goal-updates .next-lanes-updates-dayname{margin-top:0}
-.next-lanes-updates-loading{display:flex;justify-content:center;padding:18px 0}.next-lanes-updates-more-wrap .next-lanes-updates-loading{padding:14px 0}
-/* still, by the lanes rule that only live work moves; the phone's indicator spins */
-.next-lanes-updates-spinner{width:18px;height:18px;border-radius:50%;border:2px solid var(--accent-soft);border-top-color:var(--accent);transform:rotate(45deg)}
 /* end lanes updates */
 
 /* Part-by-part report review. The report pane is the sole vertical scroller. */
