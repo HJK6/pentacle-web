@@ -422,7 +422,7 @@ async function limitsSettings(ctx) {
 }
 module.exports.limitsSettings = isolated(limitsSettings);
 async function composer(ctx) {
-  const { session, report, cdp } = ctx; await visit(ctx);
+  const { session, report } = ctx; await visit(ctx);
   await openLinkedChat(session, 'local:web-gate-1');
   await session.waitFor("!!document.querySelector('.card [data-next-message]')", { timeoutMs: ctx.timeoutMs });
   await session.eval(`(() => { window.__nextSends=[]; window.PentacleChatStore.setSendBridge(async args => { window.__nextSends.push(args); if(window.__nextSends.length===1) await new Promise(resolve=>window.__releaseNextSend=resolve); return {ok:true}; }); const e=document.querySelector('.card [data-next-message]'); e.value='draft to keep'; e.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
@@ -456,7 +456,7 @@ async function composer(ctx) {
   await session.waitFor("window.__nextSends.length === 2", {timeoutMs:ctx.timeoutMs});
   report.ok('all five attachments are included in the outbound turn', await session.eval(
     "window.__nextSends[1].attachments.length === 5 && window.__nextSends[1].attachments.every(attachment => attachment.key)"));
-  await cdp.sleep(100);
+  await session.waitFor("!document.querySelector('.card .next-composer-attachment')", { timeoutMs: ctx.timeoutMs });
 
   const png = await session.eval(`(() => {
     const canvas = document.createElement('canvas');
@@ -476,6 +476,11 @@ async function composer(ctx) {
   })()`);
   await session.waitFor("!!document.querySelector('.card .next-composer-attachment-preview[alt=\"synthetic-clipboard.png\"]')",
     { timeoutMs: ctx.timeoutMs, label: 'clipboard image enters the Next composer tray' });
+  // Dispatch alone leaves the five files in flight. Deliver their receipt before sending the paste.
+  report.ok('the clipboard image waits for the previous file send', await session.eval(
+    "document.querySelector('.card [data-next-send]').disabled && window.__nextSends.length === 2"));
+  await session.eval("window.PentacleChatStore.applyFrame({type:'send.result',request_id:window.__nextSends[1].requestId,delivery:'landed'}),true");
+  await session.waitFor("!document.querySelector('.card [data-next-send]').disabled", { timeoutMs: ctx.timeoutMs });
   await session.click('.card [data-next-send]');
   await session.waitFor('window.__nextSends.length === 3', { timeoutMs: ctx.timeoutMs });
   const bytes = Buffer.from(png, 'base64');

@@ -129,7 +129,7 @@ function withHomeExchanges(detail, entries) {
   const receipts = new Set(native.filter(item => String(item.id).startsWith('thread-receipt:')).map(item => item.messageId));
   const bySource = new Map();
   for (const row of entries) {
-    if (row.kind === 'reply' && receipts.has('publication:' + row.subjectId)) continue;
+    if (row.subjectKind === 'publication' && receipts.has('publication:' + row.subjectId)) continue;
     bySource.set(threadChatEntryKey(row), row);
   }
   const rows = [...bySource.values()];
@@ -137,7 +137,7 @@ function withHomeExchanges(detail, entries) {
     ...item, threadAuthor: rows[index].author, threadRequestId: undefined,
   }));
   const byTime = (a, b) => compareTranscriptTimes(Date.parse(a.timestamp), Date.parse(b.timestamp));
-  linked.sort((a, b) => byTime(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // Linked rows already follow the timeline cursor, including fractional seconds and exact ties.
   const transcriptItems = [];
   let index = 0;
   for (const item of native) {
@@ -673,7 +673,8 @@ function createChatWindow({ source, actions, extras, env }) {
       const settled = latest?.id === pane.tail && latest?.text === pane.tailText;
       const marked = pane.heldTop === scroller.scrollTop;
       if (settled && (marked || summaryChanged)) pane.pinned = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
-      else if (!settled && marked) { pane.pinned = atLatest(scroller); pane.heldTop = null; }
+      // A new message ends the refresh hold even if a scroll event is still pending.
+      else if (!settled && pane.heldTop !== null) { pane.pinned = atLatest(scroller); pane.heldTop = null; }
     }
     const stick = !element.dataset.rendered || pane.pinned;
     if (!flushOrigins && pane.holding && !stick) return;

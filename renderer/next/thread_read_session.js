@@ -9,6 +9,11 @@ const origin = row => row.subjectStream.startsWith('thread:') ? row.subjectStrea
 const independent = row => !row.mergedInto && row.id === row.canonicalThreadId;
 const homeEntry = (row, stream) => !!stream && row.subjectStream === stream && !stream.startsWith('thread:')
   && (row.subjectKind === 'publication' || row.subjectKind === 'operator_message');
+// Use the same range for rendering, rechecking and retiring linked turns.
+// The live chat always supplies its own messages from the native transcript.
+const linkedEntry = (row, show) => homeEntry(row, show?.stream_id)
+  || !!(show?.chat?.stream_id && row.directTurn && row.subjectStream
+    && row.subjectStream !== show.chat.stream_id && row.subjectStream !== show.stream_id);
 // Only these answers end access. A timeout, an overload, a lost connection or an unknown error says
 // nothing about it: what is shown stays, marked as stale, until the next read.
 const readDenied = value => ['thread_unavailable', 'thread_ledger_unauthorized', 'thread_not_found', 'thread_disabled',
@@ -229,12 +234,12 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     else if (!historyHidden && recheckTimer === null && (unverifiedChat ? !routineCheck : hasOtherThread()))
       recheckTimer = env.setTimeout(hideUnverified, 5000);
   }
-  function beginRevisionCheck(stream) {
+  function beginRevisionCheck(show) {
     if (hasOtherThread() || (recheckThrough && !unverifiedChat)) recheckHistory();
     else {
       // An assistant reply can post after a merge, above every mark of
       // its source. Verify down to the oldest loaded chat row only.
-      const chat = entries.filter(row => homeEntry(row, stream));
+      const chat = entries.filter(row => linkedEntry(row, show));
       if (!chat.length && !recheckThrough) {
         revisionEpoch++; // An older page may be the first to identify another source.
         // A new filing can precede the oldest loaded row even if the head is unchanged.
@@ -272,14 +277,14 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     return saved && filings.allowsBrowse(threadId, saved.ticket) ? saved : null;
   }
   function savePage(page, ticket) {
-    // A cached show can restore the thread shell, never a Home exchange.
-    if (contextSource?.chat) page = { ...page, entries: page.entries.filter(row => !homeEntry(row, contextSource.stream_id)) };
+    // A cached show can restore the thread shell, never a linked message.
+    if (contextSource?.chat) page = { ...page, entries: page.entries.filter(row => !linkedEntry(row, contextSource)) };
     if (ownsCache() && contextSource && filings.allowsBrowse(selected, ticket))
       cache.savePage(selected, { page, ticket, contextSource, filingShow, historyRevision, sources });
   }
   function clearExchanges(reason) {
-    const oldest = entries.findLast(row => homeEntry(row, contextSource?.stream_id));
-    if (!empty(reason, { gone: row => homeEntry(row, contextSource?.stream_id) })) return;
+    const oldest = entries.findLast(row => linkedEntry(row, contextSource));
+    if (!empty(reason, { gone: row => linkedEntry(row, contextSource) })) return;
     historyEpoch++;
     if (oldest) extendRecheck(oldest);
     latestAccepted = 0;
@@ -464,7 +469,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
         if (ticket > historyShowTicket) {
           const changed = historyRevision && historyRevision !== reply.revision;
           historyShowTicket = ticket; historyRevision = reply.revision;
-          if (changed && beginRevisionCheck(reply.stream_id) && !readingHistory && !openingShow) void refreshLatest();
+          if (changed && beginRevisionCheck(reply) && !readingHistory && !openingShow) void refreshLatest();
         }
         filings.publish();
       }
@@ -646,7 +651,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       // Corrections to Home links need not change the thread revision.
       // Reuse the same replacement range and omission checks as a revision.
       if (contextSource?.chat && !recheckThrough) {
-        const chat = entries.filter(row => homeEntry(row, contextSource.stream_id));
+        const chat = entries.filter(row => linkedEntry(row, contextSource));
         if (chat.length) recheckHistory(undefined, false, chat, true);
       }
       // Publish only a complete bridge between the latest and loaded windows.
@@ -748,4 +753,4 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     rememberPosition: (id, position) => { if (ownsCache()) cache.rememberPosition(id, position); },
     destroy() { finishRecheck(); unsubscribe(); unsubscribeCache(); listEpoch++; selectionEpoch++; } };
 }
-module.exports = { createFixtureReadAdapter, createThreadReadCache, homeEntry, readDenied, scopeLost, retryPause };
+module.exports = { createFixtureReadAdapter, createThreadReadCache, linkedEntry, readDenied, scopeLost, retryPause };

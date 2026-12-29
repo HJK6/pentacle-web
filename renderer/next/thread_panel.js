@@ -12,7 +12,7 @@ const { readRolling, createReviewActions } = require('./thread_review');
 const { mountThreads } = require('./threads');
 const { createThreadManage, canArchive, shownLead } = require('./thread_manage');
 const { createThreadReplace, leadsByThread, rerouted } = require('./thread_replace');
-const { createFixtureReadAdapter, homeEntry, readDenied, scopeLost, retryPause } = require('./thread_read_session');
+const { createFixtureReadAdapter, linkedEntry, readDenied, scopeLost, retryPause } = require('./thread_read_session');
 const { threadMarks } = require('../../pentacle-chat-core/src/services/threadMarks.ts');
 const { openThreadIndexedStore, THREAD_STORE } = require('./thread_indexed_store');
 const { createThreadOutbox } = require('./thread_outbox');
@@ -121,7 +121,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     const designs = acceptedDesigns(state.history, catalog).filter(candidate => !hiddenDesigns.has(JSON.stringify([candidate.questionId, candidate.revisionId])));
     const mark = overview?.mark ?? (state.selected && selectedAuthorized(state.selected) ? threadMarks([state.selected]).get(state.selected) : undefined);
     const exchanges = native && lastShow?.chat && state.latestAccepted && !state.denied && !state.error
-      ? state.history.filter(row => homeEntry(row, lastShow.stream_id) && row.fullText && !row.sourceMissing
+      ? state.history.filter(row => linkedEntry(row, lastShow) && row.fullText && !row.sourceMissing
         && (row.kind === 'input' || row.kind === 'reply')) : [];
     // Rebuild from this selection on every refresh. Status needs only the exact keys of previews.
     const compactSources = new Set(state.history.filter(row => row.preview)
@@ -852,7 +852,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       ...summaryModel(state), hue: markHue, combined,
       title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error ? 'Thread unavailable' : row.title),
       linkedFrom: state.context && lastShow?.linked_from,
-      history: native ? state.history.filter(row => !homeEntry(row, lastShow?.stream_id)) : state.history,
+      history: native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
       historyError: !!state.error && !combined, stale: state.stale,
       historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,

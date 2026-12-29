@@ -45,6 +45,14 @@ function fixture(t) {
   return dom.window.document.querySelector('main');
 }
 
+test('Status explains when the lead has not saved an objective', t => {
+  const root = fixture(t);
+  renderThreadStatusContent(root, { ...model, summary: {
+    current: { ...current, objective: null }, freshness: { objective_present: false },
+  } });
+  assert.equal(root.querySelector('.thread-status-objective h2').textContent, 'No objective saved yet by the lead');
+});
+
 test('objective, progress, exact question, criteria and freshness render together', t => {
   const root = fixture(t);
   const questions = [];

@@ -54,8 +54,30 @@ function buildWrapSourceProofScript(selector, source) {
   return `(${measureWrapSource.toString()})(document.querySelector(${JSON.stringify(selector)}),${JSON.stringify(source)})`;
 }
 
+async function waitForWrapLayout({ session, cdp, timeoutMs }, selector, width, height) {
+  const { waitForValue } = require('./web_scenarios');
+  const { PHONE_WIDTH } = require('../../../renderer/next/layout');
+  // The viewport can resize before the stage paints the pane. Never wait on the wrap or overflow verdict.
+  const sample = `(() => {
+    if (innerWidth !== ${width} || innerHeight !== ${height}) return null;
+    const thread = document.querySelector(${JSON.stringify(selector)});
+    const pane = thread?.closest('[data-pane]');
+    if (!pane || !thread.clientWidth || !thread.clientHeight) return null;
+    const target = innerWidth < ${PHONE_WIDTH} ? innerWidth : parseFloat(pane.style.flexBasis);
+    const actual = pane.getBoundingClientRect().width;
+    if (!Number.isFinite(target) || Math.abs(actual - target) >= 1) return null;
+    return [actual, thread.clientWidth, thread.clientHeight];
+  })()`;
+  let previous;
+  await waitForValue(session, cdp, sample, size => {
+    const stable = size && previous && size.every((value, index) => value === previous[index]);
+    previous = size;
+    return stable;
+  }, { timeoutMs, intervalMs: 50, label: `chat layout at ${width}x${height}` });
+}
+
 async function wrapPasteProof(ctx) {
-  const { session, report, timeoutMs, cdp } = ctx;
+  const { session, report, timeoutMs } = ctx;
   const { streamId, text, fixtureId } = require('../fixtures/wrap-paste.json');
   const { openChat } = require('./root_journeys');
   await openChat(ctx, streamId);
@@ -69,7 +91,7 @@ async function wrapPasteProof(ctx) {
     for (const theme of ['dark', 'light']) for (const [width, height] of [[1440, 900], [390, 844]]) {
       await session.eval(`document.documentElement.dataset.theme = '${theme}'`);
       await session.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-      await cdp.sleep(150);
+      await waitForWrapLayout(ctx, thread, width, height);
       const observed = await session.eval(buildWrapSourceProofScript(thread, source));
       await session.screenshot(path.join(report.dir, `wrap-${theme}-${width}.png`));
       report.ok(`named source wraps and copies exactly: ${theme} ${width}`,
@@ -88,4 +110,4 @@ async function wrapPasteProof(ctx) {
     return input.value === 'before ${caption} after' && input.selectionStart === ${7 + caption.length};
   })()`));
 }
-module.exports = { wrapPasteProof };
+module.exports = { wrapPasteProof, waitForWrapLayout };

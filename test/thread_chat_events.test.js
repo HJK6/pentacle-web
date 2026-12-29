@@ -412,3 +412,23 @@ test('an older page after a hold near the end keeps the same reader, and a new m
   view.paint([...older, message(5)]);
   assert.equal(view.top(), view.end());
 });
+
+for (const distance of [79, 80, 120]) {
+  for (const pending of [true, false]) {
+    test('lead chat scroll after refresh, ' + distance + ' px from newest, scroll event pending = ' + pending, t => {
+      const view = leadChat(t);
+      view.read(view.end() - 40);
+      view.status(above());
+      assert.equal(view.top(), view.end() - 40, 'the refresh holds the reading position');
+      // The viewport moves before the browser delivers its scroll event.
+      view.scroller.scrollTop = view.end() - distance;
+      if (!pending) view.scrolled();
+      const before = view.reading();
+      view.add();
+      if (pending) view.scrolled();
+      view.resize();
+      if (distance < 80) assert.equal(view.top(), view.end());
+      else assert.deepEqual(view.reading(), before);
+    });
+  }
+}

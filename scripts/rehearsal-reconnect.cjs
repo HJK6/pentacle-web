@@ -155,6 +155,9 @@ async function verifyHistory(page, streamId, expected, stage, { send = false } =
     proofStage = stage + ':render';
     await page.waitForFunction(historyState, { ...args, check: 'render' }, browserWait);
   } catch (error) {
+    // Only fixed fixture reasons are safe to include in the release log.
+    const reason = error.message?.match(/linked chat (?:timeout: |lost )(socket|inventory|heading|hidden)\b/);
+    if (reason) proofStage += ':' + reason[1];
     const counts = await page.evaluate(historyState, { ...args, check: 'counts' }).catch(() => ({}));
     process.stderr.write('history-counts ' +
       JSON.stringify({ expectedRows: expected.length, ...replyCounts, ...counts }) + '\n');

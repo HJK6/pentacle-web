@@ -41,6 +41,7 @@ test('the lane board fills from the first snapshot without waiting for a push', 
 test('pushed lanes appear, a completed one leaves, and an older snapshot cannot bring back old lanes', async t => {
   const app = await boot(t);
   assert.deepEqual(app.lanes(), []);
+  assert.equal(app.$('.lanes-face [data-testid="next-lanes-index-banner"]'), null);
   await app.push({ ...frame(), state_version: 1 });
   assert.deepEqual(app.lanes(), [...ids].sort());
   const open = ids.filter(id => id !== 'wl-active-0002');
@@ -56,12 +57,17 @@ test('pushed lanes appear, a completed one leaves, and an older snapshot cannot 
 
 test('after a lost connection the last known lanes stay until a fresh snapshot brings new ones', async t => {
   const app = await boot(t, { work_lanes: frame(['wl-active-0002']) });
+  const banner = () => app.$('.lanes-face [data-testid="next-lanes-index-banner"]')?.textContent;
+  assert.equal(banner(), undefined);
   await app.push({ connected: false, state_version: 2 });
+  assert.equal(banner(), 'Last known state');
   await app.push({ ...frame(), state_version: 2 });
   assert.deepEqual(app.lanes(), ['wl-active-0002'], 'a push while disconnected is not taken');
   await app.push({ connected: true, state_version: 3 });
   assert.deepEqual(app.lanes(), ['wl-active-0002']);
+  assert.equal(banner(), 'Last known state');
   await app.push({ connected: true, state_version: 4, work_lanes: frame() });
+  assert.equal(banner(), undefined);
   assert.deepEqual(app.lanes(), [...ids].sort());
 });
 
@@ -81,4 +87,25 @@ test('a lane link opens that lane\'s page once the lanes arrive', async t => {
   await settle();
   assert.equal(app.$('.lanes-card').hidden, false);
   assert.equal(page(), 'Sample daemon deploy');
+  const banner = () => app.$('.lanes-face [data-testid="next-lanes-index-banner"]')?.textContent;
+  assert.equal(banner(), undefined);
+  app.frame({ connected: false, state_version: 2 });
+  await settle();
+  assert.equal(page(), 'Sample daemon deploy');
+  assert.equal(banner(), 'Last known state');
+  app.frame({ connected: true, state_version: 3 });
+  await settle();
+  assert.equal(banner(), 'Last known state');
+  app.frame({ connected: true, state_version: 4, work_lanes: frame() });
+  await settle();
+  assert.equal(page(), 'Sample daemon deploy');
+  assert.equal(banner(), undefined);
+});
+
+test('a disconnected board keeps the work index timestamp beside the warning', async t => {
+  const work_index = { available: false, root_configured: true, snapshot_at: '2026-12-15T05:00:00Z' };
+  const app = await boot(t, { work_lanes: { ...frame(), work_index } });
+  await app.push({ connected: false, state_version: 2 });
+  assert.equal(app.$('.lanes-face [data-testid="next-lanes-index-banner"]').textContent,
+    'Last known state — DATA AS OF 2026-12-15T05:00:00Z');
 });

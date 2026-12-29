@@ -14,7 +14,11 @@ const { main } = require('../server/index');
 const NEXT = path.join(OUT, 'next');
 const FILES = { script: '/next/terminal-ONE.js', style: '/next/terminal-ONE.css' };
 const flush = () => new Promise(resolve => setImmediate(resolve));
-const terminalFiles = () => fs.readdirSync(NEXT).filter(name => name.startsWith('terminal-')).sort();
+const terminalFiles = () => {
+  const files = fs.readdirSync(NEXT).filter(name => name.startsWith('terminal-'));
+  assert.equal(files.length, 2);
+  return [files.find(name => name.endsWith('.css')), files.find(name => name.endsWith('.js'))];
+};
 
 test.before(async () => { await build(); });
 
@@ -84,8 +88,7 @@ test('the unseen typing field stays inside the terminal and changes nothing that
 test('the first page carries no terminal code, and the terminal files carry nothing else', () => {
   const read = name => fs.readFileSync(path.join(NEXT, name), 'utf8');
   assert.equal(/@xterm\/|xterm-viewport|xterm\.css/.test(read('index.html') + read('bundle.js')), false);
-  const [style, script, ...others] = terminalFiles();
-  assert.deepEqual(others, []);
+  const [style, script] = terminalFiles();
   assert.match(style, /^terminal-[A-Z0-9]{8}\.css$/);
   assert.match(script, /^terminal-[A-Z0-9]{8}\.js$/);
   assert.ok(read('bundle.js').includes(`/next/${script}`) && read('bundle.js').includes(`/next/${style}`));

@@ -93,7 +93,7 @@ function renderThreadStatusContent(root, model, {
   const hero = markPlace(node('section', 'thread-status-hero'), 'objective');
   const objective = node('div', 'thread-status-objective');
   objective.append(node('small', '', 'Objective'), node('h2', '', current?.objective?.text
-    || (state.freshness?.objective_present === false ? 'No status yet' : 'Objective unknown')));
+    || (state.freshness?.objective_present === false ? 'No objective saved yet by the lead' : 'Objective unknown')));
   hero.append(objective);
   root.append(hero);
 
