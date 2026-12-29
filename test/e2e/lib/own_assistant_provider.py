@@ -84,7 +84,12 @@ def run():
                 lookup = json.loads(pending.stdout)
                 key = fields['reply_to_message_id']
                 assert lookup['pending_inputs'] == [key]
-                inputs = {key: {'tags': ['none'], 'none_reason': 'A greeting belongs to no work'}}
+                if 'required_thread_tags' in lookup:
+                    home = lookup['required_thread_tags'][key]
+                    assert isinstance(home, str) and home.startswith('thread:') and home[7:]
+                    inputs = {key: {'tags': [home], 'places': []}}
+                else:
+                    inputs = {key: {'tags': ['none'], 'none_reason': 'A greeting belongs to no work'}}
                 classify = shlex.split(lookup['classify_command'])
                 assert classify[:3] == ['agent-orch', 'assistant', 'classify']
                 classified = command(classify[1:], stdin=json.dumps(inputs))
