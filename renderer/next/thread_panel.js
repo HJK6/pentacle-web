@@ -414,12 +414,13 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     });
   }
   function stopRefresh() {
-    refreshEpoch++;
+    refreshEpoch++; browseDirty = false; browsing = false;
     if (refreshTimer != null) env.clearTimeout(refreshTimer);
     refreshTimer = null; combinedSource = null; combinedTarget = null; combinedLink = null;
   }
-  let foregroundReads = 0;
+  let foregroundReads = 0, browseDelay = 5000, browsing = false, browseDirty = false;
   function enableOpening(result) {
+    browseDelay = result.view === 'open_attention' && result.thread_list_changes_v1 === true ? 60000 : 5000;
     opening.enable(result.start_protocol === 'composite_v2', result.media_protocol === 'thread_media_v1',
       result.chat_spawn === true);
   }
@@ -427,22 +428,53 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     // A background read must never supersede a newly created thread's lookup.
     foregroundReads++;
     try { await session.loadList({ onAccepted: enableOpening }); }
-    finally { foregroundReads--; }
+    finally {
+      foregroundReads--;
+      if (browseDirty) listChanged();
+    }
   }
-  function refreshBrowse(epoch) {
-    const current = () => !disposed && epoch === refreshEpoch && !boundary.current().threadId
-      && boundary.current().scope === namespace;
-    if (!current()) return;
-    const visible = () => current() && !foregroundReads && !host.ownerDocument.hidden;
-    const read = visible() ? session.loadList({ passive: true, isCurrent: visible, onAccepted: enableOpening }) : Promise.resolve();
-    void read.finally(() => {
-      if (current()) refreshTimer = env.setTimeout(() => refreshBrowse(epoch), 5000);
-    });
+  function canBrowse(epoch) {
+    const current = boundary.current();
+    return !disposed && !ended && epoch === refreshEpoch && !current.threadId && !combinedSource
+      && current.scope === namespace && current.connectionGeneration === initial.connectionGeneration;
   }
   function scheduleBrowse() {
-    if (disposed || boundary.current().threadId || refreshTimer != null) return;
     const epoch = refreshEpoch;
-    refreshTimer = env.setTimeout(() => refreshBrowse(epoch), 5000);
+    if (!canBrowse(epoch) || browsing || refreshTimer != null) return;
+    refreshTimer = env.setTimeout(() => {
+      refreshTimer = null;
+      listChanged();
+    }, browseDelay);
+  }
+  function listChanged() {
+    const epoch = refreshEpoch;
+    if (!canBrowse(epoch)) return;
+    if (host.ownerDocument.hidden) { scheduleBrowse(); return; }
+    browseDirty = true;
+    if (browsing || foregroundReads) return;
+    if (refreshTimer != null) env.clearTimeout(refreshTimer);
+    refreshTimer = null;
+    browsing = true;
+    const pending = browseCache?.pendingList;
+    // Collapse a burst before issuing the read. A notice after issue
+    // needs one fresh request, never another join of the pending list.
+    queueMicrotask(async () => {
+      const current = () => canBrowse(epoch) && !foregroundReads;
+      try {
+        if (pending) await pending.result; // The assistant may already be reading the same list.
+        // Visibility gates new requests. A current refusal still withdraws hidden rows.
+        if (!current() || host.ownerDocument.hidden) return;
+        browseDirty = false;
+        browseDelay = 5000; // Keep the short retry unless a new list confirms support.
+        await session.loadList({ passive: true, isCurrent: current, onAccepted: enableOpening });
+      } finally {
+        if (epoch === refreshEpoch) {
+          browsing = false;
+          if (browseDirty) listChanged();
+          else scheduleBrowse();
+        }
+      }
+    });
   }
   let failures = 0;
   async function retryOpening(threadId, epoch) {
@@ -859,8 +891,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     }), { filingOnly });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
   }
+  const browseCache = cacheFor?.(initial);
   session = createFixtureReadAdapter({ request, env, onChange: refresh, getInventory, filings: filingsFor?.(initial),
-    cache: cacheFor?.(initial), ownsCache,
+    cache: browseCache, ownsCache,
     currentQuestions: () => questionRows.filter(q => questionIds(questionShow).includes(q.question_id)),
     onHistoryHidden() { actionEpoch++; },
     onSourceDenied(id, separate = false) {
@@ -991,7 +1024,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
       boundary.select(id); lastShow = null; clearSummary(id);
       routeShow = null; placedFace = null; onItsWay = null; ledgerBox = null;
-      if (!id) { session.deselect(); selectedReady = Promise.resolve(); return; }
+      if (!id) { session.deselect(); selectedReady = Promise.resolve(); listChanged(); return; }
       const epoch = refreshEpoch;
       const cached = session.hasCachedPage(id);
       let showReady;
@@ -1048,7 +1081,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       const changed = pendingKey !== '';
       pendingKey = next;
       view.updatePending();
-      if (changed && !boundary.current().threadId && session.snapshot().list.some(row => row.rolling)) void refreshReview();
+      if (changed) listChanged();
     }
     const ids = new Set(questionIds(questionShow));
     const key = JSON.stringify(visible.filter(item => ids.has(item.id)).map(item => [item.id,
@@ -1076,7 +1109,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       void read.then(() => { void summarySession.load(); void refreshQuestions(); }).catch(() => {});
     }
   }
-  host.ownerDocument.addEventListener('visibilitychange', refreshOnFocus);
+  function visibilityChanged() {
+    if (!host.ownerDocument.hidden) listChanged();
+    refreshOnFocus();
+  }
+  host.ownerDocument.addEventListener('visibilitychange', visibilityChanged);
   host.ownerDocument.defaultView?.addEventListener('focus', refreshOnFocus);
   if (session.hasCachedList()) refresh(session.snapshot());
   const openedCachedThread = initialThreadId && session.hasCachedPage(initialThreadId);
@@ -1091,9 +1128,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   }
   if (!switchFrom && !initialThreadId) scheduleBrowse();
   void opening.restore().then(() => { if (boundary.current().threadId) refresh(session.snapshot()); });
-  return { refreshReview, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
+  return { refreshReview, listChanged, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
     if (disposed) return; view.rememberHistoryPosition(); disposed = true; unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); markers.clear(); opening.dispose(); boundary.invalidate();
-    host.ownerDocument.removeEventListener('visibilitychange', refreshOnFocus);
+    host.ownerDocument.removeEventListener('visibilitychange', visibilityChanged);
     host.ownerDocument.defaultView?.removeEventListener('focus', refreshOnFocus);
     session.destroy();
     clearSummary();

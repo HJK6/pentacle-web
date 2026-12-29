@@ -206,6 +206,13 @@ function createWsBridge({ table, logger = console, authorizeScopedResponse, auth
             return rawSend(socket, errorPayload(id, 'thread_unavailable', 'Thread scope unavailable'));
           }
         }
+        // The daemon connection is shared. Only a tab that receives
+        // origin changes can rely on them instead of frequent list reads.
+        if (method === 'thread-ledger:list' && result?.thread_list_changes_v1 === true
+          && originReader(connection)?.() !== true) {
+          const { thread_list_changes_v1: _unsupported, ...ordinary } = result;
+          result = ordinary;
+        }
         const outward = method === 'chat-stream:get-state' ? forViewer(connection, browserSessionFrame(result)) : result;
         return rawSend(socket, { id, ok: true, result: outward === undefined ? null : outward });
       } catch (error) {

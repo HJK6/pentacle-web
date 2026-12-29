@@ -2024,8 +2024,10 @@ laneReads.subscribe(() => render());
 let recoveryEpoch = null; let recoveryPending = false; let readySignals = 0;
 cc.onChatStreamFrame(frame => {
   operatorDocuments.frame(frame);
-  if (frame?.threadOriginsDenied) historyReads.loseOrigins();
-  else if (frame?.type === '__reconnect' || frame?.connected === false) assistantLabels.suspend();
+  if (frame?.threadOriginsDenied) {
+    historyReads.loseOrigins();
+    mountThreadPopover.retireScope();
+  } else if (frame?.type === '__reconnect' || frame?.connected === false) assistantLabels.suspend();
   if (frame?.type !== 'chat.event' || !historyReads.applyLive(frame)) applyStoreFrame(frame);
   historyReads.frame(frame);
   applyLaneFrame(frame);
@@ -2033,10 +2035,13 @@ cc.onChatStreamFrame(frame => {
   if (reconnected || (frame?.connected === false && !laneConnection.connected)) earlierAssistantReader?.close();
   if (frame?.type === 'pong') void earlierAssistantReader?.checkScope();
   historyReads.setConnected(laneConnection.connected);
-  if (reconnected) historyReads.reconnected();
+  if (reconnected) {
+    historyReads.reconnected();
+    threadsControl?.listChanged();
+  }
   if (frame?.type === 'assistant.thread_origins.changed') {
     historyReads.invalidateOrigins(frame.stream_id, frame.refresh_only === true, frame);
-    threadsControl?.refreshReview?.();
+    threadsControl?.listChanged();
     activeThread?.refreshReview?.();
   }
   if (frame?.type === 'session.inventory') void assistantLabels.sessionsChanged();

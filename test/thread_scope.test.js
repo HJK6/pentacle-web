@@ -415,3 +415,32 @@ test('managed storage wins only in a release, fails closed and never changes mod
     assert.equal(choose().readScope(), null);
   }
 });
+
+test('browse updates require notice delivery to each browser sharing one service', async () => {
+  const namespace = 'a'.repeat(64), readers = new Set();
+  const list = { type: 'thread_ledger.thread.list.ok', view: 'open_attention', threads: [], thread_list_changes_v1: true };
+  const bridge = createWsBridge({
+    table: { 'thread-ledger:list': { mode: 'invoke', handler: () => list } },
+    authorizeScopedResponse: () => true,
+    authorizeThreadOrigins: ({ sender }) => readers.has(sender) ? Object.assign(() => readers.has(sender), { namespace }) : null,
+  });
+  const browser = () => {
+    const socket = { frames: [], send(raw) { this.frames.push(JSON.parse(raw)); } };
+    const sender = bridge.addSocket(socket);
+    readers.add(sender);
+    return { socket, sender, async read() {
+      await bridge.handleMessage(socket, JSON.stringify({ id: 1, method: 'thread-ledger:list', args: [namespace, 'open_attention'] }));
+      return socket.frames.pop().result;
+    } };
+  };
+  const a = browser(), b = browser();
+  assert.equal((await a.read()).thread_list_changes_v1, true);
+  assert.equal((await b.read()).thread_list_changes_v1, true);
+  readers.delete(a.sender);
+  const notice = { type: 'assistant.thread_origins.changed', stream_id: 'fixture:assistant', refresh_only: true };
+  bridge.broadcast('chat-stream:frame', notice);
+  assert.deepEqual(a.socket.frames[0]?.args, [{ threadOriginsDenied: true }]);
+  assert.deepEqual(b.socket.frames[0].args, [notice]);
+  assert.equal((await a.read()).thread_list_changes_v1, undefined);
+  assert.equal((await b.read()).thread_list_changes_v1, true);
+});
