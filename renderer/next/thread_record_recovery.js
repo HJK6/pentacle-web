@@ -1,12 +1,13 @@
 'use strict';
 
-const { mountDeliveryRow } = require('./delivery_controls');
 const { threadRecordPresentation } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
 
+// A refused message was not sent either, so it looks the same and offers the same Retry.
+const presentationOf = state => threadRecordPresentation(state === 'draft' ? 'not_submitted' : state);
 // Local delivery and remote work are independent. Pending pages include
 // requests made on other devices and can be older than the visible transcript.
-function createThreadRecordRecovery({ host, threadId, records, actions, readable, writable,
-  retry, resume, onSends, onWorking, onReply, getShow, confirmationReads = new Map(), latestRead = () => 0 }) {
+function createThreadRecordRecovery({ threadId, records, actions, readable, writable,
+  retry, onSends, onWorking, onReply, getShow, confirmationReads = new Map(), latestRead = () => 0 }) {
   let local = [], revision = 0, reading = false;
   let pending = new Map(), collecting = new Map(), cursor, lookupOffset = 0;
   const resolved = new Set();
@@ -14,15 +15,10 @@ function createThreadRecordRecovery({ host, threadId, records, actions, readable
   const visible = new Set();
   function render() {
     const sends = new Map();
-    host.replaceChildren();
     const working = new Set();
     for (const { intent, state, destinationThreadId, happenedAt } of local) {
       const id = intent.request_id;
-      const presentation = threadRecordPresentation(state);
-      if (presentation.state === 'draft') {
-        mountDeliveryRow(host, { text: 'Draft · ' + (intent.input || 'Image'), label: 'Resume', action: () => resume(intent) });
-        continue;
-      }
+      const presentation = presentationOf(state);
       if (presentation.working) working.add(id);
       else if (presentation.state === 'sent') resolved.add(id);
       if (destinationThreadId && destinationThreadId !== threadId) continue;
@@ -44,8 +40,8 @@ function createThreadRecordRecovery({ host, threadId, records, actions, readable
   }
   async function act(id, discard) {
     const item = local.find(row => row.intent.request_id === id);
-    if (!item || !writable() || !threadRecordPresentation(item.state).retry) return;
-    if (!discard) return retry(item.intent);
+    if (!item || !writable() || !presentationOf(item.state).retry) return;
+    if (!discard) return retry(item.intent, item.state === 'draft');
     await records.discard(threadId, id);
     if (readable()) await reload();
   }

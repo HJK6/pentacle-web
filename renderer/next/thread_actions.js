@@ -40,13 +40,12 @@ function createThreadActions({ outbox, transport, nextId, isCurrent, isCurrentRe
     } finally { outstandingReceipts--; closeWhenIdle(); }
   }
 
-  async function send({ intent, show, fresh, draftVersion, confirmed = false, onBeforePersist = () => {}, onCommitted = () => {}, onStarted = () => {}, onHandoff = () => {} } = {}) {
+  async function send({ intent, show, fresh, draftVersion, confirmed = false, onCommitted = () => {}, onStarted = () => {}, onHandoff = () => {} } = {}) {
     const guard = captureWrite(); check(intent, guard);
     if (confirmed !== true) throw new TypeError('Explicit Send is required');
     const standaloneVoice = intent?.type === 'thread_ledger.thread.append.v2' && intent.voice && draftVersion === undefined;
     if (!standaloneVoice && (!Number.isSafeInteger(draftVersion) || draftVersion < 1)) throw new TypeError('Persisted draft version is required');
     const command = prepareThreadAppend(intent, show, fresh);
-    onBeforePersist();
     if (command.prefix === 'thread_ledger.thread.append.v2') {
       const persisted = await outbox.records.persist(command.payload, draftVersion);
       check(persisted, guard); onCommitted(persisted);
@@ -65,11 +64,27 @@ function createThreadActions({ outbox, transport, nextId, isCurrent, isCurrentRe
     check(saved, guard); onStarted(saved);
     return deliver(command, saved, guard, onHandoff);
   }
-  async function retryRecord({ intent, show, fresh, confirmed, onStarted = () => {}, onHandoff = () => {} }) {
+  // The service may know a refused message after all. Only its plain miss lets the message leave again.
+  async function readRefused(intent) {
+    checkRead(intent);
+    const request = threadRecordLookup(intent, nextId());
+    const response = await transport(request.type, request);
+    checkRead(intent);
+    const known = decodeThreadRecord(response, request, undefined, intent.closed_decision);
+    if (!known) throw new Error('Thread record lookup unavailable');
+    if (known.state === 'unknown') return null;
+    await outbox.records.reclaim(intent, intent.closed_decision);
+    return outbox.records.accept(request, response);
+  }
+  async function retryRecord({ intent, refused = false, show, fresh, confirmed, onStarted = () => {}, onHandoff = () => {} }) {
     const guard = captureWrite(); check(intent, guard);
     if (confirmed !== true || intent.type !== 'thread_ledger.thread.append.v2') throw new Error('Explicit retry required');
     const decision = closedDecision(show, intent.thread_id, intent.closed_decision);
     const command = prepareThreadAppend({ ...intent, closed_decision: decision }, show, fresh);
+    if (refused && online()) {
+      const known = await readRefused(intent);
+      if (known) return known;
+    }
     return startRecord(command, guard, onStarted, onHandoff, () => outbox.records.reclaim(intent, decision));
   }
   const replayDue = createThreadReplayBackoff();
@@ -143,20 +158,24 @@ function createThreadActions({ outbox, transport, nextId, isCurrent, isCurrentRe
     check(saved, guard); onStarted(saved);
     return await deliver(command, saved, guard, onHandoff);
   }
+  async function replace({ threadId, originalRequestId, intent, confirmed = false } = {}) {
+    const guard = captureWrite(); check(intent, guard);
+    await outbox.replaceUnsent({ threadId, originalRequestId, intent, confirmed });
+    check(intent, guard);
+  }
   async function sendUnstarted({ threadId, requestId, input, show, fresh, draftVersion, confirmed = false,
-    onBeforePersist = () => {}, onCommitted = () => {}, onStarted = () => {}, onHandoff = () => {} } = {}) {
+    onCommitted = () => {}, onStarted = () => {}, onHandoff = () => {} } = {}) {
     const guard = captureWrite(); check(undefined, guard);
     if (confirmed !== true || (draftVersion !== undefined && (!Number.isSafeInteger(draftVersion) || draftVersion < 1))) throw new TypeError('Explicit Send is required');
     const prior = await outbox.readUnstarted(threadId, requestId);
     if (!prior || prior.intent.input !== input) throw new Error('Thread intent changed');
     const command = prepareThreadAppend(prior.intent, show, fresh, prior.retryEvidence || undefined);
     check(prior.intent, guard);
-    onBeforePersist();
     const saved = await outbox.markTransportStarted({ threadId, requestId, draftVersion });
     check(saved, guard); onCommitted(saved); onStarted(saved);
     return await deliver(command, saved, guard, onHandoff);
   }
-  return { send, sendUnstarted, restore, reconcile, retry, retryRecord, lookupRecord, readPending, invalidate() {
+  return { send, sendUnstarted, restore, reconcile, retry, replace, retryRecord, lookupRecord, readPending, invalidate() {
     active = false;
     if (!allowDetachedReceipts && !outboxClosed) { outboxClosed = true; outbox.invalidate(); }
     else closeWhenIdle();

@@ -2470,7 +2470,6 @@ async function manualChange(t) {
   await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]'));
   draft(s, '.chat-card:not([hidden])', 'Unsent for Alex');
   const box = () => s.shown()[0]?.querySelector('[data-next-message]');
-  const restore = () => [...s.shown()[0].querySelectorAll('button')].find(b => b.textContent === 'Restore draft');
   const tick = async (show, stopped = false) => {
     s.window.cc.threadShow = typeof show === 'function' ? show : async () => show;
     const fire = await eventually(() => poll); poll = null;
@@ -2478,21 +2477,19 @@ async function manualChange(t) {
     for (let i = 0; i < 8; i++) await flush();
   };
   const ready = { ...threadWire.show, lead, append_protocol: 'composite_v2', pending_protocol: 'composite_v2', append_target: null };
-  return { ...s, tick, box, restore, ready };
+  return { ...s, tick, box, ready };
 }
 
-test('manual lead change inside an open Chat keeps history and offers the unsent draft only by explicit choice', async t => {
+test('manual lead change inside an open Chat keeps history and the unsent draft, which leaves only with Send', async t => {
   const s = await manualChange(t);
   s.rows.splice(1, 1); s.inventory();
   await s.tick({ ...threadWire.show, lead: binding, lead_qualifies: false, append_target: null });
   assert.equal(s.box(), null);
   await s.tick(s.ready);
   const input = await eventually(s.box);
-  assert.equal(input.value, '');
-  assert.match(s.shown()[0].textContent, /Blair is now leading/);
+  assert.equal(input.value, 'Unsent for Alex');
+  assert.doesNotMatch(s.shown()[0].textContent, /is now leading|Restore draft/);
   assert.ok(s.shown()[0].querySelector('.threads-history .thread-inner')?.textContent);
-  s.restore().click();
-  await eventually(() => input.value === 'Unsent for Alex');
   assert.equal(s.appends.length, 0);
   input.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await eventually(() => s.appends.length);
@@ -2500,17 +2497,15 @@ test('manual lead change inside an open Chat keeps history and offers the unsent
   assert.equal(s.calls.some(([name]) => name === 'send'), false);
 });
 
-test('manual lead change never overwrites a newer draft or restores after the destination changes', async t => {
+test('manual lead change takes the draft over once and never brings back cleared words', async t => {
   const s = await manualChange(t);
   await s.tick(s.ready);
   await eventually(s.box);
-  const restore = s.restore();
-  draft(s, '.thread-card', 'Newer'); restore.click(); await flush();
+  draft(s, '.thread-card', 'Newer');
+  await s.tick(s.ready);
   assert.equal(s.box().value, 'Newer');
   draft(s, '.thread-card', '');
-  s.window.cc.threadShow = async () => ({ ...s.ready, lead: { ...s.ready.lead, generation: 'changed' } });
-  restore.click();
-  for (let i = 0; i < 10; i++) await flush();
+  await s.tick(s.ready);
   assert.equal(s.box().value, '');
   assert.equal(s.appends.length, 0);
 });
@@ -2526,7 +2521,7 @@ test('manual lead change waits out an unavailable read and rejects a conflicting
   s.rows.splice(1, 1); s.inventory();
   await s.tick(s.ready);
   await eventually(s.box);
-  assert.match(s.shown()[0].textContent, /A new agent is now leading/);
+  assert.equal(s.box().value, 'Unsent for Alex');
   assert.doesNotMatch(s.shown()[0].textContent, /fixture:b|generation-b/);
   assert.equal(s.appends.length, 0);
 });
@@ -2545,26 +2540,17 @@ test('manual lead change discards a ready reply after disconnect', async t => {
   assert.equal(s.calls.some(([name]) => name === 'send'), false);
 });
 
-test('manual lead change on reopen keeps the scoped draft and cancels a late restore when typing starts', async t => {
+test('manual lead change on reopen keeps the scoped draft', async t => {
   const s = await manualChange(t);
   s.disconnect();
   s.window.cc.threadShow = async () => s.ready;
   s.$('[aria-label=Threads]').click();
   (await eventually(() => s.$('.popover .threads-row'))).click();
-  const restore = await eventually(s.restore);
-  assert.equal(s.box().value, '');
-  let finish;
-  s.window.cc.threadShow = () => new Promise(resolve => { finish = resolve; });
-  restore.click();
-  await eventually(() => finish);
-  draft(s, '.thread-card', 'Keep my new words');
-  finish(s.ready);
-  for (let i = 0; i < 10; i++) await flush();
-  assert.equal(s.box().value, 'Keep my new words');
+  await eventually(() => s.box()?.value === 'Unsent for Alex');
   assert.equal(s.appends.length, 0);
 });
 
-test('manual lead change refresh retires a withdrawn grant and label without requiring a Send click', async t => {
+test('manual lead change refresh retires a withdrawn grant without requiring a Send click', async t => {
   const s = await manualChange(t);
   await s.tick(s.ready);
   await eventually(s.box);
@@ -2578,8 +2564,6 @@ test('manual lead change refresh retires a withdrawn grant and label without req
   });
   assert.equal(reads, 1);
   assert.equal(send.disabled, true);
-  assert.doesNotMatch(s.shown()[0].textContent, /Blair is now leading/);
-  assert.equal(s.restore(), undefined);
   assert.ok(s.shown()[0].querySelector('.threads-history .thread-inner')?.textContent);
   assert.equal(s.box(), input);
   assert.equal(input.value, 'Keep these words');
@@ -2610,29 +2594,6 @@ test('manual lead change refresh serializes a failed poll with Send and resumes 
   await s.tick(s.ready);
   assert.equal(input, s.box());
   assert.equal(send.disabled, false);
-  assert.match(s.shown()[0].textContent, /Blair is now leading/);
-  assert.equal(s.appends.length, 0);
-});
-
-test('manual lead change refresh waits for an earlier restore check and retires its grant', async t => {
-  const s = await manualChange(t);
-  await s.tick(s.ready);
-  await eventually(s.box);
-  let resolve, reads = 0;
-  s.window.cc.threadShow = () => new Promise(done => { resolve = done; });
-  s.restore().click();
-  await eventually(() => resolve);
-  const poll = s.tick(() => {
-    reads++;
-    return { ...s.ready, lead: null, lead_qualifies: false, append_protocol: 'composite_v1' };
-  });
-  await flush(); assert.equal(reads, 0);
-  resolve(s.ready);
-  await poll;
-  assert.equal(reads, 1);
-  assert.equal(s.box().value, 'Unsent for Alex');
-  assert.equal(s.shown()[0].querySelector('[data-next-send]').disabled, true);
-  assert.doesNotMatch(s.shown()[0].textContent, /Blair is now leading/);
   assert.equal(s.appends.length, 0);
 });
 
@@ -3715,16 +3676,14 @@ for (const place of ['open', 'left', 'led by the thread'])
     assert.match(kept, /Second account/);
   });
 
-test('after a plain change of lead the saved words come back only by choice, once, also on a new page', async t => {
+test('after a plain change of lead the saved words are in the box, once, also on a new page', async t => {
   const world = draftBrowser(t);
   let page = world.page();
   await page.open(); await page.write('Unsent for Alex'); await page.leave();
   world.chat = null; world.lead = { stream_id: 'fixture:b', generation: 'generation-b' };
   page = world.page(); await page.open();
-  assert.equal(page.box().value, '');
-  page.restore().click();
-  await eventually(() => page.box().value === 'Unsent for Alex');
-  await page.settle(); await page.leave();
+  assert.equal(page.box().value, 'Unsent for Alex');
+  await page.leave();
   await page.open();
   assert.equal(page.box().value, 'Unsent for Alex');
   assert.equal(page.restore(), undefined);

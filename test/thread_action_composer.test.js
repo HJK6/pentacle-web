@@ -21,7 +21,7 @@ function fixtureStore() {
 
 // The row of the message itself stays. The line above the message box names no delivery step.
 function assertNoDeliverySteps(doc) {
-  assert.match(doc.querySelector('[aria-label="Pending thread inputs"]').textContent, /Delivery unknown/);
+  assert.match(doc.querySelector('[aria-label="Pending thread inputs"]').textContent, /Sending/);
   assert.equal(doc.querySelector('[aria-live="polite"]').textContent, '');
 }
 
@@ -30,7 +30,7 @@ test('mounted fixture restores thread draft, persists exact input before explici
   const outbox = { async readDraftSnapshot(id) { calls.push(['read', id]); return { text: 'saved', version: 1 }; },
     async saveDraft(id, text) { calls.push(['save', id, text]); return 2; } };
   const actions = { async restore() { return []; }, async send(value) { calls.push(['send', value]);
-    value.onBeforePersist(); value.onCommitted(); throw new Error('interrupted'); } };
+    value.onCommitted(); throw new Error('interrupted'); } };
   const thread = { id: 'thread-a', title: 'A' };
   const view = await mountThreadActionComposer(dom.window.document.querySelector('#host'), { thread, outbox, actions,
     env: dom.window, isCurrent: () => true, getShow: async () => ({ fixture: true }),

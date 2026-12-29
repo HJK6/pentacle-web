@@ -53,7 +53,7 @@ test('unknown status never exposes retry even when an older stored state was not
   const view = await mountThreadComposer(x.dom.window.document.querySelector('#host'), x.options);
   t.after(async () => { await view.dispose(); x.dom.window.close(); }); await flush();
   const row = x.dom.window.document.querySelector('[data-thread-request-id="original"]');
-  assert.match(row.textContent, /Delivery unknown/);
+  assert.match(row.textContent, /Sending/);
   assert.equal([...row.querySelectorAll('button')].some(item => item.textContent === 'Retry' && !item.hidden), false);
 });
 
@@ -101,7 +101,7 @@ test('after retry the status control addresses the new successor request', async
   const button = label => [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === label);
   await flush(); button('Retry').click(); await flush(); await flush();
   const successor = x.dom.window.document.querySelector('[data-thread-request-id="successor"]'); assert.ok(successor);
-  successor.querySelector('button').click(); await flush();
+  await view.refreshStatuses(); await flush();
   assert.equal(x.calls.some(value => Array.isArray(value) && value[1] === 'successor'), true);
   assert.equal(x.calls.at(-1), 'successor');
 });

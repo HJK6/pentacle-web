@@ -488,10 +488,8 @@ function revokeThreadPicture(control, id) {
 function leadChange(id, { lead }) {
   const current = sessions().find(row => row.stream_id === lead.stream_id);
   if (current && (current.session_generation !== lead.generation || isClosed(current) || current.closed_at)) return null;
-  const name = current && visibleChats().some(row => row.stream_id === lead.stream_id)
-    && (current.display_name || current.title);
   const draft = drafts.get(threadDraftKey(id));
-  return { name: name && name !== lead.stream_id ? name : 'A new agent', text: draft?.text || '',
+  return { text: draft?.text || '',
     restored() { if (draft) { draft.text = ''; draft.version++; draft.save?.(); } } };
 }
 // The draft of a thread belongs to the thread. The panel keeps it on this device.

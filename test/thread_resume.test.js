@@ -17,66 +17,99 @@ function storeFixture() {
 const original = () => ({ thread_id: wire.show.thread_id, request_id: 'original', input: 'saved original', expected_lead: wire.show.append_target });
 
 async function fixture(namespace, store = storeFixture()) {
-  const dom = new JSDOM('<div id="host"></div>'), frames = [];
+  const dom = new JSDOM('<div id="host"></div>'), frames = []; let known = 'unknown', reads = 0;
   const box = createThreadOutbox({ store, scope: namespace, clientId: 'client' });
   const draftQueue = createThreadDraftQueue({ namespace, outbox: box });
-  const actions = createThreadActions({ outbox: box, isCurrent: () => true, nextId: () => 'status',
+  const actions = createThreadActions({ outbox: box, isCurrent: () => true, nextId: () => `status-${++reads}`,
     transport: async (prefix, payload) => { frames.push({ prefix, payload });
       if (prefix.endsWith('.status')) return { type: 'thread_ledger.thread.append.status.ok', thread_id: payload.thread_id,
-        request_id: payload.request_id, original_request_id: payload.original_request_id, state: 'unknown' };
+        request_id: payload.request_id, original_request_id: payload.original_request_id, state: known, ...(known !== 'unknown' && { dispatch_id: 'dispatch' }) };
+      if (prefix.endsWith('.pending.v2')) return { type: prefix + '.ok', thread_id: payload.thread_id, request_id: payload.request_id, pending: [], next_key: null };
+      if (prefix.endsWith('.append.v2')) return { type: prefix + '.ok', thread_id: payload.thread_id, request_id: payload.request_id, state: 'saved', dispatch_id: 'dispatch' };
       return { type: 'thread_ledger.thread.append.v1.ok', thread_id: payload.thread_id, request_id: payload.request_id,
         state: 'admitted', dispatch_id: 'dispatch' }; } });
-  const mount = () => mountThreadComposer(dom.window.document.querySelector('#host'), {
+  const mount = extra => mountThreadComposer(dom.window.document.querySelector('#host'), {
     thread: { id: wire.show.thread_id, title: 'Existing' }, outbox: box, draftQueue, actions, env: dom.window,
     isCurrent: () => true, getShow: async () => wire.show, makeIntent: (id, input, show) => ({ thread_id: id,
-      request_id: 'new', input, expected_lead: show.append_target }) });
-  return { dom, store, box, frames, mount };
+      request_id: 'new', input, expected_lead: show.append_target }), ...extra });
+  return { dom, store, box, frames, mount, know: state => { known = state; } };
 }
 
-test('Resume restores an unstarted intent for editing with zero transport; explicit unchanged Send uses its original ID', async t => {
+const card = x => x.dom.window.document.querySelector('.thread-recovery-card');
+const retry = async x => { [...card(x).querySelectorAll('button')].find(item => item.textContent === 'Retry').click(); for (let i = 0; i < 8; i++) await flush(); };
+const boxOf = x => x.dom.window.document.querySelector('[data-next-message]');
+
+test('an unstarted message waits for Retry, also after reopening, and leaves with its original ID', async t => {
   const x = await fixture('resume-original'); const intent = original();
   const version = await x.box.saveDraft(intent.thread_id, intent.input);
   await x.box.persistConfirmedIntent(intent, { confirmed: true, draftVersion: version });
+  await (await x.mount()).dispose();
   const view = await x.mount(); t.after(async () => { await view.dispose(); x.dom.window.close(); });
-  const buttons = () => [...x.dom.window.document.querySelectorAll('button')];
-  const card = x.dom.window.document.querySelector('.thread-recovery-card');
-  assert.equal(card.querySelector('.thread-recovery-copy b').textContent, 'Unsent draft');
-  assert.match(card.querySelector('.thread-recovery-copy').textContent, /Saved on this device/);
-  buttons().find(item => item.textContent === 'Resume').click(); await flush(); await flush();
-  assert.equal(x.frames.length, 0); assert.equal(x.dom.window.document.querySelector('[data-next-message]').value, intent.input);
-  assert.equal(card.querySelector('.thread-recovery-copy b').textContent, 'Draft restored');
-  buttons().find(item => item.textContent === 'Send').click(); await flush(); await flush(); await flush();
+  await flush(); assert.equal(x.frames.length, 0);
+  assert.match(card(x).textContent, /Not delivered/); assert.equal(boxOf(x).value, '');
+  await retry(x);
+  assert.equal(boxOf(x).value, '', 'the words never go back into the box');
   const appends = x.frames.filter(frame => frame.prefix.endsWith('.v1'));
-  assert.equal(appends.length, 1); assert.equal(appends[0].payload.request_id, intent.request_id);
-  assert.equal(appends[0].payload.input, intent.input);
+  assert.equal(appends.length, 1); assert.deepEqual(appends[0].payload, { ...appends[0].payload, ...intent });
 });
 
-test('Resume never overwrites a newer draft or dispatches it', async t => {
+test('Retry leaves a newer draft alone', async t => {
   const x = await fixture('resume-newer'), intent = original();
   const version = await x.box.saveDraft(intent.thread_id, intent.input);
   await x.box.persistConfirmedIntent(intent, { confirmed: true, draftVersion: version });
   await x.box.saveDraft(intent.thread_id, 'newer draft');
   const view = await x.mount(); t.after(async () => { await view.dispose(); x.dom.window.close(); });
-  [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Resume').click(); await flush();
-  assert.equal(x.dom.window.document.querySelector('[data-next-message]').value, 'newer draft');
-  assert.equal(await x.box.readDraft(intent.thread_id), 'newer draft'); assert.equal(x.frames.length, 0);
+  await retry(x);
+  assert.equal(boxOf(x).value, 'newer draft'); assert.equal(await x.box.readDraft(intent.thread_id), 'newer draft');
+  assert.deepEqual(x.frames.filter(frame => frame.prefix.endsWith('.v1')).map(frame => frame.payload.input), [intent.input]);
 });
 
-test('unedited Resume remains the same unstarted intent across close and reopen', async t => {
-  const x = await fixture('resume-reopen'), intent = original();
-  const version = await x.box.saveDraft(intent.thread_id, intent.input);
-  await x.box.persistConfirmedIntent(intent, { confirmed: true, draftVersion: version });
-  const first = await x.mount();
-  [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Resume').click(); await flush();
-  assert.equal(x.frames.length, 0); assert.equal(await x.box.readDraft(intent.thread_id), '');
-  await first.dispose();
-  const second = await x.mount(); t.after(async () => { await second.dispose(); x.dom.window.close(); });
-  assert.equal(x.dom.window.document.querySelector('[data-next-message]').value, '');
-  const resume = [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Resume');
-  assert.ok(resume); resume.click(); await flush();
-  assert.equal(x.frames.length, 0); assert.equal(x.dom.window.document.querySelector('[data-next-message]').value, intent.input);
-  [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Send').click(); await flush(); await flush();
-  assert.equal(x.frames.filter(frame => frame.prefix.endsWith('.v1'))[0].payload.request_id, intent.request_id);
+async function refusedMessage(scope) {
+  const x = await fixture(scope), intent = original();
+  await x.box.persistConfirmedIntent(intent, { confirmed: true });
+  await x.box.markTransportStarted({ threadId: intent.thread_id, requestId: intent.request_id });
+  await x.box.recordRefusal({ threadId: intent.thread_id, requestId: intent.request_id,
+    response: { type: 'thread_ledger.thread.append.v1.error', request_id: intent.request_id, error_code: 'thread_public_append_stale_lead' } });
+  return { ...x, intent };
+}
+const nextLead = { stream_id: 'lead-b', generation: 'gen-b' };
+const nextShow = { ...wire.show, lead: nextLead, append_target: nextLead };
+
+test('Retry of a message refused after a lead change asks the service first and then goes to the current lead', async t => {
+  const x = await refusedMessage('refused-moved');
+  const view = await x.mount({ getShow: async () => nextShow }); t.after(async () => { await view.dispose(); x.dom.window.close(); });
+  await flush(); assert.equal(x.frames.length, 0, 'nothing happens without Retry');
+  await retry(x);
+  assert.deepEqual(x.frames.slice(0, 2).map(frame => frame.prefix), ['thread_ledger.thread.append.status', 'thread_ledger.thread.append.v1']);
+  const sent = x.frames[1].payload;
+  assert.deepEqual([sent.input, sent.expected_lead, sent.retry_of], [x.intent.input, nextLead, undefined]);
+  assert.notEqual(sent.request_id, x.intent.request_id);
+  assert.deepEqual((await x.box.listIntents(x.intent.thread_id)).map(item => item.intent.request_id), [sent.request_id]);
+  assert.equal(boxOf(x).value, '');
+  await assert.rejects(x.box.replaceUnsent({ threadId: x.intent.thread_id, originalRequestId: x.intent.request_id,
+    intent: { ...original(), request_id: 'other-tab' }, confirmed: true }), /claimed/);
+});
+
+test('a refused message that the service knows after all is never sent again', async t => {
+  const x = await refusedMessage('refused-known'); x.know('delivered');
+  const view = await x.mount({ getShow: async () => nextShow }); t.after(async () => { await view.dispose(); x.dom.window.close(); });
+  await retry(x);
+  assert.equal(x.frames.filter(frame => frame.prefix.endsWith('.v1')).length, 0);
+  assert.match(card(x).textContent, /Sent$/);
+});
+
+for (const kind of ['refused', 'unstarted']) test(`Retry of an ${kind} old message uses the format its thread has now`, async t => {
+  const x = kind === 'refused' ? await refusedMessage('to-record-refused') : { ...await fixture('to-record-unstarted'), intent: original() };
+  if (kind === 'unstarted') await x.box.persistConfirmedIntent(x.intent, { confirmed: true });
+  const view = await x.mount({ recordEnabled: true, pendingEnabled: true, getShow: async () => ({ ...wire.show, append_protocol: 'composite_v2', append_target: null }),
+    makeIntent: (thread_id, input) => ({ type: 'thread_ledger.thread.append.v2', thread_id, request_id: 'record', input }) });
+  t.after(async () => { await view.dispose(); x.dom.window.close(); });
+  await retry(x); for (let i = 0; i < 8; i++) await flush();
+  assert.deepEqual(x.frames.filter(frame => /append\.v[12]$/.test(frame.prefix)).map(frame => [frame.prefix, frame.payload.input, frame.payload.request_id]),
+    [['thread_ledger.thread.append.v2', x.intent.input, 'record']]);
+  assert.deepEqual(await x.box.listIntents(x.intent.thread_id), []);
+  assert.deepEqual((await x.box.records.list(x.intent.thread_id)).map(row => [row.intent.request_id, row.state]), [['record', 'saved']]);
+  await assert.rejects(x.box.markTransportStarted({ threadId: x.intent.thread_id, requestId: x.intent.request_id }), 'another tab cannot start the old copy');
 });
 
 test('legacy intent without a started marker is ambiguous and never resumable', async () => {
@@ -111,16 +144,13 @@ async function interruptedRetry(t, suffix) {
   return { ...reopened, second, result, threadId, intent };
 }
 
-test('matching late status from another tab preserves the one interrupted retry through Resume and Send', async t => {
+test('matching late status from another tab preserves the one interrupted retry through Retry', async t => {
   const x = await interruptedRetry(t, 'same');
   await x.second.recordStatus(x.result('read-b'));
   const view = await x.mount();
   t.after(() => view.dispose());
-  const button = name => [...x.dom.window.document.querySelectorAll('button')].find(b => b.textContent === name);
-  button('Resume').click(); await flush();
   assert.equal(x.frames.length, 0);
-  assert.equal(x.dom.window.document.querySelector('[data-next-message]').value, x.intent.input);
-  button('Send').click(); await flush(); await flush();
+  await retry(x);
   const sends = x.frames.filter(frame => frame.prefix.endsWith('.v1'));
   assert.equal(sends.length, 1);
   assert.equal(sends[0].payload.request_id, 'successor');

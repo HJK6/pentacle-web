@@ -198,7 +198,6 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
     await store.transact(async tx => {
       check(); const prior = await readRecord(tx, originalRequestId);
       if (!prior || prior.intent.thread_id !== threadId) throw new Error('Thread status unavailable');
-      if (prior.state === 'refused_stale_lead') throw new Error('Thread input was refused before admission');
       if (!prior.dispatch_started) throw new Error('Thread input has not started');
       const readKey = key('status-read', statusRequestId), existing = await tx.get(readKey); check();
       if (existing != null) throw new Error('Status request ID already used');
@@ -335,7 +334,37 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
     });
     check(); return freeze(result);
   }
+  // A message that certainly never arrived leaves as a new one for whoever leads the thread now.
+  async function replaceUnsent({ threadId, originalRequestId, intent: source, confirmed = false } = {}) {
+    check(); threadKey(threadId);
+    const record = source?.type === 'thread_ledger.thread.append.v2', intent = record ? source : snapshot(source);
+    if (confirmed !== true || !present(originalRequestId) || intent.thread_id !== threadId
+      || intent.request_id === originalRequestId || Object.hasOwn(intent, 'retry_of')) throw new TypeError('Explicit retry is required');
+    await store.transact(async tx => {
+      check(); const prior = await readRecord(tx, originalRequestId), unstarted = prior?.state === 'pending' && !prior.dispatch_started;
+      if (!prior || prior.intent.thread_id !== threadId || prior.intent.input !== intent.input
+        || !(unstarted || prior.state === 'refused_stale_lead' || (prior.state === 'not_delivered' && !prior.status_uncertain))) throw new Error('Thread intent is not unsent');
+      const claimKey = key('successor', originalRequestId);
+      if (await tx.get(claimKey) != null) throw new Error('Retry successor already claimed');
+      await tx.put(claimKey, intent.request_id);
+      // Another tab can no longer start the earlier copy, and its row goes with those it repeated.
+      if (unstarted) await tx.put(key('request', originalRequestId), { ...prior, state: 'refused_stale_lead' });
+      const gone = new Set();
+      for (let row = prior; row; row = row.intent.retry_of ? await readRecord(tx, row.intent.retry_of) : null) gone.add(row.intent.request_id);
+      const threadIndexKey = key('thread-requests', threadId), requests = await tx.get(threadIndexKey);
+      if (!Array.isArray(requests) || requests.includes(intent.request_id)) throw new Error('Thread request index is invalid');
+      const kept = requests.filter(id => !gone.has(id));
+      if (record) await records.add(tx, intent);
+      else {
+        if (await readRecord(tx, intent.request_id)) throw new Error('Thread intent already exists');
+        await tx.put(key('request', intent.request_id), { intent, dispatch_id: null, state: 'pending', last_status_id: null, status_uncertain: false, dispatch_started: false });
+        kept.push(intent.request_id);
+      }
+      await tx.put(threadIndexKey, kept); check();
+    });
+    check();
+  }
   return { records, readDraft, readDraftSnapshot, saveDraft, persistConfirmedIntent, readIntent, readUnstarted, listIntents, markTransportStarted, readStatus, reserveStatusRead, recordAppend, recordRefusal, recordStatus,
-    persistConfirmedRetry, invalidate() { active = false; } };
+    persistConfirmedRetry, replaceUnsent, invalidate() { active = false; } };
 }
 module.exports = { createThreadOutbox };
