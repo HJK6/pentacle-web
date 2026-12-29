@@ -3,6 +3,8 @@
 const {
   derivedDefaultGoal,
   readableAge,
+  readableCheckEvent,
+  readableChecks,
   readableDay,
   readableDeprecated,
   readableGoalClass,
@@ -615,11 +617,11 @@ function specDetailView(lane, route, reads, questions, now) {
   const latest = event && LATEST_EVENT[event.kind] && (!member.progress_at || Date.parse(event.at) > Date.parse(member.progress_at))
     ? `${LATEST_EVENT[event.kind]} · ${readableAge(event.at, now)} ago` : null;
   const estimate = readableItemHours(member);
-  const criteria = asArray(member.criteria);
+  const checks = readableChecks(member, !detailHeld && !base.error);
   const laneMembers = fullMembersFor(lane, reads, route.goalId).members;
   const recent = asArray(member.recent).map(entry => {
     const owner = laneMembers.find(row => row.spec_id === entry.spec_id) || (entry.spec_id === member.spec_id ? member : null);
-    const text = entry.kind === 'note' ? entry.text : entry.kind === 'checks' ? `${entry.count ?? 0} checks passed`
+    const text = entry.kind === 'note' ? entry.text : entry.kind === 'checks' ? readableCheckEvent(entry)
       : entry.kind === 'done' ? owner ? `✓ ${memberTitle(owner)}` : null : entry.text ? `Blocked · ${entry.text}` : 'Blocked';
     if (!text) return null;
     const age = readableAge(entry.at, now);
@@ -640,16 +642,12 @@ function specDetailView(lane, route, reads, questions, now) {
     kind,
     stage,
     stageTone: blocked || (member.status === 'waiting' && !waiting) ? 'yellow' : 'green',
-    meta: [worked, seats || readableUnassigned(member)].filter(Boolean).join(' · '),
+    meta: [worked, seats || readableUnassigned(member), checks?.total ? null : estimate].filter(Boolean).join(' · '),
     summary: member.summary_line || null,
-    checks: member.ac_total != null && member.ac_checked != null
-      ? { done: member.ac_checked, total: member.ac_total, label: ` checks${estimate ? ` · ${estimate}` : ''}`, hatch: blocked } : null,
+    checks,
+    checksBar: checks?.total && { done: checks.done, total: checks.total, label: ` checks resolved${estimate ? ` · ${estimate}` : ''}`, hatch: blocked },
     trouble: readableTrouble(member, now).join(' · ') || null,
     facts,
-    checksLeft: !!member.ac_total,
-    criteriaLeft: criteria.filter(item => item.disposition === 'open'),
-    // Only done criteria have passed (C3).
-    criteriaPassed: criteria.filter(item => item.disposition === 'done'),
     recent,
     detailHeld,
     head: {
