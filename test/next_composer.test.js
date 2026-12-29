@@ -424,33 +424,16 @@ test('a voice reply discarded while it waits for the connection is never sent', 
   assert.equal(u.thread.querySelector('[data-next-voice-pending]'), null);
 });
 
-test('registered draft refusal keeps the input and sends no ordinary turn', async t => {
-  const u = fixture(t, { registered: { verify: async () => { throw new Error('Not sent'); } } });
-  u.input.value = 'stay in this thread'; u.input.dispatchEvent(new u.dom.window.Event('input')); u.send.click();
-  await flush(); await flush();
-  assert.equal(u.calls.filter(row => row.type === 'sendTurn').length, 0);
-  assert.equal(u.input.value, 'stay in this thread');
-  assert.match(u.document.querySelector('[role="alert"]').textContent, /Not sent/);
-});
-
-test('one registered draft claim survives Back and reopen until admission, without clearing a new edit', async t => {
-  let confirm;
-  const registered = { verify: () => new Promise(resolve => { confirm = resolve; }) };
+test('a message of a thread leaves the box at once, also when its agent is gone from the list', async t => {
+  const registered = { verify: async () => { throw new Error('Not sent'); } };
   const u = fixture(t, { registered });
-  u.input.value = 'original'; u.input.dispatchEvent(new u.dom.window.Event('input')); u.send.click();
-  await flush(); assert.ok(confirm);
-  await u.controller.dispose();
-  const second = mountComposer({ host: u.document.querySelector('#host'), transcript: u.thread, streamId: 'fixture:chat',
-    drafts: u.drafts, cc: u.cc, chatStore: u.chatStore, env: u.env, recorder: u.recorder, registered });
-  t.after(() => second.dispose());
-  u.send.click(); await flush();
-  assert.equal(u.calls.filter(row => row.type === 'sendTurn').length, 0);
-  confirm(); await flush(); await flush();
-  const admitted = u.calls.filter(row => row.type === 'sendTurn'); assert.equal(admitted.length, 1);
-  u.input.value = 'newer'; u.input.dispatchEvent(new u.dom.window.Event('input'));
-  admitted[0].args[3].registered.onAdmitted();
-  assert.equal(u.input.value, 'newer');
-  assert.equal(u.drafts.get('fixture:chat').text, 'newer');
+  u.input.value = 'for this thread'; u.input.dispatchEvent(new u.dom.window.Event('input'));
+  u.chatStore.getState = () => ({ sessions: [] });
+  u.send.click(); await flush(); await flush();
+  const turns = u.calls.filter(row => row.type === 'sendTurn');
+  assert.deepEqual(turns.map(row => [row.args[1], row.args[3].registered]), [['for this thread', registered]]);
+  assert.equal(u.input.value, '');
+  assert.equal(u.document.querySelector('[role="alert"]').hidden, true, 'its row says what happened');
 });
 
 async function heldPhoto(t) {
@@ -516,23 +499,6 @@ test('a stored voice take keeps the registration of its own thread message', asy
   u.panel.querySelector('[data-next-voice-send]').click();
   const unit = await committed;
   assert.deepEqual(unit.send_mandate.expected_chat, { thread_id: 'thr-one', generation: 'first' });
-});
-
-test('a refusal after admission says why and does not release a newer send', async t => {
-  let verified = 0, hold;
-  const u = fixture(t, { registered: { verify: async () => { if (++verified === 2) await new Promise(resolve => { hold = resolve; }); } } });
-  const write = text => { u.input.value = text; u.input.dispatchEvent(new u.dom.window.Event('input', { bubbles: true })); u.send.click(); };
-  const turns = () => u.calls.filter(call => call.type === 'sendTurn');
-  write('first'); await waitFor(() => turns().length === 1, 'the first send');
-  const { registered } = turns()[0].args[3];
-  registered.onAdmitted();
-  write('second'); await waitFor(() => hold, 'the second verification');
-  registered.onRefused(new Error('Not sent'));
-  assert.match(u.document.querySelector('#host').textContent, /Not sent/);
-  u.send.click(); await flush(); await flush();
-  assert.equal(verified, 2, 'the second send is still the only one under way');
-  hold(); await waitFor(() => turns().length === 2, 'the second send');
-  assert.equal(turns()[1].args[1], 'second');
 });
 
 // Each picture is read when the test says so.
@@ -635,22 +601,6 @@ test('several pictures of one pick are read at once, so that one minute is enoug
   assert.deepEqual(pictures.names(), ['two.png']);
   u.send.click(); await waitFor(() => u.calls.some(call => call.type === 'sendTurn'), 'the message');
   assert.deepEqual(u.calls.find(call => call.type === 'sendTurn').args[2].map(item => item.name), ['two.png']);
-});
-
-test('a registered message accepted under another account clears only its own draft', async t => {
-  let accept;
-  const drafts = createAccountDrafts(), u = fixture(t, { drafts, registered: { verify: async () => {} } });
-  u.chatStore.sendTurn = (_stream, _text, _images, { registered }) => { accept = registered.onAdmitted; return 'optimistic'; };
-  const write = words => { u.input.value = words; u.input.dispatchEvent(new u.dom.window.Event('input')); };
-  drafts.name('first'); write('words of one');
-  u.send.click(); await waitFor(() => accept, 'the message');
-  drafts.name('second'); write('words of two');
-  accept(); await flush();
-  assert.equal(u.input.value, 'words of two');
-  drafts.name('first'); drafts.name('second');
-  assert.equal(u.input.value, 'words of two');
-  drafts.name('first');
-  assert.equal(u.input.value, '');
 });
 
 test('pictures of two accounts are read side by side, also when the box closed before the first name', async t => {

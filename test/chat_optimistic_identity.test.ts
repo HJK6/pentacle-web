@@ -1067,15 +1067,15 @@ for (const outcome of ['landed','not_landed'] as const) {
 
 test('registered sends recheck the same registration for every recovery write', async t => {
   const c = store(t), writes: Parameters<ChatSendBridge>[0][] = [];
-  let allowed = true, reads = 0, admitted = 0;
+  let allowed = true, reads = 0;
   c.setSendBridge(async args => { writes.push(args); return { ok: true }; });
-  const registered = { verify: async () => { reads++; if (!allowed) throw new Error('Not sent'); }, onAdmitted: () => { admitted++; } };
+  const registered = { verify: async () => { reads++; if (!allowed) throw new Error('Not sent'); } };
   const id = c.sendTurn(STREAM, 'one thread input', [], { registered });
-  await flush(); assert.equal(writes.length, 1); assert.equal(admitted, 1);
+  await flush(); assert.equal(writes.length, 1);
   allowed = false;
   c.applyFrame({ type: '__reconnect', generation: 0, next_generation: 1 });
   await flush(); await flush();
-  assert.equal(reads, 2); assert.equal(writes.length, 1); assert.equal(admitted, 1);
+  assert.equal(reads, 2); assert.equal(writes.length, 1);
   assert.ok(c.getState().optimisticSends?.[id], 'refusal keeps the original input recoverable');
   allowed = true;
   assert.equal(c.retryOptimisticSend(id), true);

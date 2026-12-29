@@ -63,6 +63,10 @@ function createThreadRecordOutbox({ key, check, store, consumeDraft }) {
       return add(tx, source);
     });
   }
+  // A message that was refused elsewhere waits here for its Retry.
+  function keep(source) {
+    return transaction(async tx => { if (await tx.get(rowKey(source.request_id)) == null) await add(tx, source); });
+  }
   // Claim once across tabs. Recovery uses only this persisted V2 frame.
   function start(intent) {
     return transaction(async tx => {
@@ -143,6 +147,6 @@ function createThreadRecordOutbox({ key, check, store, consumeDraft }) {
       }
     });
   }
-  return { add, persist, list, start, reclaim, restoreUnsaved, discard, accept, confirmPending };
+  return { add, keep, persist, list, start, reclaim, restoreUnsaved, discard, accept, confirmPending };
 }
 module.exports = { createThreadRecordOutbox };

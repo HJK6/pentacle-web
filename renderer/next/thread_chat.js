@@ -110,6 +110,9 @@ function registeredSendGuard({ cc, namespace, threadId, streamId, generation }) 
     if (show.state !== 'open' || show.canonical_thread_id !== threadId || show.merged_into !== null
       || show.lead_qualifies !== true || !same(show.chat, expected) || !same(show.lead, expected)) throw unavailable();
   };
-  return Object.assign(verify, { registration: { namespace, threadId, streamId, generation } });
+  // Messages leave in the order they were sent, however long each check takes.
+  let last = Promise.resolve();
+  const inOrder = () => last = last.catch(() => {}).then(verify);
+  return Object.assign(inOrder, { registration: { namespace, threadId, streamId, generation } });
 }
 module.exports = { createThreadChat, registeredSendGuard };

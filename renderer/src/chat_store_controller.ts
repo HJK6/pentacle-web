@@ -156,10 +156,10 @@ export type ChatStoreDiagnosticsHook = (info: {
 type VoiceMeta = { voice: { duration_s: number } };
 // `waits`: verify itself waits for the present connection, so a send may outlive the one it began on.
 // Only a thread's own Chat has a `registration`; it names the agent the message was written to.
-type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => void };
+type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; streamId: string; generation: string } }; waits?: boolean };
 
 /** A thread message that left its box and certainly did not reach the agent. */
-type UnsentThreadMessage = { id: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
+type UnsentThreadMessage = { id: string; namespace: string; threadId: string; lead: { stream_id: string; generation: string }; text: string; attachments: ChatAttachment[] };
 
 export type ChatSendBridge = (args: {
   streamId: string;
@@ -1288,7 +1288,17 @@ export class ChatStoreController {
     return [...this.unsentMessages.values()].filter(item => item.namespace === namespace && item.threadId === threadId);
   }
 
-  /** The words are in a draft again, or their account is gone: the row goes too. */
+  /** The agent of the thread came back as a new session in the same chat: Retry sends to that one. */
+  readdressUnsentThreadMessages(registered: RegisteredSend): void {
+    const now = registered.verify.registration!;
+    for (const item of this.unsentThreadMessages(now.namespace, now.threadId)) {
+      if (item.lead.stream_id !== now.streamId) continue;
+      item.lead = { stream_id: now.streamId, generation: now.generation };
+      if (this.state.optimisticSends?.[item.id]) this.registeredSends.set(item.id, registered);
+    }
+  }
+
+  /** The thread shows the message in a row of its own, or its account is gone: this row goes. */
   dropUnsentThreadMessage(id: string): void {
     this.unsentMessages.delete(id);
     this.discardFailedOptimisticSend(id);
@@ -1399,7 +1409,7 @@ export class ChatStoreController {
     if (this.disposed || !this.sendBridge || this.sendDispatches.has(requestId)) return;
     this.sendDispatches.add(requestId);
     if (reconciling) this.reconcilingDispatches.add(requestId);
-    let refused: RegisteredSend['onRefused'], registered: RegisteredSend | undefined;
+    let registered: RegisteredSend | undefined;
     const firstWrite = !reconciling && !reconnectReplay && !this.unprovedSends.has(optimisticId);
     Promise.resolve()
       .then(async () => {
@@ -1415,18 +1425,18 @@ export class ChatStoreController {
           try {
             await registered.verify();
             if (registered.waits) generation = this.socketGeneration;
-            else if (this.socketGeneration !== generation) throw new Error("Couldn’t verify the thread’s agent. Your draft is saved.");
+            else if (this.socketGeneration !== generation) throw new Error('Not sent');
+            // The list lost its agent during the check, and the row with it.
+            if (registered.verify.registration && !this.state.optimisticSends?.[optimisticId]) throw new Error('Not sent');
           } catch (error) {
-            try { registered.onRefused?.(error); } catch (_) { /* The delivery state still records the refusal. */ }
-            delete registered.onRefused;
-            if (eligible()) this.setComposerNotice(streamId, error instanceof Error ? error.message : String(error));
+            // The row of a thread's message says it. A reply also says it at its box.
+            if (eligible() && !registered.verify.registration) this.setComposerNotice(streamId, error instanceof Error ? error.message : String(error));
             throw Object.assign(error instanceof Error ? error : new Error(String(error)), { registeredRefusal: true });
           }
           if (!eligible()) return undefined;
         }
         const chat = registered?.verify.registration;
-        refused = registered?.onRefused;
-        const result = this.sendBridge!({
+        return this.sendBridge!({
         streamId,
         text,
         requestId,
@@ -1437,19 +1447,11 @@ export class ChatStoreController {
         ...(chat ? { expectedChat: { thread_id: chat.threadId, generation: chat.generation } } : {}),
         ...(attachments.length ? { attachments } : {}),
         });
-        if (registered) {
-          const admitted = registered.onAdmitted;
-          delete registered.onAdmitted;
-          delete registered.onRefused;
-          try { admitted?.(); } catch (_) { /* A local view callback cannot change the delivery receipt. */ }
-        }
-        return result;
       })
       .then((result) => {
         if (this.disposed) return;
         if (result && result.ok === false) {
-          const changed = result.code === 'thread_chat_stale' ? 'The thread’s agent changed.' : '';
-          if (changed) try { refused?.(new Error(changed)); } catch (_) { /* The failed row still records the refusal. */ }
+          const changed = result.code === 'thread_chat_stale' ? 'Not sent' : '';
           // Refused before anything was typed.
           const refusal = !!changed || result.phase === 'not_started' || result.delivery === 'not_landed';
           // The list lost its agent while the message was on its way, and the row with it.
@@ -1474,8 +1476,15 @@ export class ChatStoreController {
         const lostEpoch = transport?.code === 'pentacle_web_host_connection_lost'
           && Number.isInteger(transport.webEpoch) && error instanceof Error
           && error.message === 'pentacle web host connection lost' ? Number(transport.webEpoch) : undefined;
+        // The check before the write failed, so nothing left this page.
+        const refusal = transport?.registeredRefusal === true, threadOnly = refusal && firstWrite && !!registered?.verify.registration;
+        if (threadOnly && !this.disposed && !this.state.optimisticSends?.[optimisticId]) {
+          this.keepUnsent(registered, optimisticId, text, attachments);
+          this.notifyListeners();
+          return;
+        }
         this.resolveSendDispatchError(streamId, optimisticId, requestId,
-          error instanceof Error ? error.message : String(error || 'send_error'), reconciling || (reconnectReplay && transport?.registeredRefusal === true), lostEpoch, transport?.registeredRefusal === true);
+          error instanceof Error ? error.message : String(error || 'send_error'), reconciling || (reconnectReplay && refusal), lostEpoch, refusal, threadOnly);
       })
       .finally(() => {
         this.sendDispatches.delete(requestId);
@@ -1730,8 +1739,8 @@ export class ChatStoreController {
 
   private keepUnsent(registered: RegisteredSend | undefined, id: string, text: string, attachments: ChatAttachment[] = []): void {
     const chat = registered?.verify.registration;
-    // Before the hand-over the words are still in the box.
-    if (chat && !registered.onAdmitted) this.unsentMessages.set(id, { id, namespace: chat.namespace, threadId: chat.threadId, text, attachments });
+    if (chat) this.unsentMessages.set(id, { id, namespace: chat.namespace, threadId: chat.threadId,
+      lead: { stream_id: chat.streamId, generation: chat.generation }, text, attachments });
   }
 
   /** `unsent`: a check before the write, the service's refusal or a receipt proves that nothing arrived. */

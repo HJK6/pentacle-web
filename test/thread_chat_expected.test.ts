@@ -62,17 +62,15 @@ test('ordinary messages and replies from the assistant chat carry no registratio
 });
 
 test('a refusal by the daemon keeps the message for Retry and says that it was not sent', async t => {
-  const shown: string[] = [];
   const { store } = controller(t, () => ({ ok: false, code: 'thread_chat_stale', error: 'The registered Chat assignment changed' }));
   const id = store.sendTurn(STREAM, 'Keep these words', [{ key: 'a'.repeat(64), mime: 'image/png' } as any],
-    { registered: { verify: guard(), onRefused: error => { shown.push((error as Error).message); } } });
+    { registered: { verify: guard() } });
   await flush();
   const send = store.getState().optimisticSends![id];
   assert.equal(send.status, 'failed');
   assert.equal(send.text, 'Keep these words');
   assert.equal(send.attachments!.length, 1);
   assert.equal(send.failure_reason, 'Not sent');
-  assert.deepEqual(shown, ['Not sent']);
 });
 
 const unsent = (store: any) => store.unsentThreadMessages('n', 'thr-one').map((item: any) => item.text);
@@ -81,7 +79,7 @@ const stale = { ok: false, code: 'thread_chat_stale', error: 'The registered Cha
 test('a refused thread message waits for its thread, also when the chat of its agent is gone', async t => {
   const { store } = controller(t, () => stale);
   const picture = { key: 'a'.repeat(64), mime: 'image/png' } as any;
-  const id = store.sendTurn(STREAM, 'Keep these words', [picture], { registered: { verify: guard(), onAdmitted() {} } });
+  const id = store.sendTurn(STREAM, 'Keep these words', [picture], { registered: { verify: guard() } });
   await flush();
   assert.deepEqual(unsent(store), ['Keep these words']);
   // Another account and another thread get nothing.
@@ -131,7 +129,7 @@ for (const [name, refusal] of Object.entries({
     t.after(() => store.dispose());
     store.applyFrame({ type: 'snapshot', sessions: [{ stream_id: STREAM, host: 'fixture', session_name: 'lead', provider: 'claude', session_generation: 'first' }], events: [] });
     store.setSendBridge(async ({ text, requestId, optimisticId }) => collector.table['chat-stream:send'].handler({}, 'fixture', 'lead', text, requestId, optimisticId, []));
-    store.sendTurn(STREAM, 'Keep these words', [], { registered: { verify: guard(), onAdmitted() {} } });
+    store.sendTurn(STREAM, 'Keep these words', [], { registered: { verify: guard() } });
     await flush();
     if (gone) store.applyFrame({ type: 'snapshot', sessions: [{ stream_id: 'fixture:next', host: 'fixture', session_name: 'next', provider: 'claude' }], events: [] });
     answer!();
@@ -139,12 +137,34 @@ for (const [name, refusal] of Object.entries({
     assert.deepEqual(unsent(store), name === 'nobody says so' ? [] : ['Keep these words']);
   });
 
-test('a message refused before its box gave it up stays there, and a retried one is no longer unsent', async t => {
-  const first = controller(t, () => stale);
-  first.store.sendTurn(STREAM, 'Still in the box', [], { registered: { verify: guard(() => true), onAdmitted() {} } });
+for (const gone of [false, true])
+  test(`a message whose agent changed before the write waits for its thread (agent gone ${gone})`, async t => {
+    const { store, calls } = controller(t, () => stale);
+    let answer: (() => void) | undefined;
+    const held = Object.assign(() => new Promise<void>((_, reject) => { answer = () => reject(new Error('Not sent')); }), { registration: guard().registration });
+    store.sendTurn(STREAM, 'Keep these words', [], { registered: { verify: held } });
+    await flush();
+    if (gone) store.applyFrame({ type: 'snapshot', sessions: [{ stream_id: 'fixture:next', host: 'fixture', session_name: 'next', provider: 'claude' }], events: [] });
+    answer!(); await flush();
+    assert.equal(calls.length, 0);
+    assert.deepEqual(unsent(store), ['Keep these words']);
+  });
+
+test('Retry sends an unsent message to the session its agent has now', async t => {
+  let answer: any = stale;
+  const { store, calls } = controller(t, () => answer);
+  const id = store.sendTurn(STREAM, 'Keep these words', [], { registered: { verify: guard() } });
   await flush();
-  assert.equal(first.calls.length, 0);
-  assert.deepEqual(unsent(first.store), []);
+  const { registration } = registeredSendGuard({ cc: {}, namespace: 'n', threadId: 'thr-one', streamId: STREAM, generation: 'second' });
+  store.readdressUnsentThreadMessages({ verify: Object.assign(async () => {}, { registration }) });
+  answer = { ok: true, delivery: 'landed' };
+  assert.equal(store.retryOptimisticSend(id), true);
+  await flush();
+  assert.deepEqual(calls.map(call => call.expectedChat.generation), ['first', 'second']);
+  assert.deepEqual(unsent(store), []);
+});
+
+test('a retried message is no longer unsent', async t => {
   let answer: any = stale;
   const { store } = controller(t, () => answer);
   const id = store.sendTurn(STREAM, 'Second try', [], { registered: { verify: guard() } });

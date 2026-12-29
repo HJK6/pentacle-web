@@ -236,7 +236,18 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     if (recordingId && recordEnabled) voiceHandoff = { id: recordingId, complete: consumeImages };
     const version = draftVersion, generation = ++sendGeneration;
     submittingVersion = version;
-    let intent, result, record = false, committed = false, release = () => {};
+    let intent, result, persistedVersion, record = false, committed = false, release = () => {};
+    // The thread could not be read, so nothing left. The message still leaves the box, for a row with Retry.
+    const keepUnsent = async () => {
+      try {
+        intent ??= makeIntent(thread.id, text, null, undefined, media);
+        record = intent.type === 'thread_ledger.thread.append.v2';
+        if (consumeImages?.(intent.request_id) === false) return false;
+        if (record) { await outbox.records.persist(intent, persistedVersion); records.track(intent.request_id); }
+        else await outbox.persistConfirmedIntent(intent, { confirmed: true, requireNew: true, draftVersion: persistedVersion });
+        return true;
+      } catch { return false; }
+    };
     const delivery = left => onDelivery({ id: intent.request_id, left, result, clear: composer.isClear(recordingId), closeBox: composer.dispose });
     try {
       if (!recordingId && !pending) {
@@ -249,7 +260,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         if (draftVersion !== version) throw new Error(DRAFT_CHANGED);
         saveCurrent();
       }
-      const persistedVersion = await pending;
+      persistedVersion = await pending;
       if (!usable()) throw new Error('Thread scope unavailable');
       release = await acquirePreparation();
       if (!usable()) throw new Error('Thread scope unavailable');
@@ -288,6 +299,10 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         }
         void records?.reload().catch(() => {});
         onSaved();
+      } else if (!recordingId && !committed && readable() && await keepUnsent()) {
+        committed = true; result = { state: 'not_submitted' };
+        pictures.left([intent.request_id]); attemptedVersion = version;
+        if (draftVersion === version) { composer.setSavedImages(); composer.setText(''); draftVersion++; pending = null; }
       } else if (readable() && !committed) {
         // A recording has its own Retry.
         failed = !recordingId; announce();
@@ -321,6 +336,19 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     composer.setSavedImages([...composer.savedImages(), ...attachments.filter(image => !composer.savedImages().some(saved => saved.key === image.key))]);
     composer.setText([input.value, text].filter(Boolean).join('\n')); changed();
     await pending; return true;
+  },
+  // A message that was refused elsewhere gets its own row with Retry. A thread without a record takes no pictures.
+  async keep(intent) {
+    if (!readable() || (!recordEnabled && intent.attachments?.length)) return false;
+    if (recordEnabled) {
+      const { expected_lead, ...message } = intent;
+      await outbox.records.keep(message);
+      if (readable()) { records.track(message.request_id); await records.reload(); }
+    } else {
+      await outbox.persistConfirmedIntent(intent, { confirmed: true });
+      if (readable()) await refreshRecovery();
+    }
+    return true;
   }, historyRendered(node, latestAccepted) {
     if (!voiceHandoff) return;
     const { id, complete } = voiceHandoff;

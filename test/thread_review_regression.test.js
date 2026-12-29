@@ -61,7 +61,8 @@ test('review: valid lead A changing to valid B must not redirect Send', async t 
   input.value = 'stay with A'; input.dispatchEvent(new x.dom.window.Event('input', { bubbles: true })); send.click();
   await flush(); await flush(); await flush();
   assert.equal(x.sent.length, 0, 'a new eligible lead cannot silently replace the selected destination');
-  assert.equal(input.value, 'stay with A');
+  assert.equal(input.value, '');
+  assert.match(x.dom.window.document.querySelector('.thread-recovery').textContent, /stay with A.*Retry/s);
 });
 
 test('review: silent lost acknowledgement must not block a distinct new input', async t => {

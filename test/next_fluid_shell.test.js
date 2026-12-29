@@ -694,7 +694,7 @@ test('a reader who moved up keeps their place through a hidden card and a chat s
   scroll(300); show('c');
   s.unread.add('fixture:a');
   show('a');
-  assert.match(s.$('[data-pane=chat] .thread-inner').textContent, /Loading messages/);
+  assert.ok(s.$('[data-pane=chat] .thread-inner [aria-label^="Loading messages"] .next-ring'));
   s.unread.delete('fixture:a'); s.update();
   assert.equal(thread.scrollTop, 300, 'the saved place waits for the messages it belongs to');
 
@@ -2089,7 +2089,7 @@ function boundShell(t, { chat = binding, lose = false, admit = false, indexedDB 
   shell.rows[2].session_generation = 'generation-b';
   if (admit) {
     const send = shell.window.PentacleChatStore.sendTurn;
-    shell.window.PentacleChatStore.sendTurn = (...args) => { send(...args); args[3]?.registered?.onAdmitted(); return 'synthetic-optimistic'; };
+    shell.window.PentacleChatStore.sendTurn = (...args) => { send(...args); return 'synthetic-optimistic'; };
   }
   async function start() {
     shell.$('[aria-label=Threads]').click();
@@ -2571,7 +2571,7 @@ test('manual lead change refresh retires a withdrawn grant without requiring a S
   assert.equal(s.appends.length, 0);
 });
 
-test('manual lead change refresh serializes a failed poll with Send and resumes only on a fresh grant', async t => {
+test('manual lead change refresh serializes a failed poll with Send and never sends by itself', async t => {
   const s = await manualChange(t);
   await s.tick(s.ready);
   await eventually(s.box);
@@ -2588,11 +2588,12 @@ test('manual lead change refresh serializes a failed poll with Send and resumes 
   assert.equal(reads, 1);
   reject(Object.assign(new Error('timeout'), { code: 'thread_read_timeout' }));
   await poll;
-  assert.equal(send.disabled, true);
+  // The message could not leave, so it waits in its row and only its Retry sends it.
+  await eventually(() => input.value === '');
   assert.equal(s.appends.length, 0);
-  assert.equal(input.value, 'My pending words');
   await s.tick(s.ready);
   assert.equal(input, s.box());
+  draft(s, '.thread-card', 'Next words');
   assert.equal(send.disabled, false);
   assert.equal(s.appends.length, 0);
 });
@@ -3155,7 +3156,7 @@ test('Swap model moves a registered thread to its own composer and back after a 
 
 const { openThreadIndexedStore } = require('../renderer/next/thread_indexed_store');
 // One browser: every page of it shares the saved drafts. A new page has nothing else.
-function draftBrowser(t) {
+function draftBrowser(t, { realView = false } = {}) {
   const indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB();
   const secondId = 'thr-' + '5'.repeat(32), next = { stream_id: 'fixture:b', generation: 'generation-b' };
   const running = state => ({ operation_id: 'op', state, started_at: '2026-01-01T00:00:00Z', elapsed_ms: 1000, target: { model: 'gpt-6.3-astra' } });
@@ -3163,11 +3164,12 @@ function draftBrowser(t) {
     change(state, lead = state === 'complete' ? next : binding) { this.chat = null; this.lead = lead; this.replacement = running(state); },
     page() {
       const s = boundShell(t, { indexedDB, admit: true }), list = threadWire.list.threads[0];
+      if (realView) useRealChatView(s.window);
       s.window.cc.threadScopeGet = async () => ({ namespace: world.account, connectionGeneration: '1' });
       s.window.cc.threadList = async () => ({ ...threadWire.list, start_protocol: 'composite_v2',
         threads: [list, { ...list, thread_id: secondId, canonical_thread_id: secondId, title: 'Second' }] });
       s.window.cc.threadShow = async (_ns, id) => ({ ...threadWire.show, thread_id: id, canonical_thread_id: id, title: id === secondId ? 'Second' : 'Existing', state: 'open', pending_protocol: 'composite_v2',
-        replacement_protocol: 'thread_replace_v1', lead: world.lead, lead_qualifies: true, append_protocol: 'composite_v2', append_target: null,
+        replacement_protocol: 'thread_replace_v1', lead: world.lead, lead_qualifies: true, append_protocol: 'composite_v2', append_target: null, ...(world.media && { media_protocol: 'thread_media_v1' }),
         ...(id === secondId ? { chat: next, lead: next } : { ...(world.chat && { chat: world.chat }), ...(world.replacement && { replacement: world.replacement }) }) });
       s.window.cc.threadTimeline = async () => ({ ...threadWire.timeline, entries: [...world.authors.map((author, index) => ({ ...threadWire.timeline.entries[0],
         subject_kind: 'direct_reply', entry_kind: 'direct_reply', subject_stream: author, subject_id: String(index + 1), author, pointer: { event_id: index + 1 }, request_id: undefined })),
@@ -3549,24 +3551,23 @@ test('a sent message does not come back as a draft, also when the thread closed 
   assert.equal(page.box().value, '');
 });
 
-for (const refused of [false, true])
-  test(`a message on its way when the agent changes is not offered again${refused ? ' unless it is refused' : ''}`, async t => {
-    const world = draftBrowser(t), page = world.page(), sends = [];
-    page.window.PentacleChatStore.sendTurn = (...args) => { sends.push(args[3].registered); return 'synthetic-optimistic'; };
-    await page.open(); await page.write('Send me once');
-    page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-    await eventually(() => sends.length);
-    await page.leave();
-    world.change('starting'); await page.open();
-    assert.equal(page.box().value, '');
-    await page.write('Next words');
-    if (refused) sends[0].onRefused(new Error('Not sent')); else sends[0].onAdmitted();
-    await page.settle();
-    assert.equal(page.box().value, refused ? 'Next words\nSend me once' : 'Next words');
-    const after = world.page(); await after.open();
-    assert.equal(after.box().value, refused ? 'Next words\nSend me once' : 'Next words');
-    assert.equal(sends.length, 1);
-  });
+test('a message on its way when the agent changes is not offered again', async t => {
+  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+  await page.open(); await page.write('Send me once'); sends.send();
+  await eventually(() => sends.answers.length);
+  await page.leave();
+  world.change('starting'); await page.open();
+  assert.equal(page.box().value, '');
+  await page.write('Next words');
+  sends.answers[0]({ ok: true, delivery: 'landed' }); await page.settle();
+  assert.equal(page.box().value, 'Next words'); assert.deepEqual(unsentIn(page), []);
+  const after = world.page(); await after.open();
+  assert.equal(after.box().value, 'Next words'); assert.deepEqual(unsentIn(after), []);
+  assert.equal(sends.answers.length, 1);
+});
+
+// The messages of the open thread that offer Retry.
+const unsentIn = page => [...page.shown()[0].querySelectorAll('.slot-chat-send-retry')].map(button => button.closest('.slot-chat-row').querySelector('.slot-chat-user-bubble')?.textContent.trim());
 
 // The real delivery store behind the page. Its answer comes when the test gives it.
 function realSends(t, page) {
@@ -3578,7 +3579,7 @@ function realSends(t, page) {
   t.after(() => real.dispose());
   real.applyFrame({ type: 'snapshot', events: [], sessions: page.rows.map(row => ({ provider: 'claude', ...row })) });
   real.setSendBridge(() => new Promise(resolve => answers.push(resolve)));
-  for (const name of ['sendTurn', 'unsentThreadMessages', 'dropUnsentThreadMessage', 'forgetUnsentThreadMessages']) stub[name] = real[name].bind(real);
+  for (const name of ['sendTurn', 'unsentThreadMessages', 'dropUnsentThreadMessage', 'forgetUnsentThreadMessages', 'readdressUnsentThreadMessages']) stub[name] = real[name].bind(real);
   const { subscribe } = stub;
   stub.subscribe = look => { const offs = [subscribe(look), real.subscribe(look)]; return () => offs.forEach(off => off()); };
   return { real, answers, send() { page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); },
@@ -3601,30 +3602,40 @@ for (const [how, reply] of [['lands', { ok: true, delivery: 'landed', provider_q
     assert.ok(sends.rows().includes('Second'));
   });
 
-for (const how of ['refused while closed', 'refused while open', 'its agent is gone', 'plain change of lead'])
-  test(`a message the service refuses after its box is empty comes back into its thread (${how})`, async t => {
-    const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
-    if (how === 'refused while open') {
-      const { sendTurn } = page.window.PentacleChatStore, picture = { key: 'a'.repeat(64), mime: 'image/png', width: 2, height: 2, bytes: 8, name: 'image' };
-      page.window.PentacleChatStore.sendTurn = (stream, text, _none, reply) => sendTurn(stream, text, [picture], reply);
+for (const how of ['refused while closed', 'refused while open', 'refused before it left', 'its agent is gone', 'plain change of lead'])
+  test(`a message the service refuses gets a row with Retry in its thread (${how})`, async t => {
+    const world = draftBrowser(t, { realView: true }), page = world.page(), sends = realSends(t, page), picture = world.media = how === 'refused while open';
+    if (picture) {
+      const { sendTurn } = page.window.PentacleChatStore, image = { key: 'a'.repeat(64), mime: 'image/png', width: 2, height: 2, bytes: 8, name: 'image' };
+      page.window.PentacleChatStore.sendTurn = (stream, text, _none, reply) => sendTurn(stream, text, [image], reply);
     }
-    await page.open(); await page.write('Send me once'); sends.send();
-    await eventually(() => sends.answers.length); await page.settle();
+    await page.open(); await page.write('Send me once');
+    const change = () => {
+      if (how === 'plain change of lead') { world.chat = null; world.lead = { stream_id: 'fixture:b', generation: 'generation-b' }; }
+      else world.change('complete');
+    };
+    if (how === 'refused before it left') { change(); sends.send(); await page.settle(); }
+    else { sends.send(); await eventually(() => sends.answers.length); await page.settle(); }
     assert.equal(page.box().value, '');
-    await page.leave();
-    if (how === 'plain change of lead') { world.chat = null; world.lead = { stream_id: 'fixture:b', generation: 'generation-b' }; }
-    else world.change('complete');
+    await page.leave(); change();
     if (how !== 'refused while closed') { await page.open(); await page.write('Next words'); }
     if (how === 'its agent is gone') sends.real.applyFrame({ type: 'session.inventory', sessions: page.rows.filter(row => row.stream_id !== binding.stream_id) });
-    sends.refuse(0); await page.settle(); page.update(); await page.settle();
+    if (how !== 'refused before it left') sends.refuse(0);
+    await page.settle(); page.update(); await page.settle();
     if (how === 'refused while closed') await page.open();
-    const kept = how === 'refused while closed' ? 'Send me once' : 'Next words\nSend me once';
-    assert.equal(page.box().value, kept);
-    assert.equal(page.shown()[0].querySelectorAll('.next-composer-attachment').length, how === 'refused while open' ? 1 : 0);
+    const box = how === 'refused while closed' ? '' : 'Next words';
+    assert.equal(page.box().value, box);
+    assert.deepEqual(unsentIn(page), ['Send me once']);
     assert.deepEqual(sends.rows(), []);
-    assert.equal(sends.answers.length, 1);
-    const after = world.page(); await after.open();
-    assert.equal(after.box().value, kept);
+    assert.equal(sends.answers.length, how === 'refused before it left' ? 0 : 1);
+    const after = world.page(), written = []; await after.open();
+    assert.equal(after.box().value, box); assert.deepEqual(unsentIn(after), ['Send me once']);
+    // The tap leaves the box alone and sends the message once, to the thread as it is now.
+    after.window.cc.threadStatusV2 = async (_ns, thread_id, original_request_id, request_id) => ({ type: 'thread_ledger.thread.append.status.v2.ok', thread_id, original_request_id, request_id, state: 'unknown' });
+    after.window.cc.threadAppend = async (_ns, payload) => { written.push(payload); throw new Error('lost'); };
+    after.shown()[0].querySelector('.slot-chat-send-retry').click(); await after.settle();
+    assert.deepEqual(written.map(payload => [payload.input, payload.attachments?.length || 0]), [['Send me once', picture ? 1 : 0]]);
+    assert.equal(after.box().value, box); assert.deepEqual(unsentIn(after), []);
   });
 
 test('a refused message stays a row with its agent while that one leads the thread', async t => {
@@ -3634,8 +3645,8 @@ test('a refused message stays a row with its agent while that one leads the thre
   assert.equal(page.box().value, ''); assert.deepEqual(sends.rows(), ['Send me once']);
 });
 
-test('a refused message comes back only after the next message has left the box', async t => {
-  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page), written = [];
+test('a refusal never touches a message that is just leaving the box', async t => {
+  const world = draftBrowser(t, { realView: true }), page = world.page(), sends = realSends(t, page), written = [];
   await page.open(); await page.write('Send me once'); sends.send();
   await eventually(() => sends.answers.length); await page.leave();
   world.change('complete'); await page.open(); await page.write('Second message');
@@ -3647,9 +3658,9 @@ test('a refused message comes back only after the next message has left the box'
   sends.refuse(0); await page.settle();
   assert.equal(page.box().value, 'Second message');
   release(); await eventually(() => written.length); await page.settle();
-  assert.equal(page.box().value, 'Send me once');
+  assert.equal(page.box().value, '');
   assert.deepEqual(written, ['Second message']);
-  assert.deepEqual(sends.rows(), []);
+  assert.deepEqual(unsentIn(page), ['Send me once']); assert.deepEqual(sends.rows(), []);
 });
 
 for (const place of ['open', 'left', 'led by the thread'])
@@ -3676,12 +3687,14 @@ for (const place of ['open', 'left', 'led by the thread'])
     assert.match(kept, /Second account/);
   });
 
-test('after a plain change of lead the saved words are in the box, once, also on a new page', async t => {
+test('after a plain change of lead the header names the present agent, and the saved words are in the box, once, also on a new page', async t => {
   const world = draftBrowser(t);
   let page = world.page();
   await page.open(); await page.write('Unsent for Alex'); await page.leave();
   world.chat = null; world.lead = { stream_id: 'fixture:b', generation: 'generation-b' };
-  page = world.page(); await page.open();
+  page = world.page(); page.rows[1].model = 'claude-opus-5-5'; Object.assign(page.rows[2], { model: 'gpt-6.3-astra', effort: 'high' });
+  await page.open();
+  assert.match(page.shown()[0].querySelector('.next-chat-model').textContent, /Astra · high/);
   assert.equal(page.box().value, 'Unsent for Alex');
   await page.leave();
   await page.open();
@@ -3725,7 +3738,7 @@ for (const heldReader of [false,true]) test(heldReader ? 'QA held reader revocat
       getState:()=>model, applyFrame(){}, selectSessionDetail:(id,opts)=>core.selectSessionDetail(model,id,{...opts,emitRenderTelemetry:false}),
       replaceThreadOrigins(id,page){model=core.replaceThreadOrigins(model,id,page);},
       sendTurn(id,text,attachments,options){
-        nativeSends.push([id,text,options]); options?.registered?.onAdmitted(); return 'synthetic-optimistic';
+        nativeSends.push([id,text,options]); return 'synthetic-optimistic';
       },
       setHistoryExpanded(){},setFocusedChatStreams(){},
     });
@@ -3897,34 +3910,13 @@ for (const unknownDelivery of [false,true]) test(unknownDelivery ? 'QA addressed
   assert.equal(writes.length,1);
 });
 
-test('a registered Chat send re-reads the exact binding before dispatch and keeps the draft on refusal', async t => {
-  const s = boundShell(t);
-  await flush();
-  s.$('[aria-label=Threads]').click();
-  (await eventually(() => s.$('.popover .threads-row'))).click();
-  await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]'));
-  const input = s.$('.chat-card:not([hidden]) [data-next-message]');
-  input.value = 'addressed to this thread'; input.dispatchEvent(new s.window.Event('input', { bubbles: true }));
-  let reads = 0;
-  s.window.cc.threadShow = async () => {
-    reads++;
-    return { ...threadWire.show, chat: { stream_id: 'fixture:b', generation: 'generation-b' },
-      lead: { stream_id: 'fixture:b', generation: 'generation-b' }, append_protocol: 'composite_v2', append_target: null };
-  };
-  s.$('.chat-card:not([hidden]) [data-next-send]').click(); await flush(); await flush();
-  assert.ok(reads, 'Send made a fresh contextual read');
-  assert.equal(s.calls.filter(call => call[0] === 'send').length, 0);
-  assert.equal(input.value, 'addressed to this thread');
-  assert.match(s.$('.chat-card:not([hidden]) .next-composer-error').textContent, /Not sent/);
-});
-
 // One shell with every place a message can be written. The routes share the
 // same saved drafts, uploads and account; only the destination differs.
 async function composerShell(t) {
   const savedId = threadWire.show.thread_id, registeredId = 'thr-' + '1'.repeat(32), createdId = 'thr-' + '2'.repeat(32);
   const agents = { [registeredId]: binding, [createdId]: { stream_id: 'fixture:b', generation: 'generation-b' } };
   const titles = { [savedId]: 'Saved thread', [registeredId]: 'Registered thread', [createdId]: 'Created thread' };
-  const listed = [savedId, registeredId], uploads = [], microphones = [], writes = [];
+  const listed = [savedId, registeredId], uploads = [], microphones = [], writes = [], checks = [];
   const wire = { heldUpload: null, heldWords: false, show: null, scope: { namespace: 'a'.repeat(64), connectionGeneration: '1' } };
   const row = id => ({ ...threadWire.list.threads[0], thread_id: id, canonical_thread_id: id, title: titles[id],
     filing: { ...threadWire.list.threads[0].filing, mark: id } });
@@ -3952,7 +3944,7 @@ async function composerShell(t) {
         ? [{ ...answer, ...(linked && { threadOrigin: { direction: 'from', threadId: wire.origin } }) }] : [], remainingCount: 0 }),
       replaceThreadOrigins(_stream, page) { linked = !!page; },
       sendTurn(stream, text, attachments, options) {
-        writes.push([stream, text, attachments.length]); options?.registered?.onAdmitted(); return 'synthetic-optimistic';
+        writes.push([stream, text, attachments.length]); checks.push(options?.registered?.verify); return 'synthetic-optimistic';
       },
     });
     Object.assign(window.cc, {
@@ -4032,7 +4024,7 @@ async function composerShell(t) {
     'saved thread from Home': { pane: home, to: savedId, open: () => reply(savedId), leave: cancelReply, sent: labelClosed },
     'registered thread from Home': { pane: home, to: 'fixture:a', open: () => reply(registeredId), leave: cancelReply, sent: labelClosed },
   };
-  return { ...s, wire, writes, uploads, microphones, routes, settle, ids: { savedId, registeredId, createdId } };
+  return { ...s, wire, writes, checks, uploads, microphones, routes, settle, ids: { savedId, registeredId, createdId } };
 }
 
 async function writeThrough(s, route) {
@@ -4094,24 +4086,23 @@ test('Home, an agent, saved, registered and new threads share one mounted compos
   assert.equal(s.writes.length, 14);
 });
 
-test('a changed or unverified thread agent sends nothing and keeps the draft in every registered composer', async t => {
+test('a message for a thread leaves every registered composer at once, and its check refuses a changed or unverified agent', async t => {
   const s = await composerShell(t); await s.settle();
   const next = { stream_id: 'fixture:c', generation: 'generation-c' };
   const refusals = [shown => ({ ...shown, chat: next, lead: next }), () => { throw new Error('Thread unavailable'); }];
   for (const name of ['registered thread', 'created thread', 'registered thread from Home']) {
     const route = s.routes[name], pane = () => s.$(route.pane), box = () => pane().querySelector('[data-next-message]');
-    await route.open(); await s.settle();
-    box().value = 'for this agent only'; box().dispatchEvent(new s.window.Event('input', { bubbles: true }));
     for (const show of refusals) {
-      s.wire.show = show; pane().querySelector('[data-next-send]').click(); await s.settle(4); s.wire.show = null;
-      assert.equal(pane().querySelector('.next-composer-error:not([hidden])')?.textContent, 'Not sent', name);
-      assert.equal(box().value, 'for this agent only', name); assert.equal(s.writes.length, 0, name);
+      await route.open(); await s.settle();
+      box().value = 'for this agent only'; box().dispatchEvent(new s.window.Event('input', { bubbles: true }));
+      s.wire.show = show; pane().querySelector('[data-next-send]').click(); await s.settle(4);
+      assert.equal(box().value, '', name); assert.equal(pane().querySelector('.next-composer-error:not([hidden])')?.textContent, undefined, name);
+      assert.deepEqual(s.writes.splice(0), [[route.to, 'for this agent only', 0]], name);
+      const check = s.checks.pop();
+      await assert.rejects(check(), /^Error: Not sent$/, name);
+      s.wire.show = null; await check();
+      await route.sent?.(); await route.leave();
     }
-    await route.leave(); await route.open(); await s.settle();
-    assert.equal(box().value, 'for this agent only', name + ' after Back');
-    pane().querySelector('[data-next-send]').click(); await s.settle();
-    assert.deepEqual(s.writes.splice(0), [[route.to, 'for this agent only', 0]], name);
-    await route.sent?.(); await route.leave();
   }
 });
 

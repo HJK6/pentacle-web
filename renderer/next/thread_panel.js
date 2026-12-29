@@ -1,6 +1,6 @@
 'use strict';
 const { modelAndEffort } = require('./chat_status');
-const { threadRecordAppend } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
+const { threadRecordAppend, threadMedia } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const { createImageAttachments } = require('./image_attachments');
 const { acceptedDesigns, reviewDesign, retainedScreens } = require('./thread_design');
@@ -609,24 +609,29 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   // the composer that takes messages now gets what lies in the other place or still under an agent.
   // A plain change of lead moves nothing here: the composer takes the words over itself.
   let placedFace = null, placing = Promise.resolve(), chatDraft = null, formerChat, onItsWay = null, ledgerBox = null, returning = false;
+  const rowIds = new Map();
   function placeDraft(id, face, lead) {
     if (!threadDrafts || addressedRoute || placedFace === face) return placing;
     placedFace = face;
     return placing = placing.then(() => gatherDraft(id, face, lead)).catch(() => { /* The words stay where they were written. */ });
   }
-  // A message was refused after its box was empty, and its agent's chat is no longer the thread's. Nobody sees its row
-  // here, so its words and pictures go on in the open box, then the row goes. Until the box can take them they stay in it.
+  // A message was refused and its agent's chat is no longer the thread's. Nobody sees its row there, so the thread
+  // shows it in a row of its own, and Retry sends it to whoever leads the thread then.
   async function returnUnsent() {
     const id = boundary.current().threadId;
     if (returning || disposed || !ledgerBox || ledgerBox.id !== id) return;
     returning = true;
     try {
-      for (let item; (item = threadDrafts.unsent(namespace, id)[0]);) {
-        const images = item.attachments.map(({ key, mime, width, height, bytes }) => ({ key, mime, width, height, bytes }));
-        if (ledgerBox?.id !== id || !await ledgerBox.bring(item.text, images, [])) return;
-        threadDrafts.returned(item.id);
+      const seen = new Set();
+      for (let item; (item = threadDrafts.unsent(namespace, id).find(row => !seen.has(row.id)));) {
+        if (ledgerBox?.id !== id) return;
+        seen.add(item.id);
+        if (!rowIds.has(item.id)) rowIds.set(item.id, env.crypto.randomUUID());
+        const images = item.attachments.length ? item.attachments : undefined;
+        if (await ledgerBox.keep({ thread_id: id, request_id: rowIds.get(item.id), input: item.text,
+          ...threadMedia({ attachments: images }), expected_lead: item.lead })) threadDrafts.returned(item.id);
       }
-    } catch (_) { /* The words stay in the row. */ } finally { returning = false; }
+    } catch (_) { /* The message stays in its first row. */ } finally { returning = false; }
   }
   const unwatchUnsent = threadDrafts?.watch?.(() => { void returnUnsent(); });
   async function gatherDraft(id, face, lead) {
@@ -634,7 +639,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     const [kept, rest] = await Promise.all([to, from].map(place => draftQueue.load(place, draftOutbox)));
     const pictures = pagePictures(env, namespace, to), left = pagePictures(env, namespace, from);
     let text = kept.text || '', images = kept.attachments || [];
-    // The words of a message on its way are no draft. They come back only if it is refused.
+    // The words of a message whose pictures still go up are no draft.
     onItsWay = face === 'thread' ? threadDrafts.sending(namespace, id) : null;
     if (onItsWay) return;
     if (face !== 'change') {
@@ -664,7 +669,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         .catch(() => { /* The queue keeps the words for this page. */ });
     } });
   }
-  // A message that left the agent's chat was refused after the thread opened: its words go on in the open box.
+  // The pictures did not go up, so there was no message yet: the draft goes on in the open box.
   async function bringBack(id, composer) {
     const key = threadDraftKey(id), left = pagePictures(env, namespace, key);
     const { text, attachments = [] } = await draftQueue.load(key, draftOutbox), { items } = left;
@@ -990,7 +995,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         },
         makeIntent: (id, input, show, decision, media, requestId) => {
           const intent = { thread_id: id, request_id: requestId || env.crypto.randomUUID(), input, ...media, ...(decision && {closed_decision: decision}) };
-          return selectionRecord ? threadRecordAppend(intent) : { ...intent, expected_lead: { ...show.append_target } };
+          return selectionRecord ? threadRecordAppend(intent) : { ...intent, expected_lead: { ...(show || lastShow)?.append_target } };
         } });
       if (closed || disposed || !readCurrent()) { actions.invalidate(); await mounted.dispose(); }
       else {
@@ -998,7 +1003,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           async refreshStatuses() { await mounted.refreshStatuses(); },
           setPlaceholder: mounted.setPlaceholder, recording: mounted.recording, cancelRecording: mounted.cancelRecording,
           historyRendered(node) { mounted.historyRendered(node, session.snapshot().latestAccepted); } };
-        ledgerBox = { id: threadId, bring: mounted.bring };
+        ledgerBox = { id: threadId, keep: mounted.keep };
         void returnUnsent();
         void onItsWay?.then(() => bringBack(threadId, mounted)).catch(() => { /* The words stay where they were written. */ });
         if (host.ownerDocument.activeElement === host.ownerDocument.body && !host.closest('[hidden]'))

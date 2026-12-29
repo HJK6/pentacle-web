@@ -1331,7 +1331,7 @@ test('a definitive closed refusal leaves the message with Retry and without auto
   assert.equal(send.hidden, true);
 });
 
-test('legacy capability keeps the V1 fixture and a mid-send downgrade leaves the draft in place', async t => {
+test('legacy capability keeps the V1 fixture and a mid-send downgrade sends nothing', async t => {
   const legacy = await recordPanel(t, { show: () => wire.show, reply: () => ({ state: 'admitted', dispatch_id: 'v1' }) });
   await legacy.send('existing protocol');
   const [frame] = legacy.calls('thread_ledger.thread.append.v1');
@@ -1341,7 +1341,8 @@ test('legacy capability keeps the V1 fixture and a mid-send downgrade leaves the
   let count = 0;
   const changed = await recordPanel(t, { show: () => ++count === 1 ? noLead : wire.show });
   await changed.send('do not downgrade');
-  assert.equal(changed.input.value, 'do not downgrade');
+  assert.equal(changed.input.value, '');
+  assert.deepEqual((await changed.box.records.list(threadId)).map(item => [item.intent.input, item.state]), [['do not downgrade', 'not_submitted']]);
   assert.equal(changed.calls('thread_ledger.thread.append.v1').length, 0);
   assert.equal(changed.calls(appendV2).length, 0);
 });
@@ -1667,16 +1668,17 @@ test('opening offline saves the image in the original request and retries withou
   assert.equal(frame.input, '');
 });
 
-test('media withdrawal at fresh show never sends the caption alone or loses the draft', async t => {
+test('media withdrawal at fresh show never sends the caption alone or loses the picture', async t => {
   let available = true;
   const page = await recordPanel(t, {show: () => available ? withMedia() : noLead,
     media: {chatUploadBlob: async () => uploaded}});
   await pickPhoto(page); available = false;
   await page.send('Caption');
   assert.equal(page.calls(appendV2).length, 0);
-  assert.equal(page.input.value, 'Caption');
-  assert.ok(page.doc.querySelector('[data-attachment-id]'));
-  assert.match(page.doc.body.textContent, /unavailable|could not save/i);
+  assert.equal(page.input.value, '');
+  assert.equal(page.doc.querySelector('[data-attachment-id]'), null);
+  const [row] = await page.box.records.list(threadId);
+  assert.deepEqual([row.state, row.intent.input, row.intent.attachments], ['not_submitted', 'Caption', [savedImage]]);
 });
 
 function installVoiceCapture(page, onCapture = () => {}) {
@@ -2461,7 +2463,8 @@ test('manual lead change checks the exact record destination again before sendin
     assert.ok(page.input); fresh = false;
     await page.send('Keep this draft');
     assert.equal(page.calls(appendV2).length, 0);
-    assert.equal(page.input.value, 'Keep this draft');
+    assert.equal(page.input.value, '');
+    assert.deepEqual((await page.box.records.list(threadId)).filter(item => item.intent.input === 'Keep this draft').at(-1)?.state, 'not_submitted');
     await page.close();
   }
 });
