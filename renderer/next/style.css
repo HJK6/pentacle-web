@@ -1088,6 +1088,8 @@ html[data-theme=light] :is(.rv-review,.nq-report-counts){--rv-info:color-mix(in 
 .nq-plan-open:disabled .nq-plan-go{opacity:.45}
 .nq-plan-problem{display:flex;align-items:center;gap:10px;color:var(--amber);font-size:13px}
 .nq-plan-heading[hidden]{display:none}
+.nq-plan-words .threads-empty{margin:0;padding:0}
+.nq-secret-save .next-ring{border-color:var(--count-bg);border-top-color:currentColor}
 .nq-form.is-closed :is(.next-question-options,.next-question-own){opacity:.5}
 /* Full plan inside the owning conversation. Only the table pans sideways. */
 .question-plan-frame{position:relative}

@@ -183,9 +183,9 @@ for (const [reason, corrupt] of [
   ['list card without Markdown', reply => { reply.question.envelope.card = F.list_card; return reply; }],
   ['bytes inconsistent with revision', reply => { reply.question.envelope.card.plan = F.invalid.wrong_revision; return reply; }],
 ]) {
-  test(reason + ' leaves the card gated and Retry reads the correct question again', async t => {
+  test(reason + ' leaves the card gated and Try again reads the correct question again', async t => {
     const s = setup(t, { status: corrupt });
-    const retry = await until(() => s.button(/retry/i), 'plan retry after ' + reason);
+    const retry = await until(() => s.button(/^Try again$/), 'plan retry after ' + reason);
     assertGated(s);
     assert.doesNotMatch(s.doc.body.textContent, /South loop/);
     assert.equal(s.$('.question-plan-reader'), null);
@@ -199,12 +199,23 @@ for (const [reason, corrupt] of [
   });
 }
 
+test('a plan that is being read shows a ring, and a failed read only Try again', async t => {
+  const gate = deferred();
+  const s = setup(t, { status: async () => { await gate.promise; throw new Error('offline'); } });
+  await until(() => s.$('.nq-plan .next-ring'), 'the ring');
+  assert.equal(s.$('.nq-plan-words').textContent, 'Read full plan');
+  gate.resolve();
+  await until(() => s.button(/^Try again$/), 'the failed read');
+  assert.equal(s.$('.nq-plan .next-ring'), null);
+  assert.equal(s.$('.nq-plan-problem').textContent, 'Try again');
+});
+
 test('Later is a snooze even when the plan cannot be fetched', async t => {
   const s = setup(t, { status: () => { throw new Error('offline'); } });
-  await until(() => s.button(/retry/i), 'failed read');
+  await until(() => s.button(/^Try again$/), 'failed read');
   assertGated(s);
   s.button(/^Later$/).click();
-  s.$('.next-question-later .next-question-actions button').click();
+  s.$('.next-question-later .nq-chip').click();
   await until(() => s.controller.getSnapshot().snoozed.some(item => item.id === original), 'Later placement');
   assert.equal(s.later.length, 1);
   assert.deepEqual(Object.keys(s.later[0]).sort(), ['question_id', 'until']);
@@ -320,7 +331,7 @@ test('loss of access at Send keeps the note and never calls resolve', async t =>
   s.type(words);
   s.status = () => { throw new Error('Thread unavailable'); };
   s.$(send).click();
-  const retry = await until(() => s.button(/retry/i), 'retry after refusal');
+  const retry = await until(() => s.button(/^Try again$/), 'retry after refusal');
   assertGated(s);
   assert.equal(s.$(own).value, words);
   assert.deepEqual(s.answers, []);
@@ -339,7 +350,8 @@ test('a stale commit gets explicit feedback, no receipt and no automatic retry',
   s.$(choice('approve')).click();
   s.type(words);
   s.$(send).click();
-  await until(() => /changed|out of date|stale|replaced/i.test(s.bart.textContent), 'stale feedback');
+  await until(() => /Not sent/.test(s.$('.nq-plan-problem')?.textContent), 'stale feedback');
+  assert.doesNotMatch(s.$('.questions-face').textContent, /changed/, 'no words of the service');
   assert.equal(s.$(own).value, words);
   assert.equal(s.$('.next-question-sent'), null);
   assert.equal(s.controller.getSnapshot().openCount, 1);
@@ -504,7 +516,7 @@ test('a plan that can no longer be read does not open from an earlier copy', asy
   await s.ready();
   s.status = () => { throw new Error('Thread unavailable'); };
   s.button(readLabel).click();
-  await until(() => s.button(/^Retry$/), 'refusal');
+  await until(() => s.button(/^Try again$/), 'refusal');
   assertGated(s);
   assert.equal(s.$(reader), null);
   assert.doesNotMatch(s.doc.body.textContent, /South loop/);
@@ -661,7 +673,7 @@ test('the newest tap opens the plan, and Back reads again while an older read st
   const before = s.reads.length;
   s.$('[data-plan-action="back"]').click();
   await until(() => s.reads.length > before, 'the read on the way back');
-  await until(() => s.button(/^Retry$/), 'refusal');
+  await until(() => s.button(/^Try again$/), 'refusal');
   assertGated(s);
   old.resolve();
   await drawn();
@@ -674,7 +686,7 @@ async function threadCard(s) {
   return until(() => s.$('.chat-inline-questions .next-question-form')?.closest('.chat-inline-questions'), 'thread');
 }
 const elsewhere = reply => { reply.question.current_thread_id = 'thread-elsewhere'; return reply; };
-const gone = /Question no longer available in this thread\./;
+const gone = /Not available any more/;
 
 test('a question that moved while its plan was open leaves nothing to answer in the old thread', async t => {
   const s = setup(t);
@@ -783,7 +795,7 @@ test('a plan this build cannot read leaves nothing to answer', async t => {
   const q = record();
   q.envelope.card.plan.format = 'next';
   const s = setup(t, { q });
-  assert.match(s.bart.textContent, /Update Pentacle to read this plan/);
+  assert.match(s.$('.questions-face').textContent, /Update Pentacle to answer/);
   for (const selector of [send, skip, own, '.next-question-option']) assert.equal(s.$(selector, s.bart), null);
   assert.deepEqual(s.reads, []);
 });

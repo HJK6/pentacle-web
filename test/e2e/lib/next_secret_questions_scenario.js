@@ -2,7 +2,7 @@
 
 // The web gate scenario for the secret entry card (spec_pentacle__secure_input_question_card_2026_12, items 13 to
 // 19): the fixture cards delivered as notification frames, a value typed hidden, shown and hidden again, saved
-// with Enter through secret.put, and the two-field and retry cards; Later without "Something else"; and a card
+// with Enter through secret.put, and the two-field and retry cards; Later without a text field; and a card
 // this build cannot read drawn with no text field. Each step is screenshotted beside its still. The value is a
 // random stand-in made at run time, never a secret; the page, storage and console are searched for it.
 
@@ -144,12 +144,12 @@ async function secretQuestions(ctx) {
     report.ok('web-secret-retry: the flag above the field', await session.eval("!!document.querySelector('.nq-form .nq-flag, .nq-form [class*=flag]') && !!document.querySelector('.nq-secret-field')"));
     await shot('next-secret-retry.png');
 
-    // ---- Later keeps its presets and has no "Something else"
+    // ---- Later offers its times and no text field
     await emit(notices.later);
     await open('later');
     await session.eval(`(() => { [...document.querySelectorAll('.nq-footer-later button')].find(button => button.textContent === 'Later').click(); return true; })()`);
-    await wait("document.querySelectorAll('.next-question-later button').length > 0", 'the Later presets');
-    report.ok('Later offers its presets and no "Something else"', await session.eval("![...document.querySelectorAll('.next-question-later button')].some(button => button.textContent === 'Something else') && !document.querySelector('.next-question-later textarea')"));
+    await wait("document.querySelectorAll('.next-question-later button').length > 0", 'the Later times');
+    report.ok('Later offers its times and no text field', await session.eval("[...document.querySelectorAll('.next-question-later button')].some(button => button.textContent === 'In 1 hour') && !document.querySelector('.next-question-later textarea')"));
 
     // ---- a card this build cannot read: the body and the one decline, no text field
     await emit(notices.broken);

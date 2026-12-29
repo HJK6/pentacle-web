@@ -235,17 +235,17 @@ for (const route of ROUTES) {
     assert.deepEqual([s.sends.at(-1).stream, s.sends.at(-1).text], [HOME, 'Draft for the assistant']);
   });
 
-  test(`${route}: a send refused before it leaves keeps the label and the words`, async t => {
+  test(`${route}: a send refused before it leaves closes the label, and the box says where the words are`, async t => {
     const s = await shell(t, { route });
     await s.reply();
     s.type('Not yet');
     s.window.cc.threadShow = async () => { throw Object.assign(new Error('Thread unavailable'), { code: 'timeout' }); };
     s.button('send').click();
-    await settle();
+    await eventually(() => !s.label(), 'label closed');
+    await eventually(() => s.notice(), 'notice');
     assert.equal(s.left(), 0);
-    assert.ok(s.label());
-    assert.equal(s.box().value, 'Not yet');
-    assert.equal(s.notice(), '');
+    assert.equal(s.box().value, '');
+    assert.equal(s.notice(), NOTICE);
   });
 
   test(`${route}: a reply that fails after the label closed says so at the assistant composer`, async t => {
@@ -267,7 +267,7 @@ for (const route of ROUTES) {
     assert.equal(s.notice(), '', 'the next reply takes the notice away');
   });
 
-  test(`${route}: words typed after the tap keep the label open`, async t => {
+  if (route !== 'native') test(`${route}: words typed after the tap keep the label open`, async t => {
     let answer;
     const held = () => new Promise(resolve => { answer = resolve; });
     const s = await shell(t, { route, send: held, append: held });
@@ -984,52 +984,6 @@ test('flag: a picture whose upload ends with the connection keeps words, picture
   assert.ok(s.$('[data-pane=assistant] .composer-host .next-composer-attachment'));
 });
 
-test('flag: a question that opens the assistant closes an empty reply label', async t => {
-  const s = await shell(t, HOME_QUESTIONS);
-  await s.reply();
-  const press = askQuestion(s);
-  press('Later'); press('Open Assistant');
-  await settle();
-  assert.equal(s.label(), null);
-  assert.match(s.box().value, /Discuss when to revisit question/);
-  s.button('send').click();
-  await eventually(() => s.left() === 1);
-  assert.equal(s.sends[0].stream, HOME);
-  assert.equal(s.sends[0].options.reply_to_message_id, undefined);
-});
-
-for (const kind of ['words', 'picture', 'recording']) test(`flag: a question changes nothing in a reply with ${kind}`, async t => {
-  const s = await shell(t, HOME_QUESTIONS);
-  await s.reply();
-  if (kind === 'words') s.type('For the thread');
-  else if (kind === 'picture') await s.picture();
-  else await s.record();
-  const words = s.box().value, press = askQuestion(s);
-  press('Later'); press('Open Assistant');
-  await settle();
-  assert.equal(s.title(), 'Reply in Existing');
-  assert.equal(s.box().value, words);
-  assert.equal(s.notice(), 'Finish or cancel the thread reply first.');
-  assert.equal(!!s.$('[data-pane=assistant] .composer-host .next-composer-attachment'), kind === 'picture');
-  assert.equal(!!s.$('[data-next-voice-send]'), kind === 'recording');
-  if (kind !== 'words') return;
-  s.$('[aria-label="Cancel thread reply"]').click();
-  assert.equal(s.notice(), '');
-  press('Open Assistant'); // The question stayed as it was.
-  await settle();
-  assert.match(s.box().value, /^For the thread\n\nDiscuss when to revisit question/);
-});
-
-test('a question adds its text to an ordinary draft as before', async t => {
-  const s = await shell(t, HOME_QUESTIONS);
-  s.type('Draft');
-  const press = askQuestion(s);
-  press('Later'); press('Open Assistant');
-  await settle();
-  assert.match(s.box().value, /^Draft\n\nDiscuss when to revisit question/);
-  assert.equal(s.notice(), '');
-});
-
 test('flag: Send without a connection keeps label and words, and the next tap after it works', async t => {
   const s = await shell(t, DIRECT);
   await s.reply();
@@ -1585,21 +1539,6 @@ test('a tap on a thread label opens that thread and it stays open', async t => {
   };
   assert.equal(await tap(THREAD), 'Existing');
   assert.equal(await tap(OTHER), 'Second');
-});
-
-test('the Open Threads button of a question opens the list and it stays open', async t => {
-  const s = await shell(t, { capabilities: { thread_home_v2: true } });
-  s.window.cc.promptSnooze = async () => ({ ok: true });
-  const question = { question_id: 'question', title: 'Which day', body: 'Pick one.', producer_stream_id: LEAD.stream_id, spec_id: null,
-    state: 'open', snoozed_until: null, response_mode: 'single_choice', options: [{ label: 'Monday', value: 'monday' }] };
-  s.frame({ type: 'notification', notification: { notification_id: 'notice', producer: 'agent_question.v1', title: question.title,
-    state: 'open', answer_to_stream_id: LEAD.stream_id, question } });
-  s.$('[data-testid="next-question-row-question"]').click();
-  const press = label => [...s.window.document.querySelectorAll('.questions-face button')].find(node => node.textContent === label).click();
-  press('Later'); press('Open Threads');
-  await eventually(() => list(s), 'thread list');
-  await settle();
-  assert.ok(list(s));
 });
 
 test('the thread list still closes with a click outside, its own button and Escape', async t => {

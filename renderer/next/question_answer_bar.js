@@ -174,13 +174,13 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     status.hidden = view !== 'status';
     receipt.hidden = view !== 'receipt';
     receiptWord.textContent = sent === 'feedback' ? 'Feedback sent' : 'Approved';
-    statusText.textContent = BUSY[phase] || current.retryMessage || 'Answer status could not be checked.';
+    statusText.textContent = BUSY[phase] || 'Answer status could not be checked.';
     check.hidden = phase !== 'check_failed';
     notSent.hidden = phase !== 'not_sent';
     const changed = boardChanged();
     bar.classList.toggle('is-changed', changed);
     line.replaceChildren();
-    if (changed) line.textContent = 'This board changed after the review was asked.';
+    if (changed) line.textContent = 'Board changed';
     else {
       const label = latest().card?.design?.label ?? item.card.design.label;
       const asker = source();

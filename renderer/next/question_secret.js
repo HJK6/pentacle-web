@@ -102,8 +102,6 @@ function mountSecret(api, form, item, card) {
   fact('Saved as', dd => make(doc, 'code', 'nq-secret-name', dd, secret.name));
   fact('Used by', dd => { dd.textContent = secret.used_by; });
 
-  make(doc, 'p', 'next-question-prompt', form, 'For questions, ask in chat without sharing credentials. Enter secrets only here.');
-
   // ---- the decline, answered at once
   const chips = make(doc, 'div', 'nq-chips nq-secret-chips', form);
   for (const option of model.rawOptions(item.notification)) {
@@ -138,7 +136,10 @@ function mountSecret(api, form, item, card) {
         void api.send(item, true);
       });
       const saveButton = button('', 'next-question-send nq-primary nq-secret-save', save);
-      saveButton.append(icon(doc, 'lock', 13, 2.4), make(doc, 'span', '', null, entry.saving ? 'Saving…' : 'Save'));
+      if (entry.saving) {
+        saveButton.setAttribute('aria-label', 'Saving…');
+        make(doc, 'i', 'next-ring', saveButton).setAttribute('aria-hidden', 'true');
+      } else saveButton.append(icon(doc, 'lock', 13, 2.4), make(doc, 'span', '', null, 'Save'));
       return saveButton;
     },
     footerKey: () => (entry.saving ? 'saving' : 'idle'),

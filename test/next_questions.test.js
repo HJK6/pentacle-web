@@ -629,7 +629,7 @@ test('free text Skip submits once and preserves a draft when reconciliation find
   const own=document.querySelector('.next-question-own'); own.value='keep this'; own.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
   const skip=document.querySelector('.next-question-skip'); skip.click(); skip.click();
   assert.equal(calls.length,1); assert.deepEqual(calls[0][2],{text:'Skipped by operator',submit:true});
-  assert.equal(document.querySelector('.next-question-pending').textContent,'Skipping…');
+  assert.ok(document.querySelector('.next-ring')); assert.doesNotMatch(document.body.textContent,/Skipping/);
   release(new Error('lost')); await flush(12);
   assert.equal(document.querySelector('.next-question-own').value,'keep this');
   assert.ok(document.querySelector('.next-question-skip'));

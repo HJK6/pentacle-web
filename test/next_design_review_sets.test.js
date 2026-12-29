@@ -779,7 +779,7 @@ test('the changed board: a later board date, or unknown times with the card flag
     return w;
   };
   const later = await changed({ changed_at: '2026-12-17T10:00:00Z' }, reviewNotice('q1', ['s1', 's2'], { created_at: '2026-12-17T09:00:00Z', current: false }));
-  assert.equal(later.bar('.design-answer-line').textContent, 'This board changed after the review was asked.');
+  assert.equal(later.bar('.design-answer-line').textContent, 'Board changed');
   assert.equal(later.bar('.design-answer-approve').hidden, true);
   assert.equal(later.bar('.design-answer-open').hidden, false);
   assert.equal(later.bar('.design-answer-rest .design-answer-button').textContent, 'Give feedback');
@@ -928,7 +928,7 @@ test('Show on a newer board refreshes the bar: a later date stops the approval, 
   assert.equal(w.bar('.design-answer-bar').dataset.view, 'write', 'the bar keeps its place and the words');
   assert.equal(w.bar('.design-answer-text').value, 'Keep this');
   [...w.ui.root.querySelectorAll('.design-answer-foot button')].find(button => button.textContent === 'Cancel').click();
-  assert.equal(w.bar('.design-answer-line').textContent, 'This board changed after the review was asked.');
+  assert.equal(w.bar('.design-answer-line').textContent, 'Board changed');
   assert.equal(w.bar('.design-answer-approve').hidden, true);
   assert.equal(w.bar('.design-answer-open').hidden, false);
 
@@ -1191,7 +1191,7 @@ test('prompt.list then notification.list: the date that arrives second stops the
   await flush();
   assert.equal(approve().hidden, true);
   assert.equal(w.bar('.design-answer-open').hidden, false);
-  assert.equal(w.bar('.design-answer-line').textContent, 'This board changed after the review was asked.');
+  assert.equal(w.bar('.design-answer-line').textContent, 'Board changed');
 });
 
 test('notification.list then prompt.list: the approval of a changed board stays stopped', async t => {

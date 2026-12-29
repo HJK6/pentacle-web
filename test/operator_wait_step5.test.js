@@ -226,7 +226,7 @@ test('a Later card retries its failed placement lookup', t => {
   assert.equal(retryQuestionIdentity.mock.callCount(), 1);
 });
 
-test('web Later is gated by the durable field and applies the longest preset to the displayed question', async t => {
+test('web Later is gated by the durable field and applies a time to the displayed question', async t => {
   const now = Date.parse('2026-12-03T09:00:00Z');
   t.mock.method(Date, 'now', () => now);
   const preset = t.mock.fn(async () => ({ ok: true }));
@@ -238,50 +238,32 @@ test('web Later is gated by the durable field and applies the longest preset to 
   assert.doesNotMatch(card.textContent, /Later/);
   card.querySelector('[aria-label="Next question"]').click();
   clickText(card, 'Later');
-  const presets = [...card.querySelectorAll('button')].map(button => button.textContent).filter(text => /^\d+ (hour|day|week)/.test(text));
-  assert.deepEqual(presets, ['1 hour', '4 hours', '1 day', '3 days', '1 week', '30 days']);
-  clickText(card, '30 days');
+  const choices = [...card.querySelectorAll('.next-question-later button')].map(button => button.textContent);
+  assert.deepEqual(choices.filter(text => text !== 'Tonight'), ['In 1 hour', 'Tomorrow morning', 'Pick a time']);
+  clickText(card, 'In 1 hour');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(preset.mock.calls.map(call => call.arguments[0]), [
-    { question_id: 'current', until: new Date(now + 30 * 86_400_000).toISOString() },
+    { question_id: 'current', until: new Date(now + 3_600_000).toISOString() },
   ]);
 });
 
-test('web Something else sends one assistant message and uses the existing send retry state', async t => {
-  let status = { status: 'dispatched' };
-  const send = t.mock.fn(() => 'send-later');
-  const retry = t.mock.fn(() => true);
-  const snooze = t.mock.fn();
-  const { card, control } = questionControls(t, {
-    notifications: [cardQuestion('current', { snoozed_until: null })],
-    cc: { promptSnooze: snooze }, sendLaterMessage: send, retryLaterMessage: retry,
-    laterMessageState: () => status,
+test('a refused Later offers one Try again that repeats the same time', async t => {
+  let ok = false;
+  const snooze = t.mock.fn(async () => ({ ok, error: 'a detail of the service' }));
+  const { card } = questionControls(t, {
+    notifications: [cardQuestion('current', { snoozed_until: null })], cc: { promptSnooze: snooze },
   });
   clickText(card, 'Later');
-  clickText(card, 'Something else');
-  const input = card.querySelector('[aria-label="When should this question return?"]');
-  assert.ok(input);
-  input.value = 'After the next review';
-  input.dispatchEvent(new card.ownerDocument.defaultView.Event('input', { bubbles: true }));
-  clickText(card, 'Send to front desk');
-  assert.deepEqual(send.mock.calls.map(call => call.arguments[0]), ['Later for question current "Question current": After the next review']);
-  assert.equal(snooze.mock.callCount(), 0);
-  assert.equal(control.getSnapshot().openCount, 1);
-  const sending = [...card.querySelectorAll('button')].find(button => button.textContent === 'Sending…');
-  assert.equal(sending?.disabled, true);
-  sending.dispatchEvent(new card.ownerDocument.defaultView.MouseEvent('click', { bubbles: true }));
-  assert.equal(retry.mock.callCount(), 0);
-  assert.doesNotMatch(card.textContent, /Message could not be sent/);
-
-  status = { status: 'failed', error: 'Send failed' };
-  control.update();
-  assert.match(card.textContent, /Send failed/);
-  clickText(card, 'Retry');
-  assert.deepEqual(retry.mock.calls.map(call => call.arguments[0]), ['send-later']);
-  status = { status: 'sent' };
-  control.update();
-  assert.match(card.textContent, /Message sent/);
-  assert.equal(send.mock.callCount(), 1);
+  clickText(card, 'Tomorrow morning');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(card.textContent, /a detail of the service|could not/i);
+  assert.equal([...card.querySelectorAll('button')].filter(button => button.textContent === 'Try again').length, 1);
+  ok = true;
+  clickText(card, 'Try again');
+  await new Promise(resolve => setImmediate(resolve));
+  const [first, second] = snooze.mock.calls.map(call => call.arguments[0]);
+  assert.deepEqual(second, first);
+  assert.doesNotMatch(card.textContent, /Try again/);
 });
 
 test('web Later uses the existing answer route and can bring back a question', async t => {
@@ -304,17 +286,3 @@ test('web Later uses the existing answer route and can bring back a question', a
   assert.deepEqual(snooze.mock.calls.map(call => call.arguments[0]), [{ question_id: 'return', until: null }]);
 });
 
-test('switched Later preserves presets and opens Threads without disclosing question text', t => {
-  const open = t.mock.fn(), send = t.mock.fn(), snooze = t.mock.fn();
-  const { card } = questionControls(t, {
-    notifications: [cardQuestion('current', { snoozed_until: null })],
-    cc: { promptSnooze: snooze }, sendLaterMessage: send, threadHome: () => true, openThreads: open,
-  });
-  clickText(card, 'Later');
-  assert.match(card.textContent, /1 hour/);
-  assert.doesNotMatch(card.textContent, /Something else/);
-  clickText(card, 'Open Threads');
-  assert.equal(open.mock.callCount(), 1);
-  assert.equal(send.mock.callCount(), 0);
-  assert.equal(snooze.mock.callCount(), 0);
-});

@@ -2,6 +2,7 @@
 
 const { createBrowserRecorder, uploadVoiceBlob } = require('../web_voice');
 const { claimCapture, HIDDEN_START, releaseCaptureOwner } = require('./composer');
+const { NOT_RECORDED } = require('./question_voice');
 
 // Speech to text for the question boxes. It records with the browser recorder and the saved
 // microphone preference, uploads and transcribes the recording, and hands back the words to send. It never
@@ -40,9 +41,9 @@ function createTake({ env, cc, upload, capture, onLost }) {
     if (closed) return '';
     const uploaded = await upload(cc, blob);
     if (closed) return '';
-    if (!uploaded?.ok || !uploaded.blob_sha) throw new Error('The recording could not be uploaded.');
+    if (!uploaded?.ok || !uploaded.blob_sha) throw new Error(NOT_RECORDED);
     const result = await cc.chatTranscribeBlob({ request_id: `feedback-${uploaded.blob_sha.slice(0, 8)}-${Date.now()}`, blob_sha: uploaded.blob_sha, mime: blob.type });
-    if (!result || result.ok === false) throw new Error('The recording could not be transcribed.');
+    if (!result || result.ok === false) throw new Error(NOT_RECORDED);
     return String(result.text || '').trim();
   }
 

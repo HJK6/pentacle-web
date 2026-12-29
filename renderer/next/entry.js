@@ -1952,18 +1952,6 @@ for (const dashboard of [designCard, hostedCard, reportCard]) {
   dashboard.addEventListener('focusin', () => { state.layout = layout.markUsed(state.layout, 'dash'); });
 }
 const theme = readSetting('pentacle.next.theme'); if (['dark','light','cosmic'].includes(theme)) document.documentElement.dataset.theme = theme;
-function laterMessageState(id) {
-  const { optimisticSends, events } = store.getState();
-  const row = optimisticSends?.[id];
-  if (['acked', 'echoed', 'reconciled'].includes(row?.status)) return { status: 'sent' };
-  // The committed assistant USER can replace the send row while retaining its local display identity.
-  if (!row && events.some(event => event.kind === 'USER' && event.optimistic_id === id
-    && (event.client_origin !== true || (event.raw?.assistant_composite === true
-      && event.receiptDirectMatch === true && Number.isFinite(event.correlatedDaemonSeq))))) {
-    return { status: 'sent' };
-  }
-  return { status: row?.status, error: row?.failure_reason };
-}
 
 // The Design beside a review card: the card opens it, steps it and closes it through these.
 const questionDesign = {
@@ -1999,24 +1987,6 @@ const questionReport = {
 };
 questionsControl = createQuestions({ document, cc, buildId: config.buildId, laneReads, renderLaneIcon, storage, design: questionDesign, report: questionReport, recorderOptions: microphone.recorderOptions,
   notificationStore: questionNotifications,
-  threadHome: () => assistantSession()?.capabilities?.thread_home_v2 === true, openThreads,
-  protectedHome: () => assistantSession()?.capabilities?.protected_home_v1 === true,
-  openHomeDiscussion: message => {
-    const session = assistantSession();
-    if (!session) return;
-    if (assistant.hidden) showAssistant();
-    mountAssistantComposer(session.stream_id);
-    // Words under a label are a reply to its thread. A question's text is not one.
-    if (addressedThread?.messageId) {
-      if (!assistantComposerControl.isClear()) { showAddressNotice('Finish or cancel the thread reply first.'); return false; }
-      clearAddress();
-    }
-    const prior = drafts.get(session.stream_id)?.text;
-    assistantComposerControl?.setText([prior, message].filter(Boolean).join('\n\n'));
-    assistantComposerControl?.focus();
-  },
-  sendLaterMessage: message => { const assistant = assistantSession(); return assistant ? store.sendTurn(assistant.stream_id, message) : ''; },
-  retryLaterMessage: id => store.retryOptimisticSend(id), laterMessageState,
  getInventory: () => laneInventory, getNotifications: () => questionNotifications.values(), getSessions: sessions, retryQuestionIdentity: () => questionNotifications.refreshIdentities(), questionReadFailed: () => questionNotifications.readFailed(),
   onOpenSpec: (specId, placement) => { closePopover(); if (placement?.laneId) { openLaneTarget(placement.laneId, placement.goalId); lanesControl?.openSpec(placement.laneId, placement.goalId, specId); } },
   onOpenChat: streamId => { closePopover(); openChat(streamId); } });

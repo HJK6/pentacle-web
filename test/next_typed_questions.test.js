@@ -1163,7 +1163,7 @@ test('Design closes when the question is answered, left, or sent to Later, only 
 test('a newer revision shows the line and the review opens and steps through the saved revision', async t => {
   const { s, bridge, item } = reviewSetup(t, { fresh: false, current: false });
   const design = item.question.card.design;
-  assert.equal(s.$('.nq-stale').textContent, `A newer version has been published. These pictures are ${design.label}.`);
+  assert.equal(s.$('.nq-stale').textContent, 'New version');
   assert.equal(s.$('.nq-shot-chip').textContent, 'Open reviewed version');
   s.$('.nq-shot').click();
   await flush();
@@ -1318,7 +1318,7 @@ test('feedback: the panel cancel returns the box with its text; a failed or empt
   assert.equal(s.$('.nq-feedback-text').value, 'keep this');
   assert.equal(s.calls.length, 0);
 
-  for (const [options, message] of [[{ fail: true }, 'no speech'], [{ text: '' }, 'Nothing was heard.']]) {
+  for (const [options, message] of [[{ fail: true }, 'no speech'], [{ text: '' }, 'Not recorded. Try again.']]) {
     const failing = dictation(t, options);
     const again = reviewSetup(t, { fresh: true, extra: { options: { dictation: failing } } });
     await recordFeedback(again.s, 'typed words');
@@ -1442,42 +1442,23 @@ test('a refresh that answers the question he was typing in, or leaves focus else
   assert.equal(s.$('.next-question-own').value, 'a note elsewhere');
 });
 
-const enter = (s, box) => box.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-const laterBoxOf = s => {
-  s.$$('.next-question-form button').find(button => button.textContent === 'Later').click();
-  s.$$('.next-question-later button').find(button => button.textContent === 'Something else').click();
-  return s.$('.next-question-later .next-question-own');
-};
-
-for (const [label, ask, askAgain] of [
-  ['a typed card', () => notice('spend'), () => notice('spend', { notification: { body: 'Refreshed body' } })],
-  ['an untyped card', () => plain('p1'), () => ({ ...plain('p1'), body: 'Refreshed body' })],
-]) {
-  test(`a refresh keeps focus, caret and text in the Later box of ${label}, and sends nothing`, async t => {
-    const s = setup([ask()], { cc: { promptSnooze: async () => ({ ok: true }) } });
-    t.after(() => s.dispose());
-    s.open(ask().question.question_id.replace(/^q-/, ''));
-    const note = s.$('.next-question-form > .next-question-own');
-    const later = laterBoxOf(s);
-    s.type(later, 'tomorrow after');
-    later.focus();
-    later.setSelectionRange(8, 8);
-
-    s.control.update({ notifications: [askAgain()] });
-
-    const refreshed = s.$('.next-question-later .next-question-own');
-    assert.notEqual(refreshed, later);
-    assert.equal(s.document.activeElement, refreshed, 'focus stays in the Later box, not the answer note');
-    assert.equal(refreshed.value, 'tomorrow after');
-    assert.equal(refreshed.selectionStart, 8);
-    assert.equal(refreshed.selectionEnd, 8);
-    assert.equal(s.$('.next-question-form > .next-question-own').value, note.value, 'the answer note is untouched');
-    s.type(s.document.activeElement, 'tomorrow afternoon');
-    enter(s, s.document.activeElement);
-    await flush();
-    assert.equal(s.calls.length, 0, 'words meant for Later are not sent as the answer');
-  });
-}
+test('Later keeps an open time picker with its time through a refresh, and sends nothing', async t => {
+  const snoozes = [];
+  const s = setup([notice('spend')], { cc: { promptSnooze: async args => { snoozes.push(args); return { ok: true }; } } });
+  t.after(() => s.dispose());
+  s.open('spend');
+  const later = text => s.$$('.next-question-form button').find(button => button.textContent === text);
+  later('Later').click();
+  later('Pick a time').click();
+  s.type(s.$('.next-question-later input'), '2099-01-02T03:04');
+  s.control.update({ notifications: [notice('spend', { notification: { body: 'Refreshed body' } })] });
+  assert.equal(s.$('.next-question-later input').value, '2099-01-02T03:04');
+  assert.equal(s.$('.next-question-later textarea'), null);
+  later('Set').click();
+  await flush();
+  assert.deepEqual(snoozes.map(({ until }) => until), [new Date('2099-01-02T03:04').toISOString()]);
+  assert.equal(s.calls.length, 0);
+});
 
 test('a refresh keeps focus, caret and text in the review feedback box and sends nothing', async t => {
   const { s, item } = reviewSetup(t, { fresh: true });
@@ -1728,7 +1709,7 @@ test('feedback: words that cannot be read after hiding leave the typed text and 
   await recordFeedback(s, 'typed');
   setHidden(s.document, true); await flush();
   voice.lose(); await flush();
-  assert.deepEqual(box(), [false, 'typed', 'The recording could not be transcribed.']);
+  assert.deepEqual(box(), [false, 'typed', 'Not recorded. Try again.']);
   assert.equal(s.calls.length, 0);
 });
 

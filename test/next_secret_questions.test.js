@@ -221,7 +221,8 @@ test('Enter saves, and Save is disabled while the call is in flight', async t =>
   await flush();
   assert.equal(s.puts.length, 1);
   assert.equal(s.save().disabled, true);
-  assert.equal(s.save().textContent, 'Saving…');
+  assert.ok(s.save().querySelector('.next-ring'), 'a ring while it is saved');
+  assert.equal(s.save().textContent, '');
   s.save().click();
   input.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await flush();
@@ -236,7 +237,7 @@ test('a refused save keeps the card and its values with fixed words, never the t
   s.type(s.field('token'), value);
   s.save().click();
   await until(() => !s.$('#card .nq-secret-error').hidden);
-  assert.equal(s.$('#card .nq-secret-error').textContent, 'The secret store did not take it. Some fields may not be saved: check and enter the whole set again.');
+  assert.equal(s.$('#card .nq-secret-error').textContent, 'Not saved. Try again.');
   assert.equal(s.field('token').value, value, 'the value stays in the field');
   assert.equal(s.save().disabled, false, 'he can try again');
   assert.equal(s.$('#card .next-question-sent-label'), null);
@@ -315,12 +316,11 @@ test('"I don’t have it" answers at once with the decline, and Skip sends the s
   assert.equal(k.puts.length, 0);
 });
 
-test('Later keeps its presets but offers no "Something else" on a secret card', async t => {
+test('Later offers its times and no text field on a secret card', async t => {
   const s = setup(t);
   s.$$('#card .nq-footer-later button').find(button => button.textContent === 'Later').click();
   const labels = s.$$('#card .next-question-later button').map(button => button.textContent);
-  assert.ok(labels.length > 0, 'the presets are there');
-  assert.equal(labels.includes('Something else'), false);
+  assert.deepEqual(labels.filter(label => label !== 'Tonight'), ['In 1 hour', 'Tomorrow morning', 'Pick a time']);
   assert.equal(s.$('#card .next-question-later textarea'), null);
 });
 
@@ -445,7 +445,8 @@ test('a save in flight stays in flight across leaving and reopening the card: Sk
     assert.equal(control.disabled, true, `${name} is disabled while the save is still in flight`);
     control.dispatchEvent(new s.window.MouseEvent('click', { bubbles: true }));
   }
-  assert.equal(s.save().textContent, 'Saving…');
+  assert.ok(s.save().querySelector('.next-ring'), 'a ring while it is saved');
+  assert.equal(s.save().textContent, '');
   await flush(20);
   assert.equal(s.resolves.length, 0);
   assert.equal(s.snoozes.length, 0);

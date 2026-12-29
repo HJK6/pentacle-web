@@ -16,6 +16,7 @@ const { createQuestionPlans } = require('./question_plans');
 const { mountPlanReader } = require('./question_plan_reader');
 const cardModel = require('./question_card_model');
 const { icon } = require('./question_blocks');
+const { loadingRing } = require('./chat_status');
 const { renderLaneIcon } = require('./lane_glyph');
 
 const RECEIPT_MS = 2600;
@@ -23,23 +24,22 @@ const ANSWERED_STATES = new Set(['answered', 'consumed']);
 const BLOCKED_PHASES = ['sending', 'checking', 'sent', 'answered', 'closed', 'check_failed'];
 // A pending list or thread that is drawn again checks its question first. An open plan waits this long for it.
 const PLAN_PLACE_GRACE = 10_000;
-const QUESTION_MOVED = 'Question no longer available in this thread.';
+const QUESTION_MOVED = 'Not available any more';
 const PLAN_REFUSED = new Set(['plan_stale', 'plan_revision_required']);
 const SNOOZED_PRESENTATION_KEY = 'pentacle.next.questions.observedSnoozes';
 // What a secret card says when Save does not go through: fixed words per daemon rule, never a reply's text.
+// Save repeats the whole set, also when no reply came and the daemon may already have it.
+const NOT_SAVED = 'Not saved. Try again.';
 const SECRET_ERRORS = {
-  secret_unauthorized: 'Saving a secret needs the operator’s own connection.',
-  secret_disabled: 'Secret cards are not turned on yet.',
-  secret_question_unknown: 'This card is no longer known.',
-  secret_not_secret_card: 'This card is no longer known.',
-  secret_question_closed: 'This card is no longer open.',
-  secret_values_invalid: 'Each field needs one line of text, up to 4096 bytes.',
-  secret_write_failed: 'The secret store did not take it. Some fields may not be saved: check and enter the whole set again.',
-  secret_record_failed: 'It was saved but the card could not be answered. Try again.',
-  unavailable: 'Saving is unavailable here.',
-  // No reply: the daemon may still have saved it and answered the card.
-  timed_out: 'No reply came back, so it may or may not be saved. If the card stays open, try again.',
-  failed: 'No reply came back, so it may or may not be saved. If the card stays open, try again.',
+  secret_unauthorized: 'Can’t save here',
+  secret_disabled: 'Can’t save here',
+  secret_question_unknown: QUESTION_MOVED,
+  secret_not_secret_card: QUESTION_MOVED,
+  secret_question_closed: QUESTION_MOVED,
+  secret_values_invalid: 'One line per field, up to 4096 bytes',
+  secret_write_failed: NOT_SAVED,
+  secret_record_failed: NOT_SAVED,
+  unavailable: 'Can’t save here',
 };
 
 function text(value) {
@@ -419,7 +419,7 @@ function createQuestions(options = {}) {
   function stateFor(id) {
     let current = stateById.get(id);
     if (!current) {
-      current = { draft: { mode: null, values: [], text: '', ...cardModel.emptyTypedDraft() }, phase: 'open', receiptText: '', retryMessage: '', timer: null, notification: null };
+      current = { draft: { mode: null, values: [], text: '', ...cardModel.emptyTypedDraft() }, phase: 'open', receiptText: '', timer: null, notification: null };
       stateById.set(id, current);
     }
     return current;
@@ -664,7 +664,7 @@ function createQuestions(options = {}) {
 
     // A plan this build cannot read must not become a question without one.
     if (model._unavailable || item.notification?.question?.card?.plan !== undefined) {
-      if (!model._unavailable) element('p', 'next-question-not-sent', form, 'Update Pentacle to read this plan and answer.');
+      if (!model._unavailable) element('p', 'next-question-not-sent', form, 'Update Pentacle to answer');
       parent.appendChild(form);
       return;
     }
@@ -849,7 +849,6 @@ function createQuestions(options = {}) {
     const current = stateFor(item.id);
     if (typeof cc.promptList !== 'function') {
       current.phase = 'check_failed';
-      current.retryMessage = 'Answer status could not be checked.';
       renderAll(); emit();
       return;
     }
@@ -865,7 +864,6 @@ function createQuestions(options = {}) {
       }
       if (record?.state === 'open') {
         current.phase = 'not_sent';
-        current.retryMessage = '';
         renderAll(); emit();
         return;
       }
@@ -878,7 +876,6 @@ function createQuestions(options = {}) {
       throw new Error('Question status did not include this question.');
     } catch (_) {
       current.phase = 'check_failed';
-      current.retryMessage = 'Answer status could not be checked.';
       renderAll(); emit();
     }
   }
@@ -895,7 +892,6 @@ function createQuestions(options = {}) {
     const notificationId = durableQuestionNotificationId(item.notification);
     if (!notificationId || (!item.proposal && typeof cc.notificationResolve !== 'function')) {
       current.phase = 'not_sent';
-      current.retryMessage = 'Answer sending is unavailable.';
       renderAll(); emit();
       return;
     }
@@ -931,7 +927,6 @@ function createQuestions(options = {}) {
       try { valid = await item.threadGuard(item); } catch (_) {}
       if (!valid) {
         current.phase = 'not_sent';
-        current.retryMessage = QUESTION_MOVED;
         renderAll(); emit();
         // The plan open here may have moved with it, also since the last read began.
         if (asksPlan) void plans.read(item, { keep: true });
@@ -945,7 +940,6 @@ function createQuestions(options = {}) {
         // A refused plan says so on its card. Anything else that stopped the answer is said here.
         const told = !planStands(item) || planState(item).phase === 'failed';
         current.phase = told ? 'open' : 'not_sent';
-        current.retryMessage = told ? '' : plan ? QUESTION_MOVED : 'The connection changed. Send your answer again.';
         renderAll(); emit();
         return;
       }
@@ -954,7 +948,7 @@ function createQuestions(options = {}) {
       const result = await cc.notificationResolve(notificationId, questionActionKind(item.notification), payload);
       if (asksPlan && PLAN_REFUSED.has(result?.error_code)) {
         current.phase = 'open';
-        plans.refuse(item, 'This plan changed. Your answer was not sent.');
+        plans.refuse(item, 'Not sent');
         renderAll(); emit();
         void options.retryQuestionIdentity?.();
         return;
@@ -1124,7 +1118,7 @@ function createQuestions(options = {}) {
     return secretEntries.get(id);
   }
   // A card whose Save is in flight keeps its entry, emptied of what was typed, so leaving and reopening it
-  // still shows Saving… with Skip, the decline and Later inactive until the reply comes.
+  // still shows the ring with Skip, the decline and Later inactive until the reply comes.
   function forgetSecret(onlyId) {
     for (const [id, entry] of [...secretEntries]) {
       if (onlyId && id !== onlyId) continue;
@@ -1152,7 +1146,7 @@ function createQuestions(options = {}) {
     entry.saving = false;
     if (secretEntries.get(item.id) !== entry) return;
     if (!reply || reply.ok !== true) {
-      entry.error = SECRET_ERRORS[reply?.error] || SECRET_ERRORS.failed;
+      entry.error = SECRET_ERRORS[reply?.error] || NOT_SAVED;
       syncForms(item.id);
       return;
     }
@@ -1471,13 +1465,14 @@ function createQuestions(options = {}) {
     if (current.phase === 'not_sent') element('div', 'next-question-not-sent', parent, 'Not sent');
     if (current.phase === 'check_failed') {
       const row = element('div', 'next-question-check-failed', parent);
-      element('span', '', row, current.retryMessage || 'Answer status could not be checked.');
+      element('span', '', row, 'Answer status could not be checked.');
       const check = element('button', 'next-question-check', row, 'Check answer status');
       check.type = 'button';
       check.addEventListener('click', () => { void reconcileAfterUncertain(item); });
     }
-    if (current.phase === 'sending' || current.phase === 'checking') {
-      element('div', 'next-question-pending', parent, current.phase === 'checking' ? 'Checking answer status…' : current.skipping ? 'Skipping…' : 'Sending answer…');
+    if (current.phase === 'sending' && current.skipping) parent.appendChild(loadingRing(doc, 'Skipping…'));
+    else if (current.phase === 'sending' || current.phase === 'checking') {
+      element('div', 'next-question-pending', parent, current.phase === 'checking' ? 'Checking answer status…' : 'Sending answer…');
     }
     return current.phase === 'sent' || current.phase === 'answered' || current.phase === 'closed' || (inCard && ['sending', 'checking'].includes(current.phase));
   }
@@ -1890,9 +1885,8 @@ function createQuestions(options = {}) {
   }
 
   // A redraw replaces the form. Restore the active field and selection within the same question and mount.
-  // A form can hold several such boxes (answer note, Later, review feedback); focus goes back only to the same one.
+  // A form can hold several such boxes (answer note, review feedback); focus goes back only to the same one.
   function ownRole(box) {
-    if (box.closest('.next-question-later')) return 'later';
     if (box.classList.contains('nq-feedback-text')) return 'feedback';
     if (box.classList.contains('nq-reject-text')) return 'reject';
     return 'note';
