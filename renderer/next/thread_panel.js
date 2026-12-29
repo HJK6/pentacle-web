@@ -440,6 +440,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   function scheduleBrowse() {
     const epoch = refreshEpoch;
     if (!canBrowse(epoch) || browsing || refreshTimer != null) return;
+    // The picker reads again only until its first answer, so its rows stay under the pointer.
+    if (switchFrom && !session.snapshot().listWaiting) return;
     refreshTimer = env.setTimeout(() => {
       refreshTimer = null;
       listChanged();
@@ -1120,11 +1122,13 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     view.open(initialThreadId);
   }
   await loadList();
-  if (!disposed && initialThreadId && !openedCachedThread && !boundary.current().threadId && !session.snapshot().error) {
-    refresh({ ...session.snapshot(), selected: initialThreadId });
+  // A list without an answer does not hold up the thread. It is read by itself, again and again.
+  const { error, listWaiting } = session.snapshot();
+  if (!disposed && initialThreadId && !openedCachedThread && !boundary.current().threadId && (!error || listWaiting)) {
+    refresh({ ...session.snapshot(), selected: initialThreadId, error: '' });
     view.open(initialThreadId);
   }
-  if (!switchFrom && !initialThreadId) scheduleBrowse();
+  if (!initialThreadId) scheduleBrowse();
   void opening.restore().then(() => { if (boundary.current().threadId) refresh(session.snapshot()); });
   return { refreshReview, listChanged, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
     if (disposed) return; view.rememberHistoryPosition(); disposed = true; unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); opening.dispose(); boundary.invalidate();

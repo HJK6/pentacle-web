@@ -101,7 +101,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   }
   function paintList() {
     if (switchFrom) {
-      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: 'No threads yet.' });
+      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: listWaiting ? '' : 'No threads yet.' });
+      if (listWaiting) root.append(loadingRing(doc, 'Loading threads…'));
       list.update(recentRows(threads).map(item => ({ id: item.id, name: item.title, selected: item.id === switchFrom,
         working: item.state === 'working', protectedRow: true })));
       return;
