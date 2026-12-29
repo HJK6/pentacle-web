@@ -91,7 +91,7 @@ function withThreadSends(history, sends, latestAccepted = 0, waitingFor) {
 
 const { decorateSendLines, decorateAgentRows } = require('./chat_status');
 const { linkAssistantNames } = require('./lane_links');
-const { promiseMarkers, withPromiseReceipts } = require('./promise_markers');
+const { withPromiseReceipts } = require('./promise_markers');
 const { FIRST_ROWS, PAGE_ROWS, PENTACLE_PER_STREAM_MAX_EVENTS, newTailRows, rowsFrom } = require('./chat_history');
 const { ledgerSourceId, ledgerJumpId, nativeSourceId, renderedSourceRow, paintSourceLines, repaintKeepingLines } = require('./thread_sources');
 
@@ -636,8 +636,6 @@ function createChatWindow({ source, actions, extras, env }) {
     } else moveTo(scroller, pane, scroller.scrollHeight);
     return true;
   }
-  const homeMarkers = promiseMarkers(actions.cc, env);
-  const boundMarkers = promiseMarkers(actions.cc, env);
   function paintRows(element, id, reveal = false, flushOrigins = false) {
     const context = source.context(element, id);
     if (!reveal && context.hidden) return;
@@ -654,7 +652,6 @@ function createChatWindow({ source, actions, extras, env }) {
       flushOrigins = true;
     }
     if (!id) {
-      if (context.home) homeMarkers.clear();
       chatFor(element).clear('Loading chat…');
       return;
     }
@@ -707,11 +704,6 @@ function createChatWindow({ source, actions, extras, env }) {
     } else { nativeSourceItems.delete(element); chatFor(element).clearQuestions(); }
     // Always painted, so a line cannot outlive the thread binding that drew it.
     const paintThreadMarkers = () => paintNativeFacts(element, id, bound?.summary, bound?.hue);
-    const markers = context.home ? homeMarkers : bound ? boundMarkers : null;
-    if (markers) {
-      const publications = (detail?.transcriptItems || []).filter(item => item.messageId?.startsWith('publication:'));
-      markers.show(element, bound ? 'thread' : 'home', bound ? bound.id : id, publications.map(item => [item.id, item.messageId.slice(12)]));
-    }
     detail = withHomeExchanges(detail, bound?.exchanges);
     const chat = chatFor(element);
     const transcript = chat.markup({ source: { detail }, extras: { renderOptions: { streamId: id, threadId: bound?.id, secretViewQuestions: extras.secretViewQuestions?.() || [], allowQueuedSendNow: true, allowFailedDiscard: true, ...(context.home && { assistantThreadLabels: extras.assistantLabels?.() }) } } });
@@ -739,7 +731,6 @@ function createChatWindow({ source, actions, extras, env }) {
     decorateAgentRows(element);
     element.dataset.rendered = html;
     element.dataset.linkVersion = linkVersion;
-    markers?.paint();
     paintThreadMarkers();
     if (context.home) {
       linkAssistantNames(element, targets);
@@ -895,7 +886,7 @@ function createChatWindow({ source, actions, extras, env }) {
     };
   }
 
-  return { paintTranscript, paintRows, showEarlier, attachTranscriptScroll, revealNativeSource, revealNativeOccurrence, revealNativeMessage, updateNativeSummary, clearBoundMarkers() { boundMarkers.clear(); }, clearMarkers() { homeMarkers.clear(); boundMarkers.clear(); } };
+  return { paintTranscript, paintRows, showEarlier, attachTranscriptScroll, revealNativeSource, revealNativeOccurrence, revealNativeMessage, updateNativeSummary };
 }
 
 module.exports = { createChatWindow, mountChat, chatFor, renderLedgerHistory, renderLedgerDelivery, setDashboardBoards, revealChatRow, withThreadSends, threadChatEntryKey, threadMarkSvg,

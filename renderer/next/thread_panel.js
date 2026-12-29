@@ -18,7 +18,6 @@ const { openThreadIndexedStore, THREAD_STORE } = require('./thread_indexed_store
 const { createThreadOutbox } = require('./thread_outbox');
 const { createThreadActions } = require('./thread_actions');
 const { hydrateDesignPreviews } = require('./design_links');
-const { promiseMarkers } = require('./promise_markers');
 const { createThreadDraftQueue } = require('./thread_draft_queue');
 const { pagePictures, threadDraftKey } = require('./draft_records');
 const { isDocument } = require('./composer_documents');
@@ -1017,9 +1016,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       historyRendered(node) { composer?.historyRendered?.(node); } };
     activeComposer = control; return control;
   }
-  const markers = promiseMarkers(cc, env);
   function selectThread(id) {
-      stopRefresh(); markers.clear(); sends = new Map(); native = false; change = null; failures = 0;
+      stopRefresh(); sends = new Map(); native = false; change = null; failures = 0;
       selectionLead = null; selectionRecord = false; selectionObserved = false; selectionLocked = false; preparationTail = Promise.resolve();
       factsShowEpoch++; factsAcceptedShow = null;
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
@@ -1062,12 +1060,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   }
   view = mountThreads(host, { summaryActions, replaceView: replaceView && { ...replaceView, media, recorderOptions }, questionController, browseState: browseStateFor?.(initial), icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose, opening: opening.node, conversation: {
       actions: { historyRendered(node) { activeComposer?.historyRendered(node); } },
-      extras: { paintMedia(node, entries) {
+      extras: { paintMedia(node) {
         hydrateDesignPreviews(node, fetchBlob);
         images.hydrate(node);
         node.ownerDocument.defaultView?.PentacleChatView?.hydrateVideoAttachments(node);
         markLinks(node);
-        markers.showHistory(node, 'thread', boundary.current().threadId, entries);
       } },
     },
     onHistoryPosition: (id, position) => session.rememberPosition(id, position),
@@ -1130,7 +1127,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   if (!switchFrom && !initialThreadId) scheduleBrowse();
   void opening.restore().then(() => { if (boundary.current().threadId) refresh(session.snapshot()); });
   return { refreshReview, listChanged, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
-    if (disposed) return; view.rememberHistoryPosition(); disposed = true; unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); markers.clear(); opening.dispose(); boundary.invalidate();
+    if (disposed) return; view.rememberHistoryPosition(); disposed = true; unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); opening.dispose(); boundary.invalidate();
     host.ownerDocument.removeEventListener('visibilitychange', visibilityChanged);
     host.ownerDocument.defaultView?.removeEventListener('focus', refreshOnFocus);
     session.destroy();

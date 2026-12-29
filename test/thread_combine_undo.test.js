@@ -180,11 +180,6 @@ async function openPage(t, { state, store = storeFixture(), link, shared, split,
   const rpc = createThreadRpc({ authority: { isCurrent: (who, scope) => who === sender && scope === namespace && connectionState.open },
     client: { _ws: {}, _socketGeneration: 1, async sendCommand(frame, _prefix, options) {
       options.beforeSend();
-      // The recording has no promises, so nothing is due here.
-      if (frame.type === 'assistant.owed.checkins') {
-        frames.push(frame);
-        return { type: 'assistant.owed.checkins.ok', as_of: '2030-01-01T10:00:00Z', checkins: [] };
-      }
       return ask(frame, options.requestId);
     } } });
   const cc = buildCc({ connectionState, on() {}, fire() {}, async call(channel, ...args) {

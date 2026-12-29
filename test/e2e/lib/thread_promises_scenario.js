@@ -105,8 +105,8 @@ async function checkThreadJourneys(ctx, action, wait, identity) {
         const args = [root, kind, thread, receipts[kind], expectedTime(receipts[kind], zone)];
         const sample = '(' + samplePublication.toString() + ')(window, ...' + JSON.stringify(args) + ')';
         const due = phase === 'due';
-        await wait(sample, v => v?.matches && v.count === 1 && v.marked === due && v.flags === +due,
-          kind + ' ' + phase + ' current message and flag');
+        await wait(sample, v => v?.matches && v.count === 1 && !v.marked && v.flags === 0,
+          kind + ' ' + phase + ' current message without a flag');
         const dom = await session.eval(sample);
         for (const old of history[kind].slice(0, -1)) {
           const oldArgs = [root, kind, thread, old, expectedTime(old, zone)];
