@@ -10,7 +10,7 @@ const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 const STATUS_TEXT = {
   loading: 'Loading video',
-  unavailable: 'Not available right now',
+  unavailable: 'Not available',
   gone: 'No longer stored',
   unsupported: 'This browser cannot play this video. Save it to watch it.',
 };

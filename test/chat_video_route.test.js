@@ -147,7 +147,7 @@ test('someone who is not the operator gets the answer of a film that does not ex
 test('what cannot play says so in the words of the service', async t => {
   const away = refusal('chat_video_away', 'Not available right now', { retryable: true });
   for (const [refused, status, sentence] of [[GONE, 410, 'No longer stored'], [away, 503, 'Not available right now'],
-    [refusal('internal_error', 'a detail of the service'), 503, 'Not available right now']]) {
+    [refusal('internal_error', 'a detail of the service'), 503, 'Not available']]) {
     const answer = await request(await host(t, madeUpDaemon({ replies: { read: () => refused } })), url());
     assert.equal(answer.status, status);
     assert.equal(said(answer).error, sentence);
@@ -218,7 +218,7 @@ test('the host serves films to the operator alone', async t => {
   const profile = writeProfile(temp(t), {});
   await withProfileHost(profile, tailnetArgs(operator, true), async ({ port, server }) => {
     const away = await request(port, url(), { headers: proxy() });
-    assert.deepEqual([away.status, said(away).error], [503, 'Not available right now']);
+    assert.deepEqual([away.status, said(away).error], [503, 'Not available']);
     assert.equal((await request(port, url())).status, 401);
     assert.equal((await request(port, url(), { headers: { ...proxy(), origin: 'https://elsewhere.example.test' } })).status, 404);
     assert.equal(server.headersTimeout, 60_000);

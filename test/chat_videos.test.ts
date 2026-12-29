@@ -180,9 +180,9 @@ async function failedTap(t: TestContext, status: number, code = 2, attachment = 
   return { s, card };
 }
 
-test('503: "Not available right now", and the next tap tries again', async t => {
+test('503: "Not available", and the next tap tries again', async t => {
   const { s, card } = await failedTap(t, 503);
-  assert.equal(card.querySelector('.slot-chat-video-status')!.textContent, 'Not available right now');
+  assert.equal(card.querySelector('.slot-chat-video-status')!.textContent, 'Not available');
   assert.equal(card.querySelector('video'), null);
   assert.ok(card.querySelector('.slot-chat-video-save'));
   card.querySelector<HTMLButtonElement>('.slot-chat-video-play')!.click();
