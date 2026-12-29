@@ -68,7 +68,7 @@ async function open(t, timeline, { show = () => wire.show, list = wire.list } = 
     chip.click();
     await tick();
     assert.equal(root.querySelector('.thread-status-panel').hidden, false);
-    const status = !!control('More thread events');
+    const status = !!control('More');
     chip.click();
     await tick();
     assert.deepEqual({ chat, status }, { chat: expected, status: expected });
@@ -220,7 +220,7 @@ test('a confirmed last page allows an empty Status log', async t => {
 
 function retryHistory(root) {
   const button = [...root.querySelectorAll('button')].find(b =>
-    !b.closest('[hidden]') && !b.disabled && /retry.*history/i.test(b.textContent));
+    !b.closest('[hidden]') && !b.disabled && /retry.*history|^try again$/i.test(b.textContent));
   assert.ok(button, 'unknown history must offer a retry in the open view');
   return button;
 }

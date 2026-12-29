@@ -141,7 +141,7 @@ test('view preserves mounted draft, exact source return and freshness states', a
   assert.equal(await view.jump(() => row), true); assert.ok(row.classList.contains('thread-source-highlight')); assert.equal(view.open, true);
   view.back(); assert.equal(view.open, true); assert.equal(row.classList.contains('thread-source-highlight'), false); assert.equal(draft.value, 'Draft');
   row.getBoundingClientRect = () => ({ height: 20, top: 120, bottom: 140 }); assert.equal(await view.jump(() => row), false); assert.equal(view.open, true);
-  view.showSource(); assert.match(view.panel.textContent, /Source unavailable/); view.back();
+  view.showSource(); assert.match(view.panel.textContent, /Try again/); assert.doesNotMatch(view.panel.textContent, /unavailable/); view.back();
   view.close(); assert.equal(composer.hidden, false); assert.equal(body.hidden, false); assert.equal(draft.value, 'Draft');
   view.destroy(); dom.window.close();
 });

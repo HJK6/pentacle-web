@@ -1,5 +1,6 @@
 'use strict';
 const { setLaneHue } = require('./thread_filing');
+const { loadingRing } = require('./chat_status');
 const { threadFactLabel } = require('../../pentacle-chat-core/src/services/threadFactLabels.ts');
 const { objectiveMark } = require('./objective_mark');
 
@@ -205,16 +206,18 @@ function renderThreadStatusContent(root, model, {
     log.append(element);
   }
   root.append(log);
-  if (decisionsOnly ? state.decisionsError : state.error) {
-    root.append(node('p', 'thread-status-notice', 'Status unavailable'), button('thread-status-link', 'Retry status', () => onRetry(decisionsOnly)));
-  } else if (decisionsOnly ? state.loadingDecisions : state.loading) root.append(node('p', 'thread-status-notice', 'Loading status…'));
-  if (decisionsOnly ? state.moreDecisions : state.moreEvents) root.append(button('thread-status-link', decisionsOnly ? 'More decisions' : 'More status events', () => onMore(decisionsOnly)));
-  if (model.timelineError) {
-    root.append(node('p', 'thread-status-notice', 'History unavailable'), button('thread-status-link', 'Retry thread history', onOlder));
-  } else if (model.timelineLoading) root.append(node('p', 'thread-status-notice', 'Loading thread events…'));
-  else if (model.hasOlder) root.append(button('thread-status-link', 'More thread events', onOlder));
-  else if (model.retryHistory) root.append(button('thread-status-link', 'Retry thread history', onOlder));
-  else if (model.timelineStarted === false) root.append(node('p', 'thread-status-notice', 'History has not loaded'), button('thread-status-link', 'Retry thread history', onOlder));
+  // Two reads stand behind this page. The person sees one page: one ring, one Try again, one More.
+  const recordsFailed = decisionsOnly ? state.decisionsError : state.error;
+  const historyFailed = model.timelineError || (!model.timelineLoading && !model.hasOlder && (model.retryHistory || model.timelineStarted === false));
+  const moreRecords = decisionsOnly ? state.moreDecisions : state.moreEvents;
+  if ((!recordsFailed && (decisionsOnly ? state.loadingDecisions : state.loading)) || (!historyFailed && model.timelineLoading)) root.append(loadingRing(doc, 'Loading status…'));
+  else if (recordsFailed || historyFailed) {
+    root.append(button('thread-status-link', 'Try again', () => { if (recordsFailed) onRetry(decisionsOnly); if (historyFailed) onOlder(); }));
+  }
+  const moreHistory = !historyFailed && !model.timelineLoading && model.hasOlder;
+  if (moreRecords || moreHistory) {
+    root.append(button('thread-status-link', 'More', () => { if (moreRecords) onMore(decisionsOnly); if (moreHistory) onOlder(); }));
+  }
 
   const saved = state.freshness?.last_visible_save_at, count = state.freshness?.operator_messages_since_save;
   if (saved) root.append(node('p', 'thread-status-freshness', `Updated ${statusDate(saved)} · ${new Date(saved).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`

@@ -2815,9 +2815,9 @@ test('selected detail reads supplemental status, revalidates the linked question
   assert.match(doc.querySelector('.thread-source-highlight').textContent, /Exact source body/);
   assert.equal(sourceCalls.length, 1); assert.equal(timelines, 2); assert.deepEqual(sourceCalls[0].key, [date, 'older-request', 'direct_message', 'example:chat']);
   button('‹ Back').click(); returnNeighbor = true;
-  expand(2); doc.querySelector('[data-summary-row="record:2"] .thread-status-link').click(); await flush(); await flush(); assert.match(doc.querySelector('.thread-status-panel').textContent, /Source unavailable/); assert.doesNotMatch(doc.body.textContent, /Neighbor body/);
+  expand(2); doc.querySelector('[data-summary-row="record:2"] .thread-status-link').click(); await flush(); await flush(); assert.match(doc.querySelector('.thread-status-panel').textContent, /Try again/); assert.doesNotMatch(doc.body.textContent, /Neighbor body/);
   button('Status').click(); assert.equal(doc.querySelector('[data-next-message]'), draft); assert.equal(draft.value, 'Keep my draft');
-  denied = true; button('Status').click(); await flush(); await flush(); assert.match(content.textContent, /Status unavailable/);
+  denied = true; button('Status').click(); await flush(); await flush(); assert.match(content.textContent, /Try again/);
   button('Status').click(); assert.equal(doc.querySelector('[data-next-message]'), draft); assert.equal(draft.value, 'Keep my draft');
 });
 
@@ -3748,7 +3748,7 @@ for (const subject_kind of ['direct_message', 'direct_reply']) for (const outdat
     if (outdated) assert.match(doc.querySelector('.threads-history').textContent, /Short opening/);
     assert.doesNotMatch(doc.body.textContent, /earlier ending/);
     assert.equal(doc.querySelectorAll('.thread-source-highlight').length, 0);
-    assert.match(doc.querySelector('.thread-status-panel').textContent, /Source unavailable/);
+    assert.match(doc.querySelector('.thread-status-panel').textContent, /Try again/);
     assert.match(doc.querySelector('.thread-status-panel').textContent, /Check the colour/);
   });
 }
@@ -3841,7 +3841,7 @@ for (const boundary of ['more', 'end', 'unknown']) {
     if (boundary === 'more') assert.ok(doc.querySelector('.thread-source-highlight').textContent.includes(words));
     else {
       assert.equal(doc.querySelectorAll('.thread-source-highlight').length, 0);
-      assert.match(doc.querySelector('.thread-status-panel').textContent, /Source unavailable/);
+      assert.match(doc.querySelector('.thread-status-panel').textContent, /Try again/);
     }
   });
 }
