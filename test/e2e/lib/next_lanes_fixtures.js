@@ -107,8 +107,8 @@ function isDeprecated(member) {
 }
 
 function movingMember(member) {
-  return (member.status === 'analysis' && (member.seats || []).length > 0)
-    || (member.status === 'in_progress' && Boolean(member.lead_seat));
+  return member.status === 'in_progress' || member.status === 'needs_qa'
+    || (member.status === 'analysis' && (member.seats || []).length > 0);
 }
 
 function goalClass(members) {
