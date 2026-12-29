@@ -28,8 +28,8 @@ const QUESTION_MOVED = 'Not available any more';
 const PLAN_REFUSED = new Set(['plan_stale', 'plan_revision_required']);
 const SNOOZED_PRESENTATION_KEY = 'pentacle.next.questions.observedSnoozes';
 // What a secret card says when Save does not go through: fixed words per daemon rule, never a reply's text.
-// Save repeats the whole set, also when no reply came and the daemon may already have it.
-const NOT_SAVED = 'Not saved. Try again.';
+// Save repeats the whole set. Without a reply, or when only the card was not answered, the values may be saved.
+const MAY_BE_SAVED = 'Try again.';
 const SECRET_ERRORS = {
   secret_unauthorized: 'Can’t save here',
   secret_disabled: 'Can’t save here',
@@ -37,8 +37,8 @@ const SECRET_ERRORS = {
   secret_not_secret_card: QUESTION_MOVED,
   secret_question_closed: QUESTION_MOVED,
   secret_values_invalid: 'One line per field, up to 4096 bytes',
-  secret_write_failed: NOT_SAVED,
-  secret_record_failed: NOT_SAVED,
+  secret_write_failed: 'Not saved. Try again.',
+  secret_record_failed: MAY_BE_SAVED,
   unavailable: 'Can’t save here',
 };
 
@@ -1146,7 +1146,7 @@ function createQuestions(options = {}) {
     entry.saving = false;
     if (secretEntries.get(item.id) !== entry) return;
     if (!reply || reply.ok !== true) {
-      entry.error = SECRET_ERRORS[reply?.error] || NOT_SAVED;
+      entry.error = SECRET_ERRORS[reply?.error] || MAY_BE_SAVED;
       syncForms(item.id);
       return;
     }

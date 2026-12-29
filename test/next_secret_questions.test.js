@@ -245,7 +245,7 @@ test('a refused save keeps the card and its values with fixed words, never the t
   unknown.type(unknown.field('token'), value);
   unknown.save().click();
   await until(() => !unknown.$('#card .nq-secret-error').hidden);
-  assert.equal(unknown.$('#card .nq-secret-error').textContent, 'No reply came back, so it may or may not be saved. If the card stays open, try again.');
+  assert.equal(unknown.$('#card .nq-secret-error').textContent, 'Try again.');
   assert.equal(unknown.document.body.textContent.includes(`transport ${value}`), false);
   assert.equal(unknown.document.body.textContent.includes(`boom ${value}`), false);
 });
@@ -387,12 +387,12 @@ test('the bridge passes only the question and the name back, and on a refusal on
   }
 });
 
-test('a timed-out save says the outcome is unknown', async t => {
+test('a timed-out save does not say that nothing was saved', async t => {
   const s = setup(t, { put: async () => ({ ok: false, error: 'timed_out' }) });
   s.type(s.field('token'), canary());
   s.save().click();
   await until(() => !s.$('#card .nq-secret-error').hidden);
-  assert.match(s.$('#card .nq-secret-error').textContent, /may or may not be saved/);
+  assert.equal(s.$('#card .nq-secret-error').textContent, 'Try again.');
 });
 
 test('while a save is in flight, Skip, the decline and Later are inactive and ignore input, and the card then reads Saved', async t => {

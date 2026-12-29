@@ -778,19 +778,23 @@ test('Later chips: in one hour, tomorrow morning, a picked time that must be in 
   assert.equal(three.snoozes[0].until, new Date(2026, 11, 15, 9, 15, 0, 0).toISOString());
 });
 
-test('a Later that fails leaves the card and shows the error; success moves on and lists the question under Later', async t => {
+test('a Later that fails leaves the card and offers Try again for the same time; success moves on and lists the question under Later', async t => {
   let ok = false;
+  const times = [];
   const snoozed = notice('action', { question: { snoozed_until: null } });
-  const s = setup([notice('action'), notice('spend')], { cc: { promptSnooze: async () => (ok ? { ok: true } : { ok: false, error: 'Could not reach the daemon' }) } });
+  const s = setup([notice('action'), notice('spend')], { cc: { promptSnooze: async ({ until }) => { times.push(until); return ok ? { ok: true } : { ok: false, error: 'Could not reach the daemon' }; } } });
   t.after(() => s.dispose());
   s.open('action');
   s.$$('.nq-later .nq-chip')[0].click();
   await flush();
-  assert.equal(s.$('.nq-later [role="alert"]').textContent, 'Could not reach the daemon');
+  assert.doesNotMatch(s.$('.nq-later').textContent, /Could not reach/);
+  const again = s.$$('.nq-later button').filter(button => button.textContent === 'Try again');
+  assert.equal(again.length, 1);
   assert.equal(s.$('.nq-title').textContent, 'Unlock your iPhone for the app update');
   ok = true;
-  s.$$('.nq-later .nq-chip')[0].click();
+  again[0].click();
   await flush();
+  assert.deepEqual(times, [times[0], times[0]]);
   assert.equal(s.$('.nq-title').textContent, 'Buy pentacle.bot on Porkbun?');
   s.$('.nq-back').click();
   assert.equal(s.$('.nq-fold').textContent, 'Later · 1');
