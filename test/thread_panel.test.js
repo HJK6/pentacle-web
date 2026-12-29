@@ -2810,7 +2810,7 @@ test('selected detail reads supplemental status, revalidates the linked question
   doc.querySelector('.threads-row').click(); await flush(); await flush(); await flush();
   const draft = doc.querySelector('[data-next-message]'); draft.value = 'Keep my draft'; draft.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   button('Status').click(); await flush(); await flush();
-  const content = doc.querySelector('.thread-status-content'); assert.match(content.textContent, /Review the result/); assert.match(content.textContent, /May be behind/);
+  const content = doc.querySelector('.thread-status-content'); assert.match(content.textContent, /Review the result/); assert.match(content.textContent, /3 messages from you since$/);
   button('question-one').click(); await flush(); await flush(); assert.deepEqual(opened, ['question-one']);
   waiting = ['question-two']; button('question-one').click(); await flush(); await flush(); assert.deepEqual(opened, ['question-one']);
   assert.equal(button('question-one'), undefined); assert.ok(button('question-two'));

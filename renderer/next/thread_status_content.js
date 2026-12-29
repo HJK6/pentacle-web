@@ -90,12 +90,13 @@ function renderThreadStatusContent(root, model, {
   const state = model.summary || {}, current = state.current;
   const { checks, met, total } = statusProgress(current);
 
-  const hero = markPlace(node('section', 'thread-status-hero'), 'objective');
-  const objective = node('div', 'thread-status-objective');
-  objective.append(node('small', '', 'Objective'), node('h2', '', current?.objective?.text
-    || (state.freshness?.objective_present === false ? 'No objective saved yet by the lead' : 'Objective unknown')));
-  hero.append(objective);
-  root.append(hero);
+  if (current?.objective?.text) {
+    const hero = markPlace(node('section', 'thread-status-hero'), 'objective');
+    const objective = node('div', 'thread-status-objective');
+    objective.append(node('small', '', 'Objective'), node('h2', '', current.objective.text));
+    hero.append(objective);
+    root.append(hero);
+  }
 
   if (current?.progress) {
     const progress = markPlace(node('section', 'thread-status-progress'), 'progress');
@@ -215,12 +216,9 @@ function renderThreadStatusContent(root, model, {
   else if (model.retryHistory) root.append(button('thread-status-link', 'Retry thread history', onOlder));
   else if (model.timelineStarted === false) root.append(node('p', 'thread-status-notice', 'History has not loaded'), button('thread-status-link', 'Retry thread history', onOlder));
 
-  const f = state.freshness;
-  const updated = f?.last_visible_save_at ? `Updated ${statusDate(f.last_visible_save_at)} · ${new Date(f.last_visible_save_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : 'Update unknown';
-  const count = f?.operator_messages_since_save;
-  const countText = Number.isInteger(count) && count >= 0
-    ? ` · ${count} ${count === 1 ? 'message' : 'messages'} since save` : '';
-  root.append(node('p', 'thread-status-freshness', `${updated}${countText}${count >= 3 ? ' · May be behind' : ''}`));
+  const saved = state.freshness?.last_visible_save_at, count = state.freshness?.operator_messages_since_save;
+  if (saved) root.append(node('p', 'thread-status-freshness', `Updated ${statusDate(saved)} · ${new Date(saved).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
+    + (count > 0 ? ` · ${count} ${count === 1 ? 'message' : 'messages'} from you since` : '')));
 }
 
 module.exports = { renderThreadStatusContent, statusProgress, statusHistory, statusDate, eventText, historyLabel };
