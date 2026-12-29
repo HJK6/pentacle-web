@@ -113,8 +113,10 @@ confirmed, failed or unclear, the box says "Still sending" once there is somethi
 Messages without a file never cause that wait. Until the message leaves, a change of the box is a change of the entry.
 A new page asks the daemon for the receipt first and waits up to ten seconds. A message that arrived does not come back.
 Without an answer the words return with "parts.csv may have been sent. Look in the chat before you send it again."
-Known limit: a browser without access to Threads has no account to save for, so there a reload during the upload
-loses the words and the files as before, and a second message can follow the first at once.
+Without an account the box still waits for the first file message to settle. It cannot save the draft, so it says
+"Reloading during upload will lose this message." when a file is attached and while it uploads.
+In browsers with Web Locks, a second tab reads the saved draft after the sending tab finishes its last write.
+The second tab can then save its own next file message without reloading.
 
 A chat closed anywhere else (another client, the agent itself, or the daemon)
 leaves the screen too. Its card closes when the daemon's open inventory marks the
