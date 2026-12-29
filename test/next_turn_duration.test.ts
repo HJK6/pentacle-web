@@ -33,9 +33,11 @@ test('mounted chat shows known completed times from history and live events with
   chat.paintTranscript(element, stream_id);
   assert.match(element.textContent, /Saved result/);
   assert.doesNotMatch(element.textContent, /71s|72s|Turn finished/);
-  assert.deepEqual(times(), ['Worked for 1m 5s · 3 msgs', 'Worked for 1m 5s']);
+  assert.doesNotMatch(element.textContent, /· \d+ msgs/);
+  assert.deepEqual(times(), ['Worked for 1m 5s', 'Worked for 1m 5s']);
   store.applyFrame({ type: 'chat.event', event: row(6, 'SYSTEM', 'Worked for 8s', cursor) });
   chat.paintTranscript(element, stream_id);
-  assert.deepEqual(times(), ['Worked for 1m 5s · 3 msgs', 'Worked for 1m 5s', 'Worked for 8s']);
+  assert.doesNotMatch(element.textContent, /· \d+ msgs/);
+  assert.deepEqual(times(), ['Worked for 1m 5s', 'Worked for 1m 5s', 'Worked for 8s']);
   assert.doesNotMatch(element.textContent, /71s|72s|Turn finished/);
 });

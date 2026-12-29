@@ -905,7 +905,8 @@ function renderTranscriptItemBodyHtml(
   }
   if (rule === 'terminal:divider' || rule === 'activity:turn-summary') {
     if (!shouldShowTurnDuration(options, item)) return '';
-    return `<div class="slot-chat-terminal-divider${rule === 'activity:turn-summary' ? ' slot-chat-activity' : ''}" role="separator"><span></span><b>${escapeHtml(item.text)}</b><span></span></div>`;
+    const text = rule === 'activity:turn-summary' ? item.text.replace(/ · \d+ msgs$/, '') : item.text;
+    return `<div class="slot-chat-terminal-divider${rule === 'activity:turn-summary' ? ' slot-chat-activity' : ''}" role="separator"><span></span><b>${escapeHtml(text)}</b><span></span></div>`;
   }
   if (rule === 'system:handoff') {
     return `<article class="slot-chat-row" aria-label="System handoff">${renderDisclosure(item, options, display, item.label, 'Show full handoff')}</article>`;
