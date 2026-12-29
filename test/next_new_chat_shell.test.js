@@ -18,16 +18,17 @@ async function openNewChat(app, streamId) {
   return card;
 }
 
-test('New chat says it is loading, offers one Try again when the catalog failed, and asks again when opened anew', async t => {
+test('New chat says it is loading, shows why the catalog failed, and asks again when opened anew', async t => {
   let answer, asked = 0;
   const app = openApp(t, { cc: { chatSpawnCatalog: () => { asked++; return new Promise(resolve => { answer = resolve; }); } } });
   await settle();
   const first = await openNewChat(app, 'fixture:a');
   const form = card => card.querySelector('.new-chat-host');
-  assert.ok(form(first).querySelector('.next-ring')); assert.equal(form(first).textContent, '');
+  assert.equal(form(first).textContent, '');
+  assert.ok(form(first).querySelector('.next-ring'));
   answer({ ok: false, error: 'spawn_catalog_get timed out' });
   await settle();
-  assert.equal(form(first).textContent, 'Try again');
+  assert.equal(form(first).textContent, 'spawn_catalog_get timed out');
 
   first.querySelector('[aria-label=Close]').click();
   await settle();

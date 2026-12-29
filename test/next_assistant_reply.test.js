@@ -267,7 +267,7 @@ for (const route of ROUTES) {
     assert.equal(s.notice(), '', 'the next reply takes the notice away');
   });
 
-  if (route !== 'native') test(`${route}: words typed after the tap keep the label open`, async t => {
+  test(`${route}: words typed after the tap keep the label open`, async t => {
     let answer;
     const held = () => new Promise(resolve => { answer = resolve; });
     const s = await shell(t, { route, send: held, append: held });
@@ -502,7 +502,7 @@ for (const route of ROUTES) {
       const box = s.type('Draft in Home');
       await s.reply();
       assert.equal(s.title(), 'Thread unavailable');
-      assert.equal(s.notice(), '', 'the label says it');
+      assert.equal(s.notice(), 'Thread unavailable');
       assert.equal(s.box(), box);
       assert.equal(box.value, 'Draft in Home');
       s.button('send').click();
@@ -706,7 +706,7 @@ test('flag: a change while the label is open locks it and keeps the words', asyn
   s.button('send').click();
   await settle();
   assert.equal(s.left(), 0);
-  assert.equal(s.notice(), '', 'the label says it');
+  assert.equal(s.notice(), 'Thread unavailable');
   s.$('[aria-label="Cancel thread reply"]').click();
   assert.equal(s.notice(), '');
   assert.equal(s.box().value, 'Words stay');
@@ -908,7 +908,7 @@ test('flag: a recording under a locked label is not sent and stays with Retry an
   await settle();
   s.$('[data-next-voice-send]').click();
   const retry = await eventually(() => s.$('[data-next-voice-retry]'), 'Retry');
-  assert.equal(s.$('.next-voice-error').textContent, '');
+  assert.equal(s.$('.next-voice-error').textContent, 'Not sent');
   retry.click();
   await eventually(() => s.$('[data-next-voice-retry]'), 'still the wrong account');
   assert.equal(s.commits.length + s.uploads.length + s.left(), 0);
@@ -982,6 +982,52 @@ test('flag: a picture whose upload ends with the connection keeps words, picture
   assert.equal(s.title(), 'Reply in Existing');
   assert.equal(s.box().value, 'Stays here');
   assert.ok(s.$('[data-pane=assistant] .composer-host .next-composer-attachment'));
+});
+
+test('flag: a question that opens the assistant closes an empty reply label', async t => {
+  const s = await shell(t, HOME_QUESTIONS);
+  await s.reply();
+  const press = askQuestion(s);
+  press('Later'); press('Open Assistant');
+  await settle();
+  assert.equal(s.label(), null);
+  assert.match(s.box().value, /Discuss when to revisit question/);
+  s.button('send').click();
+  await eventually(() => s.left() === 1);
+  assert.equal(s.sends[0].stream, HOME);
+  assert.equal(s.sends[0].options.reply_to_message_id, undefined);
+});
+
+for (const kind of ['words', 'picture', 'recording']) test(`flag: a question changes nothing in a reply with ${kind}`, async t => {
+  const s = await shell(t, HOME_QUESTIONS);
+  await s.reply();
+  if (kind === 'words') s.type('For the thread');
+  else if (kind === 'picture') await s.picture();
+  else await s.record();
+  const words = s.box().value, press = askQuestion(s);
+  press('Later'); press('Open Assistant');
+  await settle();
+  assert.equal(s.title(), 'Reply in Existing');
+  assert.equal(s.box().value, words);
+  assert.equal(s.notice(), 'Finish or cancel the thread reply first.');
+  assert.equal(!!s.$('[data-pane=assistant] .composer-host .next-composer-attachment'), kind === 'picture');
+  assert.equal(!!s.$('[data-next-voice-send]'), kind === 'recording');
+  if (kind !== 'words') return;
+  s.$('[aria-label="Cancel thread reply"]').click();
+  assert.equal(s.notice(), '');
+  press('Open Assistant'); // The question stayed as it was.
+  await settle();
+  assert.match(s.box().value, /^For the thread\n\nDiscuss when to revisit question/);
+});
+
+test('a question adds its text to an ordinary draft as before', async t => {
+  const s = await shell(t, HOME_QUESTIONS);
+  s.type('Draft');
+  const press = askQuestion(s);
+  press('Later'); press('Open Assistant');
+  await settle();
+  assert.match(s.box().value, /^Draft\n\nDiscuss when to revisit question/);
+  assert.equal(s.notice(), '');
 });
 
 test('flag: Send without a connection keeps label and words, and the next tap after it works', async t => {
@@ -1107,7 +1153,7 @@ test('flag: a tap without a connection leaves nothing behind for a service witho
   await eventually(() => s.title() === 'Thread unavailable', 'locked label');
   await settle(); await settle();
   assert.equal(s.rows(HOME).length + s.left(), 0);
-  assert.equal(s.notice(), '', 'the label says it');
+  assert.equal(s.notice(), 'Thread unavailable');
   assert.equal(s.box().value, 'Waiting for the connection');
 });
 
@@ -1539,6 +1585,21 @@ test('a tap on a thread label opens that thread and it stays open', async t => {
   };
   assert.equal(await tap(THREAD), 'Existing');
   assert.equal(await tap(OTHER), 'Second');
+});
+
+test('the Open Threads button of a question opens the list and it stays open', async t => {
+  const s = await shell(t, { capabilities: { thread_home_v2: true } });
+  s.window.cc.promptSnooze = async () => ({ ok: true });
+  const question = { question_id: 'question', title: 'Which day', body: 'Pick one.', producer_stream_id: LEAD.stream_id, spec_id: null,
+    state: 'open', snoozed_until: null, response_mode: 'single_choice', options: [{ label: 'Monday', value: 'monday' }] };
+  s.frame({ type: 'notification', notification: { notification_id: 'notice', producer: 'agent_question.v1', title: question.title,
+    state: 'open', answer_to_stream_id: LEAD.stream_id, question } });
+  s.$('[data-testid="next-question-row-question"]').click();
+  const press = label => [...s.window.document.querySelectorAll('.questions-face button')].find(node => node.textContent === label).click();
+  press('Later'); press('Open Threads');
+  await eventually(() => list(s), 'thread list');
+  await settle();
+  assert.ok(list(s));
 });
 
 test('the thread list still closes with a click outside, its own button and Escape', async t => {

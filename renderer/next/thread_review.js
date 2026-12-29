@@ -62,9 +62,10 @@ function proposalNotification({ question }) {
     created_at: question.created_at, question: { ...question.envelope, state: question.state } };
 }
 
-// A decision that went through needs no words: its card leaves. One without an answer may have gone through:
-// while its card is still there, Send under this line repeats it.
-const NOT_SENT = 'Not sent', UNANSWERED = 'Try again.';
+const changed = 'Not sent';
+const unknown = 'Try again.';
+const messages = { feedback: '',
+  held: '', dismissed: '', closed: '', deferred: '', merged: '' };
 
 // A retry of the same explicit Send uses the same request ID even across
 // panel changes and reconnects. No replay or write is triggered by refresh.
@@ -82,7 +83,7 @@ function createReviewActions({ cc, namespace, checkScope, nextId, attempts, refr
       question_id: target.question.question_id,
         notification_id: target.question.notification_id, ...(value && { selections: [value] }), ...(text && { text }) };
     const key = JSON.stringify(command);
-    let message = UNANSWERED, success = false;
+    let message = unknown, success = false;
     try {
       await checkScope();
       if (!current()) return false;
@@ -95,7 +96,7 @@ function createReviewActions({ cc, namespace, checkScope, nextId, attempts, refr
         || fresh.dismissed !== target.dismissed || fresh.due_at !== target.due_at
         || fresh.preview?.survivor_id !== target.preview?.survivor_id
         || fresh.question.question_id !== target.question.question_id || fresh.question.notification_id !== target.question.notification_id)) {
-        message = NOT_SENT;
+        message = changed;
         return false;
       }
       const request_id = attempts.get(key) || nextId();
@@ -103,9 +104,9 @@ function createReviewActions({ cc, namespace, checkScope, nextId, attempts, refr
       const reply = await cc.threadReviewAnswer(namespace, { ...command, request_id });
       await checkScope();
       if (reply?.thread_id !== id || reply.request_id !== request_id) return false;
-      if (reply.type === command.type + '.error' && reply.error_code === 'thread_revision_conflict') message = NOT_SENT;
+      if (reply.type === command.type + '.error' && reply.error_code === 'thread_revision_conflict') message = changed;
       else if (reply.type === command.type + '.ok' && reply.outcome === expected) {
-        message = '';
+        message = messages[expected];
         success = true;
       } else return false;
       attempts.delete(key);
@@ -119,4 +120,4 @@ function createReviewActions({ cc, namespace, checkScope, nextId, attempts, refr
   return { send };
 }
 
-module.exports = { UNANSWERED, readRolling, pendingDecisions, proposalNotification, createReviewActions };
+module.exports = { readRolling, pendingDecisions, proposalNotification, createReviewActions };

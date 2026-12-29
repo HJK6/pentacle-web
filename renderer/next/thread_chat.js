@@ -95,6 +95,7 @@ function createThreadChat({ namespace, store, cc }) {
 function registeredSendGuard({ cc, namespace, threadId, streamId, generation }) {
   const expected = { stream_id: streamId, generation };
   const unavailable = () => new Error(NOT_SENT);
+  const changed = () => new Error(NOT_SENT);
   const verify = async () => {
     if (!namespace || !present(threadId) || !present(streamId) || !present(generation)) throw unavailable();
     let scope, result, current;
@@ -108,7 +109,7 @@ function registeredSendGuard({ cc, namespace, threadId, streamId, generation }) 
     const show = decodeThreadShow(result, threadId);
     if (!show) throw unavailable();
     if (show.state !== 'open' || show.canonical_thread_id !== threadId || show.merged_into !== null
-      || show.lead_qualifies !== true || !same(show.chat, expected) || !same(show.lead, expected)) throw unavailable();
+      || show.lead_qualifies !== true || !same(show.chat, expected) || !same(show.lead, expected)) throw changed();
   };
   return Object.assign(verify, { registration: { namespace, threadId, streamId, generation } });
 }

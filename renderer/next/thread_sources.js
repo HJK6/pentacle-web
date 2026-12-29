@@ -70,9 +70,7 @@ function outermostRow(host, row) {
 }
 // An objective takes its target mark, a check the criteria tick or ring; a decision's dot is drawn by the stylesheet.
 function eventMark(doc, record) {
-  const mark = doc.createElement('span'); mark.className = 'thread-event-mark';
-  if (record.kind === 'check') { mark.setAttribute('role', 'img'); mark.setAttribute('aria-label', factLabel(record)); }
-  else mark.setAttribute('aria-hidden', 'true');
+  const mark = doc.createElement('span'); mark.className = 'thread-event-mark'; mark.setAttribute('aria-hidden', 'true');
   if (record.kind === 'objective') mark.append(objectiveMark(doc));
   else if (record.kind === 'check') mark.textContent = record.state === 'met' ? '✓' : '○';
   return mark;
@@ -88,10 +86,9 @@ function eventLine(doc, record, words) {
   const line = node(words ? 'details' : 'div', `thread-event-line is-${record.kind}${superseded ? ' superseded' : ''}${met ? ' met' : ''}`);
   const head = node(words ? 'summary' : 'div', 'thread-event-head');
   const copy = node('span', 'thread-event-copy');
-  // The tick or ring of a check says it all.
-  if (record.kind !== 'check') copy.append(node('small', '', threadFactLabel(record)));
-  copy.append(node('b', '', record.kind === 'decision' ? record.choice : record.text));
-  head.append(eventMark(doc, record), copy);
+  copy.append(node('small', '', factLabel(record)), node('b', '', record.kind === 'decision' ? record.choice : record.text));
+  head.append(eventMark(doc, record), copy,
+    node('span', 'thread-event-number', ''));
   line.append(head);
   if (words) line.append(node('div', 'thread-event-words', words));
   return line;

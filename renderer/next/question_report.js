@@ -49,7 +49,7 @@ function mountReport(api, form, item, card, current) {
   }
   function undecided() {
     const info = reports.info(report);
-    if (!info.asset || info.failed) return true;
+    if (!info.asset || info.error) return true;
     if (!info.v2) return info.unresolved === null;
     const review = info.review;
     const delivery = info.receipt?.delivery_status;
@@ -215,7 +215,7 @@ function mountReport(api, form, item, card, current) {
       const info = reports.info(report);
       if (info.v2 !== false) return done(info.review) ? 'done' : 'submit';
       const count = info.unresolved || 0;
-      return count > 0 ? `feedback:${count}` : info.unresolved === null && !info.failed ? 'counting' : 'decide';
+      return count > 0 ? `feedback:${count}` : info.unresolved === null && !info.error ? 'counting' : 'decide';
     },
     undecided,
     rejectOpen: () => !!draft.reject,
@@ -247,9 +247,9 @@ function mountReport(api, form, item, card, current) {
       chip.replaceChildren(icon(doc, 'expand', 12), open ? 'Open beside' : 'Open report');
       tile.classList.toggle('is-open', open);
       tile.setAttribute('aria-label', `${report.title}, ${open ? 'open beside' : 'open report'}`);
-      readError.hidden = !info.failed;
-      readErrorText.textContent = info.error;
-      retry.hidden = !!info.error;
+      readError.hidden = !info.error;
+      readErrorText.textContent = info.failed === 'comments' ? '' : '';
+      if (info.failed === 'review') readErrorText.textContent = '';
       retry.dataset.paintDisabled = String(!!info.loading);
       const rec = draft.reject;
       if (info.v2) rejectHost.remove();

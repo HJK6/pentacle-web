@@ -57,17 +57,16 @@ async function open(t, changes = {}) {
   }
   const boundary = createThreadShellBoundary({ readScope: cc.threadScopeGet });
   const prompts = new Map();
-  let version = 'v1';
   const indexedDB = fakeIndexedDB();
   const panel = await mountThreadPanel(host, { cc, boundary, env, openStore: () => openThreadIndexedStore({ indexedDB, name: 'fixture' }),
-    replaceView: { prompts, async choices() { return { catalog: { ...catalog, catalog_version: version }, machineOptions: [{ id: 'host-a', label: 'First' }], accountLabels: { codex: { ours: 'Personal' } } }; },
+    replaceView: { prompts, async choices() { return { catalog, machineOptions: [{ id: 'host-a', label: 'First' }], accountLabels: { codex: { ours: 'Personal' } } }; },
       agent: value => value?.generation === 'one' ? { model: 'claude-fable-5', effort: 'high', host: 'host-a', alive: true } : null } });
   t.after(async () => { await panel.destroy(); env.close(); });
   const settle = async () => { for (let i = 0; i < 40; i++) await flush(); };
   host.querySelector('[aria-label="Open Existing"]').click();
   await settle();
   const $ = selector => host.querySelector(selector);
-  return { env, host, $, service, sent, appended, answers, prompts, run, settle, catalogVersion: next => { version = next; },
+  return { env, host, $, service, sent, appended, answers, prompts, run, settle,
     row: () => $('.thread-replace').hidden ? null : [...$('.thread-replace').querySelectorAll('span')].filter(el => !el.hidden).map(el => el.textContent).join(' '),
     swap: () => $('[aria-label="Change agent"]'),
     options: () => $('[aria-label="Thread options"]'),
@@ -120,28 +119,23 @@ test('Swap model offers the picker, keeps the prompt across a dismissal and send
   assert.equal(s.swap().disabled, true);
 });
 
-test('a refused choice stays in the picker with one short line, and another choice is a new request', async t => {
+test('a refused choice stays in the picker with its reason, and another choice is a new request', async t => {
   const s = await open(t);
   s.answers.push('thread_replacement_unchanged');
   await s.choose();
   s.$('dialog .start').click(); await s.settle();
-  assert.match(s.$('dialog [role=alert]').textContent, /^Astra is already here\.$/);
+  assert.match(s.$('dialog [role=alert]').textContent, /^Already here\.$/);
   s.$('[data-testid="set-effort-max"]').click();
   s.$('dialog .start').click(); await s.settle();
   assert.equal(s.sent.length, 2); assert.notEqual(s.sent[0].request_id, s.sent[1].request_id); assert.equal(s.sent[1].target.effort, 'max');
 });
 
-test('after a stale catalog the same choice goes out again with the current version', async t => {
+test('a stale catalog names the menu entry that opens the picker again', async t => {
   const s = await open(t);
   s.answers.push('spawn_catalog_version_conflict');
   await s.choose();
-  s.catalogVersion('v2');
   s.$('dialog .start').click(); await s.settle();
-  assert.equal(s.$('dialog [role=alert]').textContent, 'Astra couldn’t start.');
-  s.$('dialog .start').click(); await s.settle();
-  assert.deepEqual(s.sent.map(frame => frame.target.catalog_version), ['v1', 'v2']);
-  assert.notEqual(s.sent[0].request_id, s.sent[1].request_id);
-  assert.equal(s.$('dialog'), null);
+  assert.match(s.$('dialog [role=alert]').textContent, /Change agent/);
 });
 
 test('after a lost answer the same choice repeats the same request', async t => {
@@ -149,7 +143,7 @@ test('after a lost answer the same choice repeats the same request', async t => 
   s.answers.push(new Error('Thread read timed out'));
   await s.choose();
   s.$('dialog .start').click(); await s.settle();
-  assert.equal(s.$('dialog [role=alert]').textContent, 'Try again.');
+  assert.match(s.$('dialog [role=alert]').textContent, /^Try again\.$/);
   s.$('dialog .start').click(); await s.settle();
   assert.deepEqual(s.sent[1], s.sent[0]);
 });
@@ -192,20 +186,9 @@ test('a failed change says who is still here, and Try again repeats the choice a
   assert.equal(s.row(), 'Astra couldn’t start. Fable 5 is still here.');
   s.answers.push('thread_revision_conflict');
   s.$('.thread-replace-again').click(); await s.settle();
-  assert.equal(s.row(), 'Astra couldn’t start. Fable 5 is still here.');
+  assert.match(s.row(), /^Couldn’t start\.$/);
   s.$('.thread-replace-again').click(); await s.settle();
   assert.deepEqual(s.sent[1], { type: REPLACE, thread_id: id, request_id: s.sent[1].request_id, expected_lead: lead, target, prompt: 'Keep it short' });
-  assert.equal(s.row(), 'Starting Astra 00:08');
-});
-
-test('Try again on the row follows changed models without another press', async t => {
-  const s = await open(t);
-  s.run('failed');
-  await s.poll(5000);
-  s.answers.push('spawn_catalog_version_conflict');
-  s.catalogVersion('v2');
-  s.$('.thread-replace-again').click(); await s.settle();
-  assert.deepEqual(s.sent.map(frame => frame.target.catalog_version), [target.catalog_version, 'v2']);
   assert.equal(s.row(), 'Starting Astra 00:08');
 });
 
@@ -222,7 +205,7 @@ test('a change that needs the desk offers no Try again', async t => {
   const s = await open(t);
   s.run('recovery');
   await s.poll(5000);
-  assert.equal(s.row(), 'Change not finished');
+  assert.match(s.row(), /^Change not finished$/);
   assert.equal(s.$('.thread-replace-again').hidden, true); assert.equal(s.$('.thread-replace-dismiss').hidden, true);
 });
 

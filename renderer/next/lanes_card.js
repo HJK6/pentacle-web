@@ -476,7 +476,7 @@ function drawLanePage(doc, body, model, ui, deps) {
     if (deps.questions) deps.questions(body);
     if (model.state === 'waiting') loading(doc, body, 'next-lanes-connection-wait', 'Waiting for connection');
     // As the phone: a failed refresh shows its retry line in place of the page, even while the detail is held (F13).
-    else if (model.state === 'error' || model.error) retryLine(doc, body, { id: 'next-lanes-detail-retry', laneId, kind: 'members' });
+    else if (model.state === 'error' || model.error) retryLine(doc, body, { id: 'next-lanes-detail-retry', error: model.error, laneId, kind: 'members' });
     else loading(doc, body, 'next-lanes-lane-loading', 'Loading lane');
     return;
   }
@@ -543,7 +543,7 @@ function drawGoalPage(doc, body, model, ui, deps) {
   if (model.parkedLine) { const parked = el(doc, 'p', 'next-lanes-parked-line', page); parked.dataset.testid = 'next-lanes-goal-parked-reason'; parked.textContent = model.parkedLine; }
   if (model.summary) { const lead = el(doc, 'p', 'next-lanes-lead', page); lead.dataset.testid = 'next-lanes-goal-lead'; lead.textContent = model.summary; }
   if (!model.complete) loading(doc, page, 'next-lanes-members-paging', 'Loading more specs');
-  if (model.error) retryLine(doc, page, { id: 'next-lanes-goal-retry', laneId, kind: model.goalId ? 'goal' : 'members', goalId: model.goalId });
+  if (model.error) retryLine(doc, page, { id: 'next-lanes-goal-retry', error: model.error, laneId, kind: model.goalId ? 'goal' : 'members', goalId: model.goalId });
   if (model.segments && model.segments.total > 0) meter(doc, page, { segments: model.segments, unit: 'done', hours: model.hours, day: model.day, hatch: model.goalClass === 'waiting', testid: 'next-lanes-goal-bar' });
   else { const none = el(doc, 'p', 'next-lanes-goal-none', page); none.dataset.testid = 'next-lanes-goal-no-items'; none.textContent = 'No items yet.'; }
   if (model.meta) { const meta = el(doc, 'p', 'next-lanes-goal-meta', page); meta.dataset.testid = 'next-lanes-goal-meta'; meta.textContent = model.meta; }
@@ -572,7 +572,7 @@ function drawItemPage(doc, body, model, ui, deps) {
   if (!model.member) {
     // The item's question cards come from the questions feed: they stay above the loading or retry line.
     if (deps.questions) deps.questions(page);
-    if (model.error) retryLine(doc, page, { id: 'next-lanes-detail-retry', laneId: model.lane.lane_id, kind: model.routeGoalId ? 'goal' : 'members', goalId: model.routeGoalId });
+    if (model.error) retryLine(doc, page, { id: 'next-lanes-detail-retry', error: model.error, laneId: model.lane.lane_id, kind: model.routeGoalId ? 'goal' : 'members', goalId: model.routeGoalId });
     else loading(doc, page, 'next-lanes-item-loading', 'Loading lane');
     return;
   }
@@ -580,7 +580,7 @@ function drawItemPage(doc, body, model, ui, deps) {
   const questions = deps.questions;
   if (model.error) {
     if (questions) questions(page);
-    retryLine(doc, page, { id: 'next-lanes-detail-retry', laneId: model.lane.lane_id, kind: model.routeGoalId ? 'goal' : 'members', goalId: model.routeGoalId });
+    retryLine(doc, page, { id: 'next-lanes-detail-retry', error: model.error, laneId: model.lane.lane_id, kind: model.routeGoalId ? 'goal' : 'members', goalId: model.routeGoalId });
   }
   if (model.summary) { const summary = el(doc, 'p', 'next-lanes-item-summary', page); summary.textContent = model.summary; }
   if (model.stage || model.meta) {

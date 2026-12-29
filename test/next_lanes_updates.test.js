@@ -122,10 +122,11 @@ test('the tile is one button showing the count and the newest line; its line ope
   assert.equal(byId(lane, `update-new-${newest.update_id}`), null);
 });
 
-test('without an update there is no tile, and an empty list says "No updates yet."', async () => {
+test('an empty list and an empty tile say "No updates yet."', async () => {
   const { doc, body } = dom();
-  assert.equal(drawUpdatesTile(doc, body, { id: 'updates-tile-all', count: 0, row: null }), null);
-  assert.equal(body.childElementCount, 0);
+  const tile = drawUpdatesTile(doc, body, { id: 'updates-tile-all', count: 0, row: null });
+  assert.equal(byId(tile, 'updates-tile-all-empty').textContent, 'No updates yet.');
+  assert.match(byId(tile, 'updates-heading').textContent, /^Updates$/);
   const { feed } = liveFeed(feedDaemon([]));
   const visit = createUpdatesVisit(feed, null); await settle();
   drawUpdatesList(doc, body, visit);
@@ -183,25 +184,20 @@ test('lane list: a row opens its goal; a row without a goal or with a gone goal 
   assert.equal(rows.some(row => row.lane_id !== 'wl-lanterns' && byId(body, `update-row-${row.update_id}`)), false);
 });
 
-test('a list shows the ring while it waits, and Try again after a failed read, which reads again', async () => {
+test('a list shows its loading, failed and unavailable states in the phone words', async () => {
   const { doc, body } = dom();
   let answer;
   const pending = { read: () => new Promise(resolve => { answer = resolve; }), mark: async () => ({ type: 'work_lanes.updates.seen.ok', mark: 2, marked: 0 }) };
   const visit = createUpdatesVisit(pending, null);
   drawUpdatesList(doc, body, visit);
   const loading = byId(body, 'updates-loading');
-  assert.deepEqual([loading.textContent, loading.getAttribute('aria-label'), !!loading.querySelector('.next-ring')], ['', 'Loading updates', true]);
+  assert.deepEqual([loading.getAttribute('role'), loading.getAttribute('aria-label'), loading.textContent], ['status', 'Loading updates', '']);
   answer({ type: 'work_lanes.updates.error', error_code: 'work_lanes_updates_invalid' }); await settle();
   assert.equal(visit.state, 'error');
   drawUpdatesList(doc, body, visit);
-  const again = byId(body, 'updates-error');
-  assert.equal(body.textContent, 'Try again');
-  again.click();
-  assert.equal(visit.state, 'loading');
-  answer({ type: 'work_lanes.updates.ok', rows: [], next: null, new_total: 0, head: 0 }); await settle();
-  assert.equal(visit.state, 'ready');
+  assert.equal(byId(body, 'updates-error').textContent, 'Updates are unavailable right now.');
   drawUpdatesList(doc, body, null);
-  assert.equal(byId(body, 'updates-unavailable').textContent, '');
+  assert.equal(byId(body, 'updates-unavailable').textContent, 'Updates are unavailable right now.');
   assert.equal(body.querySelectorAll('.next-lanes-updates-list').length, 1, 'a redraw replaces the list in place');
 });
 

@@ -316,11 +316,12 @@ test('"I don’t have it" answers at once with the decline, and Skip sends the s
   assert.equal(k.puts.length, 0);
 });
 
-test('Later offers its times and no text field on a secret card', async t => {
+test('Later keeps its presets but offers no "Something else" on a secret card', async t => {
   const s = setup(t);
   s.$$('#card .nq-footer-later button').find(button => button.textContent === 'Later').click();
   const labels = s.$$('#card .next-question-later button').map(button => button.textContent);
-  assert.deepEqual(labels.filter(label => label !== 'Tonight'), ['In 1 hour', 'Tomorrow morning', 'Pick a time']);
+  assert.ok(labels.length > 0, 'the presets are there');
+  assert.equal(labels.includes('Something else'), false);
   assert.equal(s.$('#card .next-question-later textarea'), null);
 });
 

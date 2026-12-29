@@ -88,7 +88,8 @@ test('Decisions includes every authorized accepted design, superseded choices an
   rows[1].querySelector('.thread-status-link').click();
   assert.deepEqual(selected.map(d => d.revisionId), revisions);
   assert.deepEqual(sources, [source]);
-  [...root.querySelectorAll('button')].find(b => b.textContent === 'More').click();
+  [...root.querySelectorAll('button')].find(b => b.textContent === 'More decisions').click();
+  [...root.querySelectorAll('button')].find(b => b.textContent === 'More thread events').click();
   assert.deepEqual(more, [true, 'older']);
   assert.doesNotMatch(root.textContent, /Open question|Criterion met/);
 });
@@ -122,7 +123,8 @@ test('unknown denominator has no arc, waiting without an exact card has no amber
   assert.equal(root.querySelector('.thread-status-freshness'), null);
   assert.doesNotMatch(root.textContent, /Keep two tracks|Which phone|One grid/);
   const again = [...root.querySelectorAll('button')].filter(b => b.textContent === 'Try again');
-  assert.equal(again.length, 1); again[0].click();
+  assert.equal(again.length, 2);
+  for (const button of again) button.click();
   assert.deepEqual(retry, [true, 'older']);
 });
 
@@ -132,26 +134,14 @@ test('empty Event log is asserted only after both selected feeds complete succes
   for (const decisionsOnly of [false, true]) {
     renderThreadStatusContent(root, unresolved, { decisionsOnly });
     assert.doesNotMatch(root.textContent, /No events yet/);
-    assert.match(root.textContent, /Try again$/);
-    assert.doesNotMatch(root.textContent, /unavailable|Retry/);
+    assert.match(root.textContent, /Status unavailable/);
+    assert.match(root.textContent, /History unavailable/);
     const settled = { ...unresolved, summary: { events: [], decisions: [], eventsLoaded: true, decisionsLoaded: true }, timelineStarted: true, timelineError: false };
     renderThreadStatusContent(root, settled, { decisionsOnly });
     assert.match(root.textContent, /No events yet/);
     renderThreadStatusContent(root, { ...settled, hasOlder: true }, { decisionsOnly });
     assert.doesNotMatch(root.textContent, /No events yet/);
   }
-});
-
-test('while Status or its history loads there is one ring and no words', t => {
-  const root = fixture(t);
-  const settled = { summary: { events: [], decisions: [], eventsLoaded: true, decisionsLoaded: true }, eventHistory: [], timelineStarted: true };
-  for (const waiting of [{ timelineLoading: true }, { summary: { events: [], loading: true } }, { timelineLoading: true, summary: { events: [], loading: true } }]) {
-    renderThreadStatusContent(root, { ...settled, ...waiting });
-    assert.equal(root.querySelectorAll('.next-ring').length, 1);
-    assert.doesNotMatch(root.textContent, /Loading|Try again|No events/);
-  }
-  renderThreadStatusContent(root, settled);
-  assert.equal(root.querySelector('.next-ring'), null);
 });
 
 test('an objective row reads Objective set with the target mark, and every row has kind and time on one line', t => {

@@ -24,11 +24,11 @@ function mountThreadStatus(root, { head, body, icons, onOpen = () => {}, onFilte
   const panel = node('aside', 'thread-status-panel'); panel.setAttribute('aria-label', 'Thread status');
   const tools = node('div', 'thread-status-tools');
   const backButton = button('thread-status-link', '‹ Back', () => back());
-  const againButton = button('thread-status-link', 'Try again', () => again?.());
-  tools.append(backButton, againButton);
+  const banner = node('span', 'thread-status-notice'); banner.setAttribute('role', 'status');
+  tools.append(backButton, banner);
   const content = node('div', 'thread-status-content'); panel.append(tools, content); root.append(panel);
   let model = {}, enabled = true, open = false, filter = false, expanded = new Set();
-  let tapPlace = null, returnPlace = null, highlighted = null, review = null, again = null, failed = false, action = 0;
+  let tapPlace = null, returnPlace = null, highlighted = null, review = null, notice = '', action = 0;
 
   function capturePlace() {
     const viewport = panel.getBoundingClientRect();
@@ -58,8 +58,8 @@ function mountThreadStatus(root, { head, body, icons, onOpen = () => {}, onFilte
     else chip.removeAttribute('aria-description');
     if (!enabled || !open) { delete content.dataset.reviewKey; content.replaceChildren(); tools.hidden = true; panel.hidden = true; root.classList.remove('thread-status-open'); return; }
     panel.hidden = false; root.classList.add('thread-status-open');
-    backButton.hidden = !returnPlace; againButton.hidden = !failed;
-    tools.hidden = backButton.hidden && againButton.hidden;
+    backButton.hidden = !returnPlace; banner.textContent = notice; banner.hidden = !notice;
+    tools.hidden = backButton.hidden && banner.hidden;
     const selection = env.getSelection?.();
     if (!force && selection && !selection.isCollapsed && panel.contains(selection.anchorNode)) return;
     const place = capturePlace();
@@ -76,28 +76,28 @@ function mountThreadStatus(root, { head, body, icons, onOpen = () => {}, onFilte
       delete content.dataset.reviewKey;
       renderThreadStatusContent(content, model, {
       decisionsOnly: filter, expanded,
-      onFilter(value) { action++; tapPlace = null; filter = value; failed = false; paint(true); onFilter(value); },
+      onFilter(value) { action++; tapPlace = null; filter = value; notice = ''; paint(true); onFilter(value); },
       onToggle(key) { if (expanded.has(key)) expanded.delete(key); else expanded.add(key); paint(true); },
       onMore, onOlder, onRetry,
       onSource: source => tap(() => onSource(source, api)),
       onDesign: target => tap(() => onDesign(target, api)),
       onQuestion: id => tap(async () => {
         const ticket = action;
-        if (await onQuestion(id, api) === false && open && ticket === action) { failed = true; paint(true); }
+        if (await onQuestion(id, api) === false && open && ticket === action) { notice = 'Question unavailable'; paint(true); }
       }),
       });
     }
     restorePlace(place);
   }
-  function tap(fn) { action++; tapPlace = capturePlace(); failed = false; again = () => tap(fn); fn(); }
+  function tap(fn) { action++; tapPlace = capturePlace(); notice = ''; fn(); }
   function show() { if (!enabled || open) return; open = true; action++; paint(true); onOpen(filter); }
   function close(focus = true) {
     if (!open) return;
-    action++; open = false; clearReview(); clearHighlight(); returnPlace = tapPlace = null; failed = false;
+    action++; open = false; clearReview(); clearHighlight(); returnPlace = tapPlace = null; notice = '';
     paint(true); onBack(); if (focus) chip.focus({ preventScroll: true });
   }
   function back() {
-    action++; clearReview(); clearHighlight(); failed = false;
+    action++; clearReview(); clearHighlight(); notice = '';
     const place = returnPlace || tapPlace; returnPlace = tapPlace = null;
     if (place) { filter = place.filter; body.scrollTop = place.bodyTop; }
     paint(true); restorePlace(place); onBack();
@@ -108,7 +108,7 @@ function mountThreadStatus(root, { head, body, icons, onOpen = () => {}, onFilte
     const row = await revealChatRow(body, findRow, () => open && ticket === action && current());
     if (!row) return false;
     returnPlace = place; clearHighlight(); highlighted = row; row.classList.add('thread-source-highlight');
-    failed = false; paint(true); return true;
+    notice = ''; paint(true); return true;
   }
   function escape(event) { if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); close(); } }
   panel.addEventListener('keydown', escape); chip.addEventListener('keydown', escape);
@@ -129,16 +129,16 @@ function mountThreadStatus(root, { head, body, icons, onOpen = () => {}, onFilte
     setEnabled(value) {
       if (enabled === value) return;
       enabled = value;
-      if (!enabled) { close(false); clearReview(); clearHighlight(); tapPlace = returnPlace = null; failed = false; filter = false; expanded.clear(); }
+      if (!enabled) { close(false); clearReview(); clearHighlight(); tapPlace = returnPlace = null; notice = ''; filter = false; expanded.clear(); }
       paint(true);
     },
     show, close, back, jump,
-    showSource() { if (!open) return; failed = true; paint(true); restorePlace(tapPlace); },
+    showSource() { if (!open) return; notice = 'Source unavailable'; paint(true); restorePlace(tapPlace); },
     showDesign(value, onMissing, key) {
       if (!open) return;
       clearReview(); returnPlace = tapPlace || capturePlace();
       const screens = value.screens.map(screen => ({ title: screen.title, url: env.URL.createObjectURL(screen.blob) }));
-      review = { title: value.title, screens, onMissing, key }; failed = false;
+      review = { title: value.title, screens, onMissing, key }; notice = '';
       paint(true); panel.scrollTop = 0;
     },
     get panel() { return panel; },

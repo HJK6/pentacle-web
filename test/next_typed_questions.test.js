@@ -778,23 +778,19 @@ test('Later chips: in one hour, tomorrow morning, a picked time that must be in 
   assert.equal(three.snoozes[0].until, new Date(2026, 11, 15, 9, 15, 0, 0).toISOString());
 });
 
-test('a Later that fails leaves the card and offers Try again for the same time; success moves on and lists the question under Later', async t => {
+test('a Later that fails leaves the card and shows the error; success moves on and lists the question under Later', async t => {
   let ok = false;
-  const times = [];
   const snoozed = notice('action', { question: { snoozed_until: null } });
-  const s = setup([notice('action'), notice('spend')], { cc: { promptSnooze: async ({ until }) => { times.push(until); return ok ? { ok: true } : { ok: false, error: 'Could not reach the daemon' }; } } });
+  const s = setup([notice('action'), notice('spend')], { cc: { promptSnooze: async () => (ok ? { ok: true } : { ok: false, error: 'Could not reach the daemon' }) } });
   t.after(() => s.dispose());
   s.open('action');
   s.$$('.nq-later .nq-chip')[0].click();
   await flush();
-  assert.doesNotMatch(s.$('.nq-later').textContent, /Could not reach/);
-  const again = s.$$('.nq-later button').filter(button => button.textContent === 'Try again');
-  assert.equal(again.length, 1);
+  assert.equal(s.$('.nq-later [role="alert"]').textContent, 'Could not reach the daemon');
   assert.equal(s.$('.nq-title').textContent, 'Unlock your iPhone for the app update');
   ok = true;
-  again[0].click();
+  s.$$('.nq-later .nq-chip')[0].click();
   await flush();
-  assert.deepEqual(times, [times[0], times[0]]);
   assert.equal(s.$('.nq-title').textContent, 'Buy pentacle.bot on Porkbun?');
   s.$('.nq-back').click();
   assert.equal(s.$('.nq-fold').textContent, 'Later · 1');
@@ -1446,23 +1442,42 @@ test('a refresh that answers the question he was typing in, or leaves focus else
   assert.equal(s.$('.next-question-own').value, 'a note elsewhere');
 });
 
-test('Later keeps an open time picker with its time through a refresh, and sends nothing', async t => {
-  const snoozes = [];
-  const s = setup([notice('spend')], { cc: { promptSnooze: async args => { snoozes.push(args); return { ok: true }; } } });
-  t.after(() => s.dispose());
-  s.open('spend');
-  const later = text => s.$$('.next-question-form button').find(button => button.textContent === text);
-  later('Later').click();
-  later('Pick a time').click();
-  s.type(s.$('.next-question-later input'), '2099-01-02T03:04');
-  s.control.update({ notifications: [notice('spend', { notification: { body: 'Refreshed body' } })] });
-  assert.equal(s.$('.next-question-later input').value, '2099-01-02T03:04');
-  assert.equal(s.$('.next-question-later textarea'), null);
-  later('Set').click();
-  await flush();
-  assert.deepEqual(snoozes.map(({ until }) => until), [new Date('2099-01-02T03:04').toISOString()]);
-  assert.equal(s.calls.length, 0);
-});
+const enter = (s, box) => box.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+const laterBoxOf = s => {
+  s.$$('.next-question-form button').find(button => button.textContent === 'Later').click();
+  s.$$('.next-question-later button').find(button => button.textContent === 'Something else').click();
+  return s.$('.next-question-later .next-question-own');
+};
+
+for (const [label, ask, askAgain] of [
+  ['a typed card', () => notice('spend'), () => notice('spend', { notification: { body: 'Refreshed body' } })],
+  ['an untyped card', () => plain('p1'), () => ({ ...plain('p1'), body: 'Refreshed body' })],
+]) {
+  test(`a refresh keeps focus, caret and text in the Later box of ${label}, and sends nothing`, async t => {
+    const s = setup([ask()], { cc: { promptSnooze: async () => ({ ok: true }) } });
+    t.after(() => s.dispose());
+    s.open(ask().question.question_id.replace(/^q-/, ''));
+    const note = s.$('.next-question-form > .next-question-own');
+    const later = laterBoxOf(s);
+    s.type(later, 'tomorrow after');
+    later.focus();
+    later.setSelectionRange(8, 8);
+
+    s.control.update({ notifications: [askAgain()] });
+
+    const refreshed = s.$('.next-question-later .next-question-own');
+    assert.notEqual(refreshed, later);
+    assert.equal(s.document.activeElement, refreshed, 'focus stays in the Later box, not the answer note');
+    assert.equal(refreshed.value, 'tomorrow after');
+    assert.equal(refreshed.selectionStart, 8);
+    assert.equal(refreshed.selectionEnd, 8);
+    assert.equal(s.$('.next-question-form > .next-question-own').value, note.value, 'the answer note is untouched');
+    s.type(s.document.activeElement, 'tomorrow afternoon');
+    enter(s, s.document.activeElement);
+    await flush();
+    assert.equal(s.calls.length, 0, 'words meant for Later are not sent as the answer');
+  });
+}
 
 test('a refresh keeps focus, caret and text in the review feedback box and sends nothing', async t => {
   const { s, item } = reviewSetup(t, { fresh: true });

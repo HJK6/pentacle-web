@@ -69,7 +69,7 @@ function daemon({ comments = [], assetFails = false, commentsFail = false, holdC
     state,
     releaseComments: () => state.release?.(),
     cc: {
-      assetGet: async args => { log.push(['assetGet', args]); row(args); return state.assetFails ? { ok: false, error: state.assetFails === true ? 'daemon_unavailable' : state.assetFails } : { ok: true, body_projected: projected, asset: { asset_id: ASSET, title: REPORT.title, body, revision: 1, updated_at: new Date(Date.now() - 12 * 60000).toISOString() } }; },
+      assetGet: async args => { log.push(['assetGet', args]); row(args); return state.assetFails ? { ok: false, error: 'asset_not_found' } : { ok: true, body_projected: projected, asset: { asset_id: ASSET, title: REPORT.title, body, revision: 1, updated_at: new Date(Date.now() - 12 * 60000).toISOString() } }; },
       assetCommentsList: async args => { log.push(['assetCommentsList', args]); row(args); if (state.commentsFail) return { ok: false, error: 'asset_comments_unavailable' }; const snapshot = state.comments.slice(); if (hold) { const wait = hold; hold = null; await wait; } return { ok: true, comments: snapshot }; },
       assetCommentAdd: async args => { log.push(['assetCommentAdd', args]); row(args); state.comments.push(comment(`c${++state.seq}`, args.block_id, args.body)); return { ok: true }; },
       assetCommentEdit: async args => { log.push(['assetCommentEdit', args]); row(args); return { ok: true }; },
@@ -195,30 +195,12 @@ test('the report closes when the question is left, sent to Later or answered, on
   assert.equal(later.report.calls.close, 1);
 });
 
-test('a report that did not load shows a ring in the seat, then one Try again that reads it', async t => {
+test('a report that cannot be read says so in the seat', async t => {
   const s = setup(t, { assetFails: true });
   s.$('#card .nq-report-tile').click();
   assert.ok(s.report.host.querySelector('.next-ring'));
-  assert.equal(s.report.host.textContent, '');
-  await until(() => s.report.host.querySelector('.nq-report-state'));
-  assert.equal(s.report.host.textContent, 'Try again');
-  s.backend.state.assetFails = false;
-  s.report.host.querySelector('button.nq-report-state').click();
-  assert.ok(s.report.host.querySelector('.next-ring'));
-  await until(() => block(s, 'b1'));
+  await until(() => s.report.host.querySelector('.nq-report-state')?.textContent === 'asset_not_found');
 });
-
-for (const [code, words] of [['asset_not_found', 'Not available any more'], ['asset_unauthorized', 'No access to this report']]) {
-  test(`${code} says one line on the card and in the seat, without Try again`, async t => {
-    const s = setup(t, { assetFails: code });
-    s.$('#card .nq-report-tile').click();
-    await until(() => s.report.host.querySelector('.nq-report-state'));
-    assert.equal(s.report.host.textContent, words);
-    assert.equal(s.$('#card .nq-report-error-text').textContent, words);
-    assert.equal(s.$('#card .nq-report-retry').hidden, true);
-    assert.equal(s.$('#card .nq-report-submit').disabled, true);
-  });
-}
 
 for (const [what, fails] of [['the report', 'assetFails'], ['its comments', 'commentsFail']]) {
   test(`when ${what} cannot be read, the decision stays disabled and the card shows one Try again that re-reads`, async t => {

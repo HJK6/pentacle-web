@@ -599,7 +599,7 @@ test('Send waits until every picture is read', async t => {
   u.input.value = 'with both'; u.input.dispatchEvent(new u.dom.window.Event('input'));
   pictures.pick('one.png'); pictures.pick('two.png'); await pictures.finish();
   u.send.click(); await flush();
-  assert.equal(u.document.querySelector('[role="alert"]').textContent, '');
+  assert.equal(u.document.querySelector('[role="alert"]').textContent, 'Wait for the images to finish loading before sending.');
   assert.equal(u.calls.length, 0);
   await pictures.finish(); u.send.click();
   await waitFor(() => u.calls.some(call => call.type === 'sendTurn'), 'the message');

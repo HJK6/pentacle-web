@@ -61,7 +61,7 @@ function exactThreadQuestion(reply, requestId, threadId, candidate) {
 }
 
 async function mountThreadPanel(host, { cc, boundary, questionController, resolvedQuestions, reviewAttempts = new Map(), archives, threadDrafts, replaceView, env = host.ownerDocument.defaultView,
-  leadChange = () => ({}),
+  leadChange = () => ({ name: 'A new agent' }),
   icons, initialThreadId, switchFrom, onFullScreen, onNavigate, onBinding, onFiling, onRevoke, onSummary, onQuestion, jumpNativeSource, onSwitch, attachTranscriptScroll, onClose = () => {}, onScopeLost = () => {}, openStore = openThreadIndexedStore, filingsFor, browseStateFor,
   getInventory = () => ({}), subscribeInventory = () => () => {}, recorderOptions, addressedRoute, addressedVoice, addressedScope, addressedConversation, onDelivery, onDeliveryStates = () => {}, cacheFor, ownsCache, readList, markLinks = () => {} } = {}) {
   if (!cc || !boundary || !(await boundary.open())) throw new Error('Threads unavailable');
@@ -685,7 +685,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       if (!disposed) view.open(receipt.id);
       return { ok: true };
     } catch {
-      return { ok: false };
+      return { ok: false, error: 'Try again.' };
     }
   }
   const opening = threadOpeningView({ doc: host.ownerDocument, env, cc, media, namespace, recorderOptions,
@@ -884,10 +884,10 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       subtitle: state.context && !state.denied && selectedAuthorized(state.selected) && lastShow.lead_qualifies === true
         ? modelAndEffort(replaceView?.agent?.(shownLead(lastShow))) : '',
       ...summaryModel(state), hue: markHue, combined,
-      title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error && !state.context ? 'Thread unavailable' : row.title),
+      title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error ? 'Thread unavailable' : row.title),
       history: native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
-      historyError: !!state.error && !!state.context, historyWaiting: !state.started && !state.error && !state.denied,
+      historyError: !!state.error && !combined, historyWaiting: !state.started && !state.error && !state.denied,
       historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
     }), { filingOnly, waiting: state.listWaiting, denied: state.listDenied });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
@@ -953,9 +953,10 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           }
         } });
       const selectedState = session.snapshot();
+      const composerThread = selectedState.error && !selectedState.context ? { ...thread, title: 'Thread unavailable' } : thread;
       const finished = lastShow?.state === 'finished' && selectionRecord && !selectionLocked && boundary.current().verified;
       if (lastShow && (finished || leadsByThread(lastShow))) await placeDraft(threadId, 'thread', shownLead(lastShow)?.stream_id);
-      const mounted = await conversation.composeLedger(hostNode, { thread, outbox, draftQueue, actions, env, pictures: pagePictures(env, namespace, threadId), recorderOptions, confirmationReads, latestRead,
+      const mounted = await conversation.composeLedger(hostNode, { thread: composerThread, outbox, draftQueue, actions, env, pictures: pagePictures(env, namespace, threadId), recorderOptions, confirmationReads, latestRead,
         leadChange: change ? currentChange : null, transcriptHost: addressedVoice,
         recordEnabled: selectionRecord, cc: media, mediaEnabled: selectionRecord && lastShow?.media_protocol === 'thread_media_v1',
         pendingEnabled: selectionRecord || (selectedState.context && lastShow?.pending_protocol === 'composite_v2'),
@@ -1006,11 +1007,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       }
     };
     const reveal = () => void ready.then(activate).catch(() => {
-      if (closed || disposed) return;
-      started = false;
-      const again = host.ownerDocument.createElement('button'); again.type = 'button'; again.textContent = 'Try again';
-      again.onclick = () => { hostNode.replaceChildren(); reveal(); };
-      hostNode.replaceChildren(again);
+      if (!closed && !disposed) hostNode.textContent = 'Thread draft unavailable.';
     });
     reveal();
     const control = { reveal, async dispose() { closed = true; if (activeComposer === control) { activeComposer = null; ledgerBox = null; } await composer?.dispose(); },
@@ -1075,7 +1072,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       } },
     },
     onHistoryPosition: (id, position) => session.rememberPosition(id, position),
-    mountDraftComposer: mountComposer, onOlder: () => { void session.loadOlder(); },
+    mountDraftComposer: mountComposer, composerNote: '', onOlder: () => { void session.loadOlder(); },
     onOrder: scheduleBrowse,
     onSelect: selectThread });
   let notificationKey = '', pendingKey = '';

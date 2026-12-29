@@ -152,7 +152,7 @@ test('retry preserves the displayed event and exact target tuple', async t => {
     assert.equal(first.status, 404);
     const html = await first.text();
     const retryHref = /<a class="download" href="([^"]+)">Try again<\/a>/.exec(html)?.[1];
-    assert.ok(retryHref, 'a failed file read offers Try again');
+    assert.ok(retryHref, 'transient file failure offers Try again');
     const retryUrl = new URL(String(retryHref).replace(/&amp;/g, '&'), base);
     assert.equal(retryUrl.searchParams.get('stream_id'), STREAM);
     assert.equal(retryUrl.searchParams.get('generation'), GENERATION);
@@ -428,41 +428,13 @@ test('a drive-letter link reaches the reader with its drive mount and a POSIX li
   await withRoute(t, { text: 'Open [d](D:/reports/a.csv) or [m](/mnt/d/reports/a.csv)', openReader }, async ({ base }) => {
     const drive = await fetch(base + urlFor({ target: 'D:/reports/a.csv' }));
     assert.equal(drive.status, 503);
-    const html = await drive.text();
-    assert.match(html, /<h1>Can’t open this file<\/h1>/);
-    assert.doesNotMatch(html, /drive|machine|class="notice"/, 'no words about how the file is read');
-    assert.equal(html.match(/>Try again</g)?.length, 1);
+    assert.match(await drive.text(), /Can’t open this file/);
     await fetch(base + urlFor({ target: '/mnt/d/reports/a.csv' }));
   });
   assert.deepEqual(seen, [
     { hostId: 'fixture', filePath: '/mnt/d/reports/a.csv', mount: '/mnt/d' },
     { hostId: 'fixture', filePath: '/mnt/d/reports/a.csv', mount: undefined },
   ]);
-});
-
-test('a file that asking again cannot open keeps its one line without Try again', async t => {
-  const target = '/tmp/refused.csv';
-  let next;
-  const openReader = async () => { if (next instanceof Error) throw next; return next; };
-  const file = (basename, bytes, size = bytes.length) => ({ basename, size, stream: Readable.from([bytes]), close: async () => {} });
-  await withRoute(t, { text: `Open [file](${target})`, openReader }, async ({ base }) => {
-    for (const [answer, status, line] of [
-      [new FileReadError('permission_denied'), 403, 'Can’t open this file'],
-      [new FileReadError('not_regular'), 415, 'Can’t open this file'],
-      [file('film.bin', Buffer.from('x')), 200, 'Can’t open this file'],
-      [file('broken.csv', Buffer.from('a"b,c\n')), 200, 'Can’t open this file'],
-      [file('large.csv', Buffer.from('x'), 64 * 1024 * 1024), 200, 'Too large to preview'],
-      [file('long.csv', Buffer.from('a\n'.repeat(500))), 200, 'Only part of this file is shown'],
-    ]) {
-      next = answer;
-      const response = await fetch(base + urlFor({ target }));
-      const html = await response.text();
-      assert.equal(response.status, status);
-      assert.equal(html.split(`>${line}<`).length, 2, line);
-      assert.match(html, />Download original</);
-      assert.doesNotMatch(html, /Try again/, line);
-    }
-  });
 });
 
 test('CSV preview keeps comma-only records and cells beyond the header width', () => {

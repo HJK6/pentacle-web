@@ -396,8 +396,7 @@ test('a document that is still being read holds the send back', async t => {
   u.dom.window.FileReader.prototype.readAsDataURL = function (file) { start = () => read.call(this, file); };
   await u.select(u.file(['made-up plan body'], 'plan.pdf'));
   u.write('see attached'); u.send.click();
-  assert.equal(u.error, '');
-  assert.equal(u.dom.window.document.querySelector('.next-upload').textContent, 'Uploading');
+  assert.equal(u.error, 'Wait for the files to finish loading before sending.');
   assert.deepEqual([u.chips().length, u.calls.length], [0, 0]);
   start(); await waitFor(() => u.chips().length === 1, 'the document chip');
 });

@@ -170,9 +170,10 @@ root.classList.add('next-shell');
 root.innerHTML = '<div class="version-notice" role="status" hidden></div><div class="next-app"><div class="stage"></div><nav class="rail" aria-label="Navigation"></nav></div>';
 const versionNotice = root.querySelector('.version-notice');
 function renderVersionNotice() {
-  const old = ['app_too_old', 'daemon_too_old'].includes(laneConnection.error);
-  versionNotice.textContent = old ? 'Update Pentacle' : '';
-  versionNotice.hidden = !old;
+  const copy = { app_too_old: 'Update Pentacle',
+    daemon_too_old: 'Update Pentacle' }[laneConnection.error] || '';
+  versionNotice.textContent = copy;
+  versionNotice.hidden = !copy;
 }
 const stage = root.querySelector('.stage'); const rail = root.querySelector('.rail');
 const assistant = node('section', 'pane', stage);
@@ -181,7 +182,6 @@ const assistantHead = node('header', 'assistant-head', assistant);
 assistantHead.dataset.grab = 'assistant';
 const assistantTitle = node('span', '', assistantHead);
 const keepButton = button('Put Assistant on the page', icons.page, 'icon-button assistant-keep');
-keepButton.title = '';
 keepButton.hidden = true;
 assistantHead.append(keepButton);
 const assistantThread = node('div', 'thread', assistant);
@@ -337,7 +337,6 @@ const hostedTitle = node('h1', '', hostedHead);
 const hostedFull = button('Full screen', icons.full, 'icon-button');
 hostedFull.onclick = toggleDashboardFullScreen;
 const hostedClose = button('Close dashboard', icons.close, 'icon-button');
-hostedClose.title = '';
 hostedClose.onclick = closeDashboard;
 hostedHead.append(hostedFull, hostedClose);
 const hostedNotice = node('div', 'hosted-notice', hostedCard);
@@ -419,7 +418,6 @@ const reportHead = node('header', 'report-head', reportCard);
 reportHead.dataset.grab = 'dash';
 const reportTitle = node('h1', '', reportHead);
 const reportClose = button('Close report', icons.close, 'icon-button');
-reportClose.title = '';
 reportClose.onclick = closeDashboard;
 reportHead.append(reportClose);
 const reportBody = node('div', 'report-body slot-asset-layer cosmic', reportCard);
@@ -497,8 +495,10 @@ function revokeThreadPicture(control, id) {
 function leadChange(id, { lead }) {
   const current = sessions().find(row => row.stream_id === lead.stream_id);
   if (current && (current.session_generation !== lead.generation || isClosed(current) || current.closed_at)) return null;
+  const name = current && visibleChats().some(row => row.stream_id === lead.stream_id)
+    && (current.display_name || current.title);
   const draft = drafts.get(threadDraftKey(id));
-  return { text: draft?.text || '',
+  return { name: name && name !== lead.stream_id ? name : 'A new agent', text: draft?.text || '',
     restored() { if (draft) { draft.text = ''; draft.version++; draft.save?.(); } } };
 }
 // The draft of a thread belongs to the thread. The panel keeps it on this device.
@@ -717,14 +717,16 @@ function cancelAddress() {
   clearAddress(); mountAssistantComposer(assistantSession()?.stream_id);
   assistantComposerControl?.focus();
 }
+const ADDRESS_LOST = 'Thread unavailable';
 function refuseAddress(address) {
   if (addressedThread !== address || address.refused) return;
   address.refused = true;
   address.dispose?.();
   address.root.querySelector('.assistant-thread-address-heading span').textContent = 'Thread unavailable';
-  if (address.messageId) return;
+  if (address.messageId) { showAddressNotice(ADDRESS_LOST); return; }
   address.editor.replaceChildren();
   address.voice.replaceChildren();
+  address.editor.textContent = ADDRESS_LOST;
   if (currentPicture?.addressed === address) closeDashboard();
 }
 function addressHeading(label) {
@@ -754,7 +756,7 @@ function setListCurrent(current) {
   }
   if (!current) return;
   for (const resolve of listWaiters.splice(0)) resolve();
-  if (addressText === NOT_CONNECTED) showAddressNotice();
+  if (addressText === NOT_CONNECTED) showAddressNotice(addressedThread?.refused ? ADDRESS_LOST : '');
 }
 const freshList = () => listCurrent ? Promise.resolve() : new Promise(resolve => { listWaiters.push(resolve); });
 function addressHomeReply(label, messageId) {
@@ -1148,11 +1150,11 @@ async function jumpAssistantQuote(key) {
   if (assistantQuote !== saved) return;
   if (!current()) { clearAssistantQuote(); return; }
   if (!row) {
-    assistantQuoteBack.hidden = false; return;
+    assistantQuoteBack.textContent = 'Back'; assistantQuoteBack.hidden = false; return;
   }
   saved.row = row; row.classList.add('thread-source-highlight');
   row.scrollIntoView?.({ block: 'center' });
-  assistantQuoteBack.hidden = false;
+  assistantQuoteBack.textContent = 'Back'; assistantQuoteBack.hidden = false;
 }
 function copyChatText(copy) {
   void navigator.clipboard.writeText(copy.dataset.copyText || '');
@@ -1366,7 +1368,7 @@ function render() {
   assistantTitle.textContent = assistantName;
   const assistantAction = state.layout.overlay ? `Put ${assistantName} on the page` : state.layout.solo === 'assistant' ? 'Leave full screen' : 'Full screen';
   keepButton.setAttribute('aria-label', assistantAction);
-  keepButton.title = state.layout.overlay ? '' : assistantAction;
+  keepButton.title = assistantAction;
   keepButton.innerHTML = state.layout.overlay ? icons.page : state.layout.solo === 'assistant' ? icons.unfull : icons.full;
   for (const card of Object.values(cards)) card.render();
   paintChatStatus();
@@ -1400,7 +1402,7 @@ function syncLayout(admitted = null) {
   keepButton.hidden = !overlay && (innerWidth < layout.PHONE_WIDTH || !visible.assistant || (!state.layout.solo && !visible.cards.some(key => key !== 'lanes')));
   const assistantName = assistantTitle.textContent || 'Assistant';
   const assistantAction = overlay ? `Put ${assistantName} on the page` : state.layout.solo === 'assistant' ? 'Leave full screen' : 'Full screen';
-  keepButton.setAttribute('aria-label', assistantAction); keepButton.title = overlay ? '' : assistantAction;
+  keepButton.setAttribute('aria-label', assistantAction); keepButton.title = assistantAction;
   keepButton.innerHTML = overlay ? icons.page : state.layout.solo === 'assistant' ? icons.unfull : icons.full;
   for (const [key, card] of Object.entries(cards)) if (card.id !== (key === seat ? stream : state.layout[key])) card.saveHistory();
   layingOut = true;
@@ -1658,8 +1660,6 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
   const body = node('div', 'thread threads-history', frame);
   const older = node('button', 'threads-older', body);
   older.hidden = true;
-  const wait = loadingRing(document, 'Loading messages');
-  wait.hidden = true; body.append(wait);
   const transcript = node('div', 'thread-inner', body);
   const entries = new Map();
   const markers = promiseMarkers(cc, window);
@@ -1703,7 +1703,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
     images.hydrate(transcript);
     markLinks(transcript);
     markers.showHistory(transcript, 'home', streamId, rows);
-    if (!rows.length && (anchorKey === null || boundary?.state === 'finished')) chatFor(transcript).clear();
+    if (!rows.length && (anchorKey === null || boundary?.state === 'finished')) chatFor(transcript).clear('');
   }
   const reader = { streamId, transcript, refresh, checkScope, close: () => { entries.clear(); if (dialog.open) dialog.close(); } };
   earlierAssistantReader = reader;
@@ -1730,7 +1730,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
   async function load() {
     if (!dialog.open || loading || boundary?.state === 'finished' || anchorKey === null) return;
     loading = true;
-    older.disabled = true; wait.hidden = false;
+    older.disabled = true;
     const cursor = boundary?.cursor;
     const first = !cursor;
     try {
@@ -1767,7 +1767,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
       if (earlierAssistantReader === reader) reader.close();
     } finally {
       loading = false;
-      older.disabled = false; wait.hidden = true;
+      older.disabled = false;
     }
   }
   older.onclick = () => void load();
@@ -1952,6 +1952,18 @@ for (const dashboard of [designCard, hostedCard, reportCard]) {
   dashboard.addEventListener('focusin', () => { state.layout = layout.markUsed(state.layout, 'dash'); });
 }
 const theme = readSetting('pentacle.next.theme'); if (['dark','light','cosmic'].includes(theme)) document.documentElement.dataset.theme = theme;
+function laterMessageState(id) {
+  const { optimisticSends, events } = store.getState();
+  const row = optimisticSends?.[id];
+  if (['acked', 'echoed', 'reconciled'].includes(row?.status)) return { status: 'sent' };
+  // The committed assistant USER can replace the send row while retaining its local display identity.
+  if (!row && events.some(event => event.kind === 'USER' && event.optimistic_id === id
+    && (event.client_origin !== true || (event.raw?.assistant_composite === true
+      && event.receiptDirectMatch === true && Number.isFinite(event.correlatedDaemonSeq))))) {
+    return { status: 'sent' };
+  }
+  return { status: row?.status, error: row?.failure_reason };
+}
 
 // The Design beside a review card: the card opens it, steps it and closes it through these.
 const questionDesign = {
@@ -1987,6 +1999,24 @@ const questionReport = {
 };
 questionsControl = createQuestions({ document, cc, buildId: config.buildId, laneReads, renderLaneIcon, storage, design: questionDesign, report: questionReport, recorderOptions: microphone.recorderOptions,
   notificationStore: questionNotifications,
+  threadHome: () => assistantSession()?.capabilities?.thread_home_v2 === true, openThreads,
+  protectedHome: () => assistantSession()?.capabilities?.protected_home_v1 === true,
+  openHomeDiscussion: message => {
+    const session = assistantSession();
+    if (!session) return;
+    if (assistant.hidden) showAssistant();
+    mountAssistantComposer(session.stream_id);
+    // Words under a label are a reply to its thread. A question's text is not one.
+    if (addressedThread?.messageId) {
+      if (!assistantComposerControl.isClear()) { showAddressNotice('Finish or cancel the thread reply first.'); return false; }
+      clearAddress();
+    }
+    const prior = drafts.get(session.stream_id)?.text;
+    assistantComposerControl?.setText([prior, message].filter(Boolean).join('\n\n'));
+    assistantComposerControl?.focus();
+  },
+  sendLaterMessage: message => { const assistant = assistantSession(); return assistant ? store.sendTurn(assistant.stream_id, message) : ''; },
+  retryLaterMessage: id => store.retryOptimisticSend(id), laterMessageState,
  getInventory: () => laneInventory, getNotifications: () => questionNotifications.values(), getSessions: sessions, retryQuestionIdentity: () => questionNotifications.refreshIdentities(), questionReadFailed: () => questionNotifications.readFailed(),
   onOpenSpec: (specId, placement) => { closePopover(); if (placement?.laneId) { openLaneTarget(placement.laneId, placement.goalId); lanesControl?.openSpec(placement.laneId, placement.goalId, specId); } },
   onOpenChat: streamId => { closePopover(); openChat(streamId); } });

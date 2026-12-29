@@ -142,7 +142,6 @@ function createUpdatesVisit(feed, laneId, onChange, carried = null) {
         changed();
       }, () => {}).finally(() => { paging = false; });
     },
-    retry() { if (alive && visit.state === 'error') { visit.state = 'loading'; changed(); read(); } },
     hold() { onScreen = false; },
     show() { onScreen = true; sendSeen(); },
     forgo() { marking = false; owed = null; },
@@ -158,7 +157,7 @@ function createUpdatesVisit(feed, laneId, onChange, carried = null) {
       if (alive && seen.type === 'work_lanes.updates.seen.ok') { mark = seen.mark; changed(); }
     }, () => {});
   }
-  const read = () => feed.read({ type: 'work_lanes.updates', ...scope, limit: PAGE }).then(page => {
+  feed.read({ type: 'work_lanes.updates', ...scope, limit: PAGE }).then(page => {
     if (!alive) return undefined;
     if (page.type !== 'work_lanes.updates.ok') { visit.state = 'error'; changed(); return undefined; }
     visit.rows = page.rows; next = page.next; visit.hasMore = next !== null; visit.opened = page.new_total; visit.state = 'ready';
@@ -166,7 +165,6 @@ function createUpdatesVisit(feed, laneId, onChange, carried = null) {
     if (marking) owed = page.head;
     return sendSeen();
   }, () => { if (alive) { visit.state = 'error'; changed(); } });
-  read();
   return visit;
 }
 
@@ -258,10 +256,9 @@ function drawHeading(doc, parent, count) {
 
 /**
  * The newest update and the way into the rest: one button with a faint fill and the arrow on its right edge. The line
- * inside opens nothing of its own. Without an update there is no tile. `id` is `updates-tile-all` on home and `updates-tile-<lane id>` on a lane.
+ * inside opens nothing of its own. `id` is `updates-tile-all` on home and `updates-tile-<lane id>` on a lane.
  */
 function drawUpdatesTile(doc, parent, { id, laneId = null, count = 0, row = null, sub = null, now }) {
-  if (!row) return null;
   const tile = el(doc, 'button', 'next-lanes-updates-tile', parent, id);
   tile.type = 'button';
   tile.dataset.lanesAction = 'open-updates';
@@ -270,7 +267,8 @@ function drawUpdatesTile(doc, parent, { id, laneId = null, count = 0, row = null
   el(doc, 'span', 'next-lanes-updates-fill', tile, `${id}-fill`).setAttribute('aria-hidden', 'true');
   const main = el(doc, 'span', 'next-lanes-updates-tile-main', tile);
   drawHeading(doc, main, count);
-  drawUpdateRow(doc, main, row, { fresh: row.seen_mark === null, sub, when: updateWhen(row.ts, now), inert: true });
+  if (row) drawUpdateRow(doc, main, row, { fresh: row.seen_mark === null, sub, when: updateWhen(row.ts, now), inert: true });
+  else el(doc, 'span', 'next-lanes-updates-empty', main, `${id}-empty`).textContent = 'No updates yet.';
   svg(doc, tile, 15, '0 0 24 24', [['path', { d: 'M9 6l6 6-6 6', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]])
     .setAttribute('class', 'next-lanes-updates-chevron');
   return tile;
@@ -294,13 +292,10 @@ function drawUpdatesList(doc, body, visit, { laneId = null, laneOpen = () => tru
   if (!list) list = el(doc, 'div', 'next-lanes-updates-list', body);
   list.dataset.testid = testid;
   list.replaceChildren();
-  if (!visit) drawLoading(doc, list, 'updates-unavailable', 'Waiting for connection');
-  else if (visit.state === 'loading') drawLoading(doc, list, 'updates-loading', 'Loading updates');
-  else if (visit.state === 'error') {
-    const again = el(doc, 'button', 'next-lanes-retry-line', list, 'updates-error');
-    again.type = 'button'; again.textContent = 'Try again';
-    again.addEventListener('click', () => visit.retry());
-  }
+  if (!visit) {
+    el(doc, 'p', 'next-lanes-updates-note', list, 'updates-unavailable').textContent = 'Updates are unavailable right now.';
+  } else if (visit.state === 'loading') drawLoading(doc, list, 'updates-loading', 'Loading updates');
+  else if (visit.state === 'error') el(doc, 'p', 'next-lanes-updates-note', list, 'updates-error').textContent = 'Updates are unavailable right now.';
   else if (!visit.rows.length) el(doc, 'p', 'next-lanes-updates-note', list, 'updates-empty').textContent = 'No updates yet.';
   else {
     const target = row => !laneOpen(row.lane_id) ? null

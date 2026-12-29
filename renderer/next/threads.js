@@ -15,7 +15,7 @@ const setLaneHue = typeof module !== 'undefined' ? require('./thread_filing').se
 
 // This view consumes already-authorized thread data supplied by its owner. It
 // deliberately has no transport: list/show do not establish a writable route.
-function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, opening, summaryActions = {}, browseState = {}, onHistoryPosition, replaceView } = {}) {
+function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, composerNote, opening, summaryActions = {}, browseState = {}, onHistoryPosition, replaceView } = {}) {
   const doc = root.ownerDocument;
   const hostClass = root.className || '';
   const rowIds = new WeakMap(), groupKeys = new WeakMap();
@@ -292,6 +292,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     if (thread.historyRevoked) { compose.hidden = true; return; }
     if (typeof mountDraftComposer === 'function') {
       composer = mountDraftComposer(compose, thread, composerDrafts, historyChat);
+      const note = composerNote === undefined ? '' : composerNote;
+      if (note) compose.append(el('span', 'threads-compose-note', note));
       return;
     }
     composer = historyChat.compose({ host: compose, streamId: '', draftKey: `thread:${thread.id}`, drafts: composerDrafts,

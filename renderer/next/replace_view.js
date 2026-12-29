@@ -2,7 +2,7 @@
 const { mountNewChatForm } = require('./new_chat');
 const { createDictation } = require('./question_dictation');
 const { loadingRing } = require('./chat_status');
-const { STALE_CATALOG, agentName, startFailed } = require('./thread_replace');
+const { agentName } = require('./thread_replace');
 
 const SWAP = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5v5h-5"/><path d="M18.4 15a7 7 0 1 1-.5-7.2L19 10"/></svg>';
 
@@ -34,27 +34,18 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
   const label = make('span', 'thread-replace-label'); label.setAttribute('role', 'status');
   const time = make('span', 'next-working-time'); time.setAttribute('aria-hidden', 'true');
   const again = make('button', 'thread-replace-again'); again.textContent = 'Try again';
-  const dismiss = make('button', 'thread-replace-dismiss', 'Cancel handoff'); dismiss.textContent = '×'; dismiss.removeAttribute('title');
+  const dismiss = make('button', 'thread-replace-dismiss', 'Cancel handoff'); dismiss.textContent = '×';
   row.append(ring, label, time, again, dismiss);
   composer.before(row);
   let model = null, timer = null, modal = null;
-  again.onclick = async () => {
-    const source = model;
-    if (await source?.retry() !== STALE_CATALOG) return;
-    const version = await catalogVersion().catch(() => '');
-    if (version && model?.id === source.id && model.op?.id === source.op.id) void model.retry(version);
-  };
+  again.onclick = () => void model?.retry();
   dismiss.onclick = () => void model?.dismiss();
 
-  async function catalogVersion() {
-    const { catalog } = await choices();
-    return (catalog?.catalog || catalog)?.catalog_version;
-  }
   function sentence({ state, name }) {
-    if (state === 'running') return name ? 'Starting ' + name : 'Starting';
+    if (state === 'running') return 'Starting ' + (name || 'a new agent');
     if (state === 'desk') return 'Change not finished';
     const lead = agent(model.lead), here = lead?.alive && agentName(lead.model);
-    return startFailed(name) + (here ? ` ${here} is still here.` : '');
+    return `${name || 'The new agent'} couldn’t start.` + (here ? ` ${here} is still here.` : '');
   }
   function paint() {
     env.clearTimeout(timer);
@@ -63,7 +54,7 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
     card.classList.toggle('thread-replacing', shown);
     button.hidden = !model || !visible(); button.disabled = !model?.canStart;
     if (!shown) return;
-    const running = op.state === 'running', words = sentence(op);
+    const running = op.state === 'running', words = model.notice || sentence(op);
     if (label.textContent !== words) label.textContent = words;
     ring.hidden = time.hidden = !running;
     again.hidden = !failed || !op.target; dismiss.hidden = !failed;
@@ -85,7 +76,7 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
     const source = model, dialog = make('dialog', 'thread-replace-picker');
     dialog.setAttribute('aria-label', 'Swap model');
     const x = make('button', 'icon-button thread-replace-close', 'Close'); x.textContent = '×'; x.onclick = () => close();
-    const body = make('div', 'thread-replace-body');
+    const body = make('div', 'thread-replace-body'); body.append(loadingRing(doc, 'Loading models…'));
     dialog.append(x, body);
     card.append(dialog);
     const own = modal = { dialog, id: source.id, lead: source.lead };
@@ -97,10 +88,6 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
       if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) close();
     });
     dialog.showModal();
-    await fill(source, own, body);
-  }
-  async function fill(source, own, body) {
-    body.replaceChildren(loadingRing(doc, 'Loading models…'));
     try {
       const options = await choices();
       if (modal !== own) return;
@@ -110,22 +97,13 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
         replace: { from, name: agentName, prompt: { value: prompts.get(source.id), onDraft: value => prompts.set(source.id, value),
           dictation: createDictation({ env, cc: media, recorderOptions }) } },
         async spawn(choice) {
-          // The models changed since the picker opened: the same choice again needs their current version.
-          if (own.staleCatalog) {
-            own.catalogVersion = await catalogVersion();
-            own.staleCatalog = false;
-          }
-          try { await source.start(own.catalogVersion ? { ...choice, catalogVersion: own.catalogVersion } : choice); }
-          catch (error) { own.staleCatalog = !!error.staleCatalog; throw error; }
+          await source.start(choice);
           prompts.delete(source.id);
           return { ok: true };
         },
         onAdmitted() { if (modal === own) close(); } });
-    } catch {
-      if (modal !== own) return;
-      const again = make('button', ''); again.textContent = 'Try again';
-      again.onclick = () => { void fill(source, own, body); };
-      body.replaceChildren(again);
+    } catch (error) {
+      if (modal === own) body.textContent = error?.message || 'Unable to load models';
     }
   }
   button.onclick = event => { event.stopPropagation(); void open(); };

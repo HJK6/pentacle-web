@@ -282,11 +282,11 @@ function mountChat(host, conversation = {}) {
   }
   const paintFacts = () => paintSourceLines(host, paintedSummary, ledgerRow, ledgerWords, paintedHue);
   function ledgerNote(thread) {
-    const again = thread.historyError || thread.retryHistory;
-    const note = thread.historyWaiting ? '<div class="next-history-note" role="status" aria-label="Loading messages"><i class="next-ring" aria-hidden="true"></i></div>' : '';
-    const label = again ? 'Try again' : 'Show earlier messages';
+    const note = thread.historyError ? '<div class="next-history-note threads-entry-label" role="status">History unavailable.</div>'
+      : thread.historyWaiting ? '<div class="next-history-note" role="status" aria-label="Loading messages"><i class="next-ring" aria-hidden="true"></i></div>' : '';
+    const label = thread.retryHistory ? 'Try again' : 'Show earlier messages';
     const older = '<button type="button" class="next-history-earlier threads-older" data-chat-control-key="older"'
-      + (!thread.hasOlder && !again ? ' hidden' : '') + (thread.loadingOlder ? ' disabled' : '') + '>' + label + '</button>';
+      + (!thread.hasOlder && !thread.retryHistory ? ' hidden' : '') + (thread.loadingOlder ? ' disabled' : '') + '>' + label + '</button>';
     return older + note;
   }
   let ledgerThread = null;
@@ -540,9 +540,9 @@ function createChatWindow({ source, actions, extras, env }) {
   }
   // The line above the messages: why there are none yet, or the way to earlier ones.
   function historyNote(id, detail, status, thread) {
-    if (status.message && !status.retry)
-      return `<div class="next-history-note" role="status" aria-label="${status.message}"><i class="next-ring" aria-hidden="true"></i></div>`;
-    if (status.message) return `<div class="next-history-note" role="status">${status.message === 'No messages yet.' ? status.message : ''}<button type="button" class="next-history-retry">Try again</button></div>`;
+    if (status.message) return status.retry
+      ? `<div class="next-history-note" role="status">${status.message}<button type="button" class="next-history-retry">Try again</button></div>`
+      : `<div class="next-history-note" role="status" aria-label="${status.message}"><i class="next-ring" aria-hidden="true"></i></div>`;
     if (!(detail?.remainingCount > 0) && !historyReads.hasOlder(id) && !thread?.hasOlder) {
       return thread?.retryHistory && !thread.loadingOlder
         ? '<button type="button" class="next-history-earlier">Try again</button>' : '';

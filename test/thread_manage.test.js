@@ -90,12 +90,8 @@ test('Rename saves once and the title stays after the thread is read again', asy
   assert.equal(s.host.querySelector('.next-chat-title').textContent, 'Garden plan');
   s.answers.push('thread_lead_handoff_in_flight');
   await s.rename('Second plan');
-  assert.equal(s.notice(), 'Not renamedTry again');
-  s.again().click();
-  await s.settle();
-  assert.equal(s.sent.at(-1).title, 'Second plan');
-  assert.equal(s.host.querySelector('.next-chat-title').textContent, 'Second plan');
-  assert.equal(s.notice(), null);
+  assert.equal(s.notice(), 'Not renamed');
+  assert.equal(s.again(), undefined, 'only Delete has Try again');
 });
 
 test('Delete names the revision and agent, then leaves the thread', async t => {

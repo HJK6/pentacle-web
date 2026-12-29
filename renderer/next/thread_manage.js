@@ -10,16 +10,16 @@ const FIRST = {
   thread_report_pending: 'Review the open report first',
   thread_accountable_lane_open: 'Work is still open',
 };
-// A notice is { text, again }: `again(item, ask)` repeats the new name, or asks before Delete. Every Delete has its own yes.
+// A notice is { text, again }: `again(item, ask)` asks before Delete. Every Delete has its own yes.
 // Without a code nobody knows whether it changed, so only Try again stands there.
 function notDeleted(code) {
   if (FIRST[code]) return { text: FIRST[code] };
   if (code === NO_OFFER) return { text: 'Not deleted' };
   return { text: code ? 'Not deleted' : '', again: (_item, ask) => ask() };
 }
-function notRenamed(code, title) {
+function notRenamed(code) {
   if (code === 'thread_title_invalid') return { text: 'Use a name on one line' };
-  return { text: code ? 'Not renamed' : '', again: item => item.rename(title) };
+  return { text: code ? 'Not renamed' : 'Try again.' };
 }
 
 function canArchive(show) {
@@ -84,7 +84,7 @@ function createThreadManage({ cc, namespace, nextId, archives = new Map(), onCha
     rename: (id, title) => run(id, { title }, async () => {
       await sendChange(cc, namespace, { type: RENAME, thread_id: id, request_id: nextId(), title });
       await onRenamed(id);
-    }, code => notRenamed(code, title)),
+    }, notRenamed),
     archive: (id, lead) => run(id, {}, async () => { await archive(id, lead); await onArchived(id); }, notDeleted),
   };
 }

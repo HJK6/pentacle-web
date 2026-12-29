@@ -15,6 +15,8 @@ const VOICE_SAMPLE_MS = 70;
 const HIDDEN_START = 'Recording did not start';
 const VOICE_VISIBLE_BARS = 110;
 const VOICE_BUBBLE_BARS = 22;
+const IMAGES_LOADING = 'Wait for the images to finish loading before sending.';
+const FILES_LOADING = 'Wait for the files to finish loading before sending.';
 
 let captureOwner = null;
 let voiceRequest = 0;
@@ -218,7 +220,9 @@ function mountComposer({
       || voicePhase === 'sending' || voicePhase === 'cancelling'
       || !env.isSecureContext || typeof env.navigator?.mediaDevices?.getUserMedia !== 'function';
     if (!scoped) sendButton.disabled = draftOnly || sendPending || !!draft.waits;
-    upload.textContent = draft.waits && (hasText || hasAttachments) ? 'Sending' : uploading || pictures.reading() ? 'Uploading' : '';
+    const warn = draft.warnOnReload && pictures.items.some(item => !item.saved);
+    upload.textContent = draft.waits && (hasText || hasAttachments) ? 'Sending'
+      : warn ? 'Reloading during upload will lose this message.' : uploading ? 'Uploading' : '';
     upload.hidden = !upload.textContent;
   }
 
@@ -292,8 +296,8 @@ function mountComposer({
       checkAccount(own);
       if (documents.isDocument(item)) { uploaded.push(await documents.uploadDocument(cc, item)); continue; }
       if (typeof cc?.chatUploadBlob !== 'function') throw new Error(NOT_SENT);
-      const result = await cc.chatUploadBlob({ dataBase64: item.dataBase64, sizeHintBytes: item.bytes }).catch(() => null);
-      if (!result?.ok || !result.blob_sha) throw new Error(NOT_SENT);
+      const result = await cc.chatUploadBlob({ dataBase64: item.dataBase64, sizeHintBytes: item.bytes });
+      if (!result?.ok || !result.blob_sha) throw new Error(result?.error || NOT_SENT);
       const key = String(result.blob_sha).toLowerCase();
       uploaded.push({
         key, mime: item.mime, width: item.width, height: item.height,
@@ -307,7 +311,7 @@ function mountComposer({
     if (disposed || draftOnly) return;
     if (scoped) {
       if (sendButton.disabled || sendPending) return;
-      if (pictures.reading()) return;
+      if (pictures.reading()) { setError(IMAGES_LOADING); return; }
       if (!pictures.items.length) {
         if (input.value.trim()) await submitText(input.value);
         return;
@@ -323,15 +327,18 @@ function mountComposer({
         if (disposed || version !== draft.version || images.some(item => !pictures.items.includes(item))) throw new Error(DRAFT_CHANGED);
         const saved = await submitMedia(input.value, { attachments }, undefined,
           message => pictures.carry(images, message), release);
-        if (!saved) return; // The thread has said so itself.
-      } catch {
-        setError(NOT_SENT);
+        if (!saved) throw new Error(NOT_SENT);
+      } catch (reason) {
+        setError(reason.message || NOT_SENT);
       } finally { release(); sendPending = false; }
       return;
     }
     const stream = currentStreamId();
     const literal = input.value;
-    if (pictures.reading()) return;
+    if (!sendPending && pictures.reading()) {
+      setError(pictures.items.some(item => item.reading && documents.isDocument(item)) ? FILES_LOADING : IMAGES_LOADING);
+      return;
+    }
     const attachments = pictures.items.slice(), own = draft;
     const refuse = message => own === draft ? setError(message) : own.pictures.say(message);
     if (sendPending || draft.waits || (!literal.trim() && !attachments.length)) return;
@@ -398,7 +405,7 @@ function mountComposer({
       }
     } catch (reason) {
       kept?.failed();
-      refuse(reason instanceof Error ? reason.message : NOT_SENT);
+      refuse(reason instanceof Error ? reason.message : String(reason || NOT_SENT));
     } finally {
       if (!handedOff) finish();
     }
@@ -540,7 +547,7 @@ function mountComposer({
     if (state.status === 'failed') {
       const detail = document.createElement('span');
       detail.className = 'next-voice-error';
-      detail.textContent = state.error || '';
+      detail.textContent = state.error || NOT_SENT;
       const retry = makeButton(document, 'next-voice-retry', 'Retry voice message', 'nextVoiceRetry');
       retry.textContent = 'Retry';
       retry.addEventListener('click', () => { if (!pendingReply || pendingReply.connected()) void pendingTake?.run(); });
@@ -713,7 +720,8 @@ function mountComposer({
       });
       voicePhase = 'sending';
       micButton.disabled = true;
-      if (reply && (reply.refused || !reply.connected())) { renderPendingBubble({ ...pending, status: 'failed' }, interrupted); return; }
+      const held = reply && (reply.refused ? NOT_SENT : reply.connected() ? '' : NOT_SENT);
+      if (held) { renderPendingBubble({ ...pending, status: 'failed', error: held }, interrupted); return; }
       await pendingTake.run();
       const result = pendingTake?.snapshot?.();
       if (result?.status === 'failed') renderPendingBubble(result, interrupted);
@@ -798,10 +806,6 @@ function mountComposer({
     if (remove && attachmentTray.contains(remove)) removeAttachment(remove.dataset.attachmentId || '');
   });
   on(micButton, 'click', () => { void startVoice(); });
-  // Without a store for this account an upload is lost with the page, so the browser asks first.
-  on(document.defaultView, 'beforeunload', event => {
-    if (draft.warnOnReload && pictures.items.some(item => !item.saved)) event.preventDefault();
-  });
 
   renderAttachments();
   fitInput();

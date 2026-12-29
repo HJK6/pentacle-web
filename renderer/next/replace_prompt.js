@@ -17,7 +17,7 @@ function mountReplacePrompt(doc, { value = '', onDraft = () => {}, dictation }, 
   let take = null, busy = false, disabled = false, disposed = false;
   function paint() {
     const label = take ? 'Finish dictation' : 'Dictate prompt';
-    mic.setAttribute('aria-label', label);
+    mic.title = label; mic.setAttribute('aria-label', label);
     mic.innerHTML = take ? DONE : MIC;
     mic.classList.toggle('active', !!take);
     mic.disabled = disabled || busy || !dictation?.supported();

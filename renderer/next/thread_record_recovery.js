@@ -1,7 +1,6 @@
 'use strict';
 
 const { mountDeliveryRow } = require('./delivery_controls');
-const { NOT_SENT } = require('./draft_claim');
 const { threadRecordPresentation } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
 
 // Local delivery and remote work are independent. Pending pages include
@@ -21,7 +20,7 @@ function createThreadRecordRecovery({ host, threadId, records, actions, readable
       const id = intent.request_id;
       const presentation = threadRecordPresentation(state);
       if (presentation.state === 'draft') {
-        mountDeliveryRow(host, { text: intent.input || 'Image', heading: NOT_SENT, label: 'Resume', action: () => resume(intent) });
+        mountDeliveryRow(host, { text: 'Draft · ' + (intent.input || 'Image'), label: 'Resume', action: () => resume(intent) });
         continue;
       }
       if (presentation.working) working.add(id);

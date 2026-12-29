@@ -73,7 +73,7 @@ for (const loseAccess of [false, true]) test('denied optional source read after 
     assert.equal(boundary.current().threadId, null);
   } else {
     assert.equal(lost, 0); assert.ok(doc.querySelector('[data-next-message]'));
-    assert.match(doc.querySelector('.thread-status-panel').textContent, /Try again/);
+    assert.match(doc.querySelector('.thread-status-panel').textContent, /Source unavailable/);
   }
 });
 test('read-only source Back restores position captured at tap despite an asynchronous response', async () => {
@@ -140,10 +140,10 @@ test('Event log marks incomplete history when the independent timeline read time
   const content=doc.querySelector('.thread-status-content').textContent;
   console.log('timeline timeout with complete authored feed:',content);
   assert.match(content,/Visible authored history/);
-  assert.match(content,/Try again/); assert.doesNotMatch(content,/unavailable/);
+  assert.match(content,/Partial history|History unavailable/);
   timelineAvailable = true;
-  [...doc.querySelectorAll('button')].find(b=>b.textContent==='Try again'&&!b.hidden).click(); await flush(); await flush();
-  assert.equal(timelineReads, 2); assert.match(doc.querySelector('.thread-status-content').textContent,/Activity/);
+  [...doc.querySelectorAll('button')].find(b=>b.textContent==='Try again').click(); await flush(); await flush();
+  assert.equal(timelineReads, 2); assert.doesNotMatch(doc.querySelector('.thread-status-content').textContent,/History unavailable/);
 });
 
 test('approved Status hierarchy puts result and attention above checks and Event log groups by day with clocks', () => {

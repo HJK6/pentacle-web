@@ -236,20 +236,13 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     options.update();
   }
 
-  function tryAgain(action) {
-    const again = newChatMount.ownerDocument.createElement('button');
-    again.type = 'button'; again.className = 'next-history-earlier'; again.textContent = 'Try again';
-    again.addEventListener('click', () => void action());
-    return again;
-  }
-
   function startTerminal() {
     const pending = openTerminal(session());
     const generation = terminalGeneration;
-    void pending.catch(() => {
+    void pending.catch(error => {
       if (generation !== terminalGeneration) return;
       disposeTerminal();
-      if (mode === 'terminal' && !card.hidden) terminalMount.replaceChildren(tryAgain(startTerminal));
+      if (mode === 'terminal' && !card.hidden) terminalMount.textContent = error.message || 'Unable to open terminal';
     });
   }
 
@@ -283,7 +276,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     try {
       const response = await catalogLoader.load({ refresh: true });
       if (generation !== selection) return;
-      if (!response?.ok) throw new Error('Unable to load models');
+      if (!response?.ok) throw new Error(response?.error || 'Unable to load models');
       const hosts = Array.isArray(config.hostIds) && config.hostIds.length ? config.hostIds : ['local'];
       newChatControl = mountNewChatForm(newChatMount, {
         catalog: response.catalog, machineOptions: hosts.map(id => ({ id, label: hostPresentation.hostLabel(config, id) })),
@@ -292,8 +285,8 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
         store: thread ? null : store,
         onStarted: ({ streamId, session }) => { if (generation === selection) onStarted(key, streamId, session); },
       });
-    } catch {
-      if (generation === selection) newChatMount.replaceChildren(tryAgain(() => paintNewChat(generation)));
+    } catch (error) {
+      if (generation === selection) newChatMount.textContent = error.message || 'Unable to load models';
     }
   }
 

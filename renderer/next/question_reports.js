@@ -4,27 +4,35 @@ const { loadingRing } = require('./chat_status');
 const { createReportReview } = require('./report_review');
 const { renderReport, updateComments } = require('../report_render');
 
-// What the card says about a refusal. The code itself goes to the console only.
-const GONE = 'Not available any more';
-const NO_ACCESS = 'No access to this report';
 const refusals = {
-  asset_not_found: GONE,
-  report_card_missing: GONE,
-  report_stale: GONE,
-  comment_anchor_invalid: GONE,
-  comment_not_found: GONE,
-  asset_unauthorized: NO_ACCESS,
-  review_operator_only: NO_ACCESS,
+  asset_invalid: 'Not saved. Try again.',
+  asset_body_too_large: 'Not saved. Try again.',
+  report_projection_too_large: 'Not saved. Try again.',
+  report_schema_off: 'Not saved. Try again.',
+  report_schema_downgrade: 'Not saved. Try again.',
+  report_producer_immutable: 'Not saved. Try again.',
+  report_changed_unmarked: 'Not saved. Try again.',
+  asset_not_found: 'Not available any more',
+  asset_unauthorized: 'No access to this report',
+  asset_spec_ambiguous: 'Not saved. Try again.',
+  report_version_1: 'Not saved. Try again.',
+  review_operator_only: 'No access to this report',
   report_needs_new_client: 'Update Pentacle to review',
+  report_stale: 'Not available any more',
+  report_card_missing: 'Not available any more',
+  comment_anchor_invalid: 'Not available any more',
+  comment_parent_invalid: 'Not saved',
+  comment_id_taken: 'Not saved',
+  comment_not_found: 'Not available any more',
+  comment_not_yours: 'Not saved',
+  comment_sent: 'Not saved',
+  accept_sent: 'Not saved',
+  comment_unsent: 'Not saved',
+  report_nothing_unsent: 'Not saved',
+  submit_id_conflict: 'Not saved',
+  report_unsent_pending: 'Not saved',
+  report_card_open: 'Not saved. Try again.',
 };
-// The same press again is refused again.
-for (const code of ['comment_parent_invalid', 'comment_id_taken', 'comment_not_yours', 'comment_sent', 'comment_unsent', 'accept_sent',
-  'report_nothing_unsent', 'submit_id_conflict', 'report_unsent_pending']) refusals[code] = 'Not saved';
-// The host spells a refusal that carries only its code with spaces.
-function refusal(code) {
-  const key = String(code || '').replaceAll(' ', '_');
-  return Object.hasOwn(refusals, key) ? refusals[key] : '';
-}
 
 // The legacy renderer handles unsupported schemas and displays malformed payloads as-is.
 function versionTwoBody(body) {
@@ -53,7 +61,7 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
     const publication = publicationKey(report);
     let entry = rows.get(publication);
     if (!entry) {
-      entry = { key, report, asset: null, comments: [], unresolved: null, failed: false, error: '', failures: { report: null, review: null, comments: null }, loading: null };
+      entry = { key, report, asset: null, comments: [], unresolved: null, error: '', failed: '', failures: { report: '', review: '', comments: '' }, loading: null };
       rows.set(publication, entry);
       void load(entry);
     }
@@ -61,18 +69,16 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
   }
 
   // Each read keeps its own failure until that same read succeeds: reading the comments never clears a report
-  // that could not be read, nor the reverse. With `failed` the card shows `error`, the report's first, or Try
-  // again where there are no words: that read can be repeated.
-  function mark(entry, kind, words = null) {
-    entry.failures[kind] = words;
-    const failed = [entry.failures.report, entry.failures.review, entry.failures.comments].filter(failure => failure !== null);
-    entry.failed = failed.length > 0;
-    entry.error = failed[0] || '';
+  // that could not be read, nor the reverse. `error` and `failed` are what the card shows, the report first.
+  function mark(entry, kind, message) {
+    entry.failures[kind] = message;
+    entry.error = entry.failures.report || entry.failures.review || entry.failures.comments;
+    entry.failed = entry.failures.report ? 'report' : entry.failures.review ? 'review' : entry.failures.comments ? 'comments' : '';
   }
 
   async function readComments(entry) {
     const reply = await cc.assetCommentsList?.(target(entry.report));
-    if (!reply || reply.ok === false || !Array.isArray(reply.comments)) throw new Error(reply?.error_code || reply?.error || 'comments unread');
+    if (!reply || reply.ok === false || !Array.isArray(reply.comments)) throw new Error(reply?.error || 'The comments could not be read.');
     entry.comments = reply.comments;
     entry.unresolved = reply.comments.filter(comment => !comment.resolved).length;
   }
@@ -90,11 +96,11 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
       try {
         if (asset) {
           const reply = await cc.assetGet?.({ ...target(entry.report), report_schema: 2, client_name: 'web', client_build: buildId });
-          if (!reply || reply.ok === false || !reply.asset) throw new Error(reply?.error_code || reply?.error || 'report unread');
+          if (!reply || reply.ok === false || !reply.asset) throw new Error(reply?.error || 'The report could not be read.');
           const body = versionTwoBody(reply.asset.body);
           entry.v2 = !!body;
           entry.asset = body ? { ...reply.asset, body } : reply.asset;
-          mark(entry, 'report');
+          mark(entry, 'report', '');
           if (entry.v2) {
             reading = 'review';
             const review = reply.review;
@@ -102,22 +108,22 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
             if (review?.revision !== entry.asset.revision || !Array.isArray(review?.asked) ||
                 !Array.isArray(review.accepts) || !Array.isArray(review.comments) ||
                 ![review.left, review.unsent?.accepts, review.unsent?.entries].every(Number.isInteger)) {
-              throw Error('review unread');
+              throw Error('The review could not be read.');
             }
             entry.review = review;
-            mark(entry, 'comments');
-            mark(entry, 'review');
+            mark(entry, 'comments', '');
+            mark(entry, 'review', '');
           }
         }
         if (!entry.v2) {
           entry.review = null;
-          mark(entry, 'review');
+          mark(entry, 'review', '');
           reading = 'comments';
           await readComments(entry);
-          mark(entry, 'comments');
+          mark(entry, 'comments', '');
         }
       } catch (error) {
-        mark(entry, reading, refusal(error?.message));
+        mark(entry, reading, error?.message || (reading === 'report' ? 'The report could not be read.' : 'The comments could not be read.'));
       } finally {
         entry.loading = null;
       }
@@ -142,7 +148,7 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
   }
 
   function readOnly(entry) {
-    return entry.closed || entry.failed || !entry.review || entry.asset?.revision !== entry.report.revision;
+    return entry.closed || !!entry.error || !entry.review || entry.asset?.revision !== entry.report.revision;
   }
 
   // Keep rapid presses on different sections in order. A queued operation never
@@ -162,7 +168,7 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
       } catch (error) {
         const code = error?.error_code || error?.message;
         console.warn('Report review write failed', method, code && /^[a-z0-9_]+$/.test(code) ? code : 'unknown');
-        entry.writeError = refusal(code) || 'Not saved. Try again.';
+        entry.writeError = Object.hasOwn(refusals, code) ? refusals[code] : 'Not saved. Try again.';
         result = null;
       }
       if (result && method !== 'assetReviewSubmit') {
@@ -186,9 +192,9 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
     // The comment is saved; a recount that fails puts the card in the same failed-read state as any read.
     try {
       await readComments(entry);
-      mark(entry, 'comments');
+      mark(entry, 'comments', '');
     } catch (error) {
-      mark(entry, 'comments', refusal(error?.message));
+      mark(entry, 'comments', error?.message || 'The comments could not be read.');
     }
     updateComments(viewKey(entry), entry.comments);
     onChange?.();
@@ -199,12 +205,6 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
     if (owner && typeof owner.title === 'function') seat?.retitle?.(owner.key, owner.title());
   }
 
-  function reread(entry) {
-    const reading = load(entry, { asset: true });
-    onChange?.();
-    return reading;
-  }
-
   function mountViewer(entry) {
     if (owner?.entry !== entry) return;
     const host = owner.host;
@@ -212,14 +212,10 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
     owner.viewer = null;
     if (!entry.asset || (entry.v2 && !entry.review)) {
       host.replaceChildren();
-      if (!entry.failed || (entry.loading && !entry.error)) { host.appendChild(loadingRing(doc, 'Opening the report…')); return; }
-      const line = doc.createElement(entry.error ? 'p' : 'button');
+      if (!entry.error) { host.appendChild(loadingRing(doc, 'Opening the report…')); return; }
+      const line = doc.createElement('p');
       line.className = 'nq-report-state';
-      line.textContent = entry.error || 'Try again';
-      if (!entry.error) {
-        line.type = 'button';
-        line.addEventListener('click', () => { void reread(entry); mountViewer(entry); });
-      }
+      line.textContent = entry.error;
       host.appendChild(line);
       return;
     }
@@ -254,7 +250,7 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
     keyOf,
     authorName,
     refreshNames() { owner?.viewer?.refreshNames(); },
-    // { asset, unresolved, failed, error, loading } for the card; the first read starts on first use.
+    // { asset, unresolved, error, failed, loading } for the card; the first read starts on first use.
     info: row,
     forget(report) {
       const key = publicationKey(report);
@@ -278,16 +274,21 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
       }
       return result;
     },
-    // The card's Try again after a failed read: the report and its comments are read again.
-    retry: report => reread(row(report)),
+    // The card's Retry after a failed read: the report and its comments are read again.
+    retry(report) {
+      const entry = row(report);
+      const reading = load(entry, { asset: true });
+      onChange?.();
+      return reading;
+    },
     open(item, report, { title, composer } = {}) {
       const entry = row(report);
       const host = seat?.open?.(entry.key, (typeof title === 'function' ? title() : title) || '');
       if (!host) return;
       owner?.viewer?.dispose();
       owner = { entry, id: item.id, key: entry.key, host, composer, title, root: null };
-      void load(entry, { asset: !entry.asset || entry.failures.report !== null });
       mountViewer(entry);
+      void load(entry, { asset: !entry.asset || !!entry.failures.report });
     },
     showing: report => !!seat?.showing && seat.showing() === keyOf(report),
     // The report opened for a question closes with it, unless the seat has moved on to something else.
@@ -314,13 +315,13 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
         if (entry.key !== key) continue;
         if (frame.type === 'asset.removed') {
           entry.asset = null;
-          mark(entry, 'report', GONE);
+          mark(entry, 'report', 'Not available any more');
           if (entry.v2) mountViewer(entry);
           onChange();
           continue;
         }
         const republished = frame.revision !== undefined && frame.revision !== entry.asset?.revision;
-        void load(entry, { asset: !entry.asset || republished || entry.failures.report !== null });
+        void load(entry, { asset: !entry.asset || republished || !!entry.failures.report });
       }
     },
   };

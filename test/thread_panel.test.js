@@ -1299,7 +1299,7 @@ test('a definitive closed refusal leaves an account-local draft without automati
       error_code: 'thread_transition_invalid', message: 'internal detail' };
   } });
   await first.send('keep this text');
-  assert.match(first.doc.body.textContent, /Not sent/);
+  assert.match(first.doc.body.textContent, /Draft/);
   assert.match(first.doc.body.textContent, /keep this text/);
   assert.doesNotMatch(first.doc.body.textContent, /internal detail|Sending/);
   assert.equal(first.button('Retry'), undefined);
@@ -1536,7 +1536,7 @@ test('unknown first-send status and a switched account never mint a replacement 
   await second.close();
   const back = await recordPanel(t, { store: page.store, select: false, list: blankList,
     reply: frame => ({ thread_id: undefined, state: 'unknown', original_request_id: frame.original_request_id }) });
-  await back.refresh();
+  back.button('Check status').click(); await flush();
   assert.equal(back.calls(startV2).length, 0);
   assert.equal(back.button('Retry'), undefined);
   const reads = back.calls(startStatus);
@@ -1796,7 +1796,7 @@ test('linked first send keeps the original source and image across a lost reply'
   assert.equal(original.linked_from, threadId);
   assert.deepEqual(original.attachments, [savedImage]);
   for (let i = 0; i < 3 && page.calls(startV2).length < 2; i++) {
-    now += 30000; await page.refresh();
+    now += 30000; page.button('Check status').click(); await flush();
   }
   assert.deepEqual(page.calls(startV2), [original, original]);
 });
@@ -1924,7 +1924,8 @@ for (const opening of [false, true]) {
       };
       let page = await (opening ? openFirstMessage(t, data) : recordPanel(t, data));
       const check = async () => {
-        await page.refresh();
+        if (!opening) return page.refresh();
+        page.button('Check status')?.click(); await flush();
       };
       await pickPhoto(page);
       page.button('Send').click(); await flush();
@@ -1946,7 +1947,8 @@ for (const opening of [false, true]) {
       assert.equal(page.button('Retry'), undefined);
       assert.deepEqual(page.calls(status).slice(before).map(f => f.original_request_id), [sent.request_id]);
       if (opening) {
-        assert.ok(page.button('Open ' + wire.show.title), 'the confirmed thread is in the list');
+        assert.equal(page.button('Check status'), undefined);
+        assert.equal(page.doc.querySelector('.next-chat-title span')?.textContent, wire.show.title);
         assert.equal(page.calls(appendV2).length, 0);
       } else {
         const rows = await page.box.records.list(threadId);
@@ -2812,9 +2814,9 @@ test('selected detail reads supplemental status, revalidates the linked question
   assert.match(doc.querySelector('.thread-source-highlight').textContent, /Exact source body/);
   assert.equal(sourceCalls.length, 1); assert.equal(timelines, 2); assert.deepEqual(sourceCalls[0].key, [date, 'older-request', 'direct_message', 'example:chat']);
   button('‹ Back').click(); returnNeighbor = true;
-  expand(2); doc.querySelector('[data-summary-row="record:2"] .thread-status-link').click(); await flush(); await flush(); assert.match(doc.querySelector('.thread-status-panel').textContent, /Try again/); assert.doesNotMatch(doc.body.textContent, /Neighbor body/);
+  expand(2); doc.querySelector('[data-summary-row="record:2"] .thread-status-link').click(); await flush(); await flush(); assert.match(doc.querySelector('.thread-status-panel').textContent, /Source unavailable/); assert.doesNotMatch(doc.body.textContent, /Neighbor body/);
   button('Status').click(); assert.equal(doc.querySelector('[data-next-message]'), draft); assert.equal(draft.value, 'Keep my draft');
-  denied = true; button('Status').click(); await flush(); await flush(); assert.match(content.textContent, /Try again/);
+  denied = true; button('Status').click(); await flush(); await flush(); assert.match(content.textContent, /Status unavailable/);
   button('Status').click(); assert.equal(doc.querySelector('[data-next-message]'), draft); assert.equal(draft.value, 'Keep my draft');
 });
 
@@ -3372,7 +3374,7 @@ test('a thread composer that cannot restore leaves no half-mounted box and the p
   const store = storeFixture(), page = await recordPanel(t, { store });
   await page.box.saveDraft(threadId, 'gone', 'missing-request');
   await backAndReopen(page);
-  assert.equal(page.doc.querySelector('.composer-host').textContent, 'Try again');
+  assert.match(page.doc.querySelector('.composer-host').textContent, /Thread draft unavailable/);
   assert.equal(page.doc.querySelectorAll('[data-next-message],.voice-host').length, 0);
   await page.box.saveDraft(threadId, 'back again');
   await backAndReopen(page);
@@ -3745,7 +3747,7 @@ for (const subject_kind of ['direct_message', 'direct_reply']) for (const outdat
     if (outdated) assert.match(doc.querySelector('.threads-history').textContent, /Short opening/);
     assert.doesNotMatch(doc.body.textContent, /earlier ending/);
     assert.equal(doc.querySelectorAll('.thread-source-highlight').length, 0);
-    assert.match(doc.querySelector('.thread-status-panel').textContent, /Try again/);
+    assert.match(doc.querySelector('.thread-status-panel').textContent, /Source unavailable/);
     assert.match(doc.querySelector('.thread-status-panel').textContent, /Check the colour/);
   });
 }
@@ -3838,7 +3840,43 @@ for (const boundary of ['more', 'end', 'unknown']) {
     if (boundary === 'more') assert.ok(doc.querySelector('.thread-source-highlight').textContent.includes(words));
     else {
       assert.equal(doc.querySelectorAll('.thread-source-highlight').length, 0);
-      assert.match(doc.querySelector('.thread-status-panel').textContent, /Try again/);
+      assert.match(doc.querySelector('.thread-status-panel').textContent, /Source unavailable/);
     }
   });
 }
+
+test('a failed first read of the saved first message never opens an empty box over it', async t => {
+  const backing = storeFixture(); let fail = false, failures = 0;
+  const store = { close() {}, transact: fn => backing.transact(tx => fn({ ...tx, get: async key => {
+    if (fail && String(key).includes('public-opening-v2')) { fail = false; failures++; throw new Error('one failed read'); }
+    return tx.get(key);
+  } })) };
+  const first = await openFirstMessage(t, { store }); await first.edit('Previously saved'); await first.close();
+  const open = () => recordPanel(t, { store, select: false, list: blankList });
+  fail = true;
+  const back = await open(); await flush();
+  assert.equal(failures, 1);
+  assert.equal([...back.doc.querySelectorAll('.threads-compose button')].some(button => button.textContent === 'New thread' && !button.closest('[hidden]')), false);
+  await back.close();
+  const again = await open(); await flush();
+  assert.equal(again.doc.querySelector('[aria-label="First message"]').value, 'Previously saved');
+});
+
+for (const down of ['the list and the status', 'only the status'])
+  test(`a first message whose answer was lost is found again after ${down} could not be read`, async t => {
+    const page = await openFirstMessage(t, { reply: async () => { throw new Error('temporary outage'); } });
+    await page.edit('Only once'); page.button('Send').click(); await flush();
+    const [original] = page.calls(startV2); await page.close();
+    let outage = true;
+    const back = await recordPanel(t, { store: page.store, select: false,
+      list: () => { if (outage && down !== 'only the status') throw new Error('temporary outage'); return blankList; },
+      reply: frame => { if (outage) throw new Error('temporary outage'); return { state: 'saved', dispatch_id: 'saved-1', original_request_id: frame.original_request_id }; } });
+    await flush(); await flush();
+    outage = false;
+    await back.refresh(); await flush();
+    back.button('Check status')?.click(); await flush(); await flush();
+    assert.equal(back.doc.querySelector('.threads-compose-note').textContent, 'Sent');
+    assert.equal(back.calls(startV2).length, 0);
+    assert.ok(back.calls(startStatus).length);
+    assert.ok(back.calls(startStatus).every(frame => frame.original_request_id === original.request_id));
+  });

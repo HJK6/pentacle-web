@@ -1,6 +1,6 @@
 'use strict';
 const { mountChat } = require('./chat');
-const { createDraftClaim, ALREADY_SENDING, NOT_SENT } = require('./draft_claim');
+const { createDraftClaim, ALREADY_SENDING } = require('./draft_claim');
 const { mountDeliveryRow } = require('./delivery_controls');
 const { pagePictures } = require('./draft_records');
 const { createThreadOpening, validThreadOpening } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
@@ -27,7 +27,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
     },
   });
   let timer, disposed = false, carry = null;
-  let picker = false, source, enabled = false, ready = false, busy = false, expanded = false, unsaved = false, pending, refused = [];
+  let picker = false, source, enabled = false, ready = false, busy = false, expanded = false, pending, refused = [];
   const drafts = doc.createElement('div');
   drafts.className = 'thread-recovery';
   const node = doc.createElement('div'), host = doc.createElement('div'), note = doc.createElement('span');
@@ -57,19 +57,19 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
   node.append(open, unlink, host, note, action, drafts);
   function render() {
     if (disposed) return;
-    node.hidden = (!ready && !unsaved) || (!enabled && !picker && !pending && !refused.length && !note.textContent && !unsaved);
+    node.hidden = !ready || (!enabled && !picker && !pending && !refused.length && !note.textContent);
     unlink.hidden = !source; unlink.disabled = busy;
     host.hidden = !expanded || !enabled;
     if (!host.hidden) editFirst();
     if (editor) host.querySelector('[data-next-send]').disabled = busy || !!pending || !enabled;
     box.placeholder = 'First message in a public thread';
     open.hidden = !picker && (!enabled || expanded || !!pending);
-    action.hidden = !unsaved && pending?.state !== 'failed';
-    action.textContent = unsaved ? 'Try again' : 'Retry';
-    action.disabled = busy || (!unsaved && !enabled);
+    action.hidden = !pending;
+    action.textContent = pending?.state === 'failed' ? 'Retry' : 'Check status';
+    action.disabled = busy || (pending?.state === 'failed' && !enabled);
     drafts.replaceChildren();
     for (const item of refused) {
-      const { button: resume } = mountDeliveryRow(drafts, { text: item.input || 'Image', heading: NOT_SENT, label: 'Resume',
+      const { button: resume } = mountDeliveryRow(drafts, { text: 'Draft · ' + (item.input || 'Image'), label: 'Resume',
         disabled: busy || !enabled || !!pending || !!box.value || !!source || !!editor?.snapshot().attachmentCount });
       resume.onclick = async () => {
         busy = true; box.readOnly = true; render();
@@ -84,7 +84,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
     }
   }
   open.onclick = () => { if (picker) return onNew(); expanded = true; render(); box.focus(); };
-  const failed = () => { unsaved = true; note.textContent = ''; render(); };
+  const failed = () => { note.textContent = 'Could not access the saved draft.'; render(); };
   async function alreadySending() {
     note.textContent = ALREADY_SENDING; render();
     await claim.settled();
@@ -93,7 +93,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
   async function run(explicit = false, input = box.value, media, consume, claimed) {
     if (busy || disposed || (media && (!canMedia || pending))) return false;
     if (!canMedia && pending?.state === 'failed' && (pending.attachments || pending.voice)) {
-      note.textContent = NOT_SENT; render();
+      note.textContent = 'Not sent';
       return false;
     }
     const original = pending;
@@ -112,7 +112,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
         }, source, media);
       pending = result.saved.pending; source = result.saved.linked_from;
       refused = result.saved.refused ?? [];
-      note.textContent = result.threadId ? 'Sent' : pending?.state === 'failed' ? NOT_SENT : pending ? 'Sending' : '';
+      note.textContent = result.threadId ? 'Sent' : pending?.state === 'failed' ? 'Not sent' : pending ? 'Sending' : '';
       if (result.threadId) {
         expanded = !!box.value || !!editor?.snapshot().attachmentCount;
         await refresh(explicit && !expanded ? result.threadId : null);
@@ -133,13 +133,15 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
       render();
     } catch { failed(); }
   };
-  action.onclick = async () => {
-    if (!unsaved) { void run(true); return; }
-    unsaved = false;
-    if (!ready) { await restore(); return; }
-    try { await service.edit(box.value, editor?.savedImages()); render(); } catch { failed(); }
-  };
-  async function restore() {
+  action.onclick = () => run(true);
+  return { node,
+    dispose() { disposed = true; env.clearTimeout(timer); chat.destroy(); },
+    enable(value, supported, chatSpawn) {
+      const nextPicker = !!onNew && chatSpawn === true;
+      if (picker === nextPicker && enabled === value && canMedia === supported) return;
+      picker = nextPicker; enabled = value; canMedia = supported; render();
+    },
+    async restore() {
     try {
       const saved = await service.load();
       pictures.left([saved.pending, ...(saved.refused ?? [])].map(item => item?.request_id));
@@ -148,17 +150,9 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
       pending = saved.pending;
       refused = saved.refused ?? [];
       if (pending?.state === 'sending') void run();
-      if (pending?.state === 'failed') note.textContent = NOT_SENT;
+      if (pending?.state === 'failed') note.textContent = 'Not sent';
       render();
     } catch { failed(); }
-  }
-  return { node, restore,
-    dispose() { disposed = true; env.clearTimeout(timer); chat.destroy(); },
-    enable(value, supported, chatSpawn) {
-      const nextPicker = !!onNew && chatSpawn === true;
-      if (picker === nextPicker && enabled === value && canMedia === supported) return;
-      picker = nextPicker; enabled = value; canMedia = supported; render();
-    }
-  };
+  } };
 }
 module.exports = { threadOpeningView };

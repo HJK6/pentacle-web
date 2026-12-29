@@ -69,7 +69,7 @@ test('a read that keeps failing leaves cached messages up under an error with Re
   await settle(); h.app.open('fixture:a'); await settle();
   await h.retryAll();
   assert.equal(h.reads, 6);
-  assert.equal(h.note().textContent, 'Try again');
+  assert.match(h.note().textContent, /^Messages could not be loaded\./);
   assert.match(h.text(), /Cached message/);
   h.app.$('[data-pane=chat] .next-history-retry').click();
   await settle();

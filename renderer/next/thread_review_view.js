@@ -2,7 +2,6 @@
 
 const { loadingRing } = require('./chat_status');
 const { setLaneHue } = require('./thread_filing');
-const { UNANSWERED } = require('./thread_review');
 const { utcLocalizer } = require('../../pentacle-chat-core/src/services/utcProse.ts');
 
 // Compare explicit dates to the viewing day. Only bare clocks need the source day.
@@ -43,7 +42,7 @@ function mountThreadDecision(host, controller, context) {
     if (recap.next) add(note, 'span', '', 'Next · ' + localize(recap.next));
   }
   if (back) button(host, 'threads-review-link', '‹ All pending', back);
-  if (notice && (proposal || notice !== UNANSWERED)) add(host, 'p', 'threads-review-notice', notice).setAttribute('role', 'status');
+  if (notice) add(host, 'p', 'threads-review-notice', notice).setAttribute('role', 'status');
   let unmount;
   function mount() {
     if (proposal) {
@@ -125,8 +124,7 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
     prior = signature;
     unmount?.(); unmount = null;
     list.replaceChildren();
-    const decided = !items.some(item => item.id === browseState.pendingId);
-    if (notice && !(decided && notice === UNANSWERED)) add(list, 'p', 'threads-review-notice', notice).setAttribute('role', 'status');
+    if (notice) add(list, 'p', 'threads-review-notice', notice).setAttribute('role', 'status');
     if (!items.length) add(list, 'p', 'threads-empty', 'Nothing pending.');
     current = active?.id;
     for (const [label, entries] of [['Needs you', needs], ['Review', review]]) {
@@ -169,7 +167,7 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
           void verify(context.questions[0], thread.id).catch(() => false).then(valid => {
             if (!context.threadScope.active) return;
             const saved = takeEditor();
-            host.replaceChildren();
+            host.textContent = '';
             if (valid) {
               unmount = mountThreadDecision(host, controller, context);
               if (saved) controller.restoreFocus?.(saved.focus, { host, top: saved.top, refocus: saved.refocus });

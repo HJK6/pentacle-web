@@ -965,6 +965,7 @@ async function nextQuestionFocusRun(ctx, ownedIds, hooks) {
 
   const card = `.next-lanes-scroll .next-question-card[data-question-id="${question.question_id}"]`;
   const note = `${card} .next-question-form > .next-question-own`;
+  const later = `${card} .next-question-later .next-question-own`;
   const boxState = selector => ctx.session.eval(`(() => {const field=document.querySelector(${sel(selector)});
     return {active:!!field&&document.activeElement===field,body:document.activeElement===document.body,
       value:field?.value||'',caret:field?.selectionStart??null};})()`);
@@ -1001,8 +1002,34 @@ async function nextQuestionFocusRun(ctx, ownedIds, hooks) {
     { first, noteBefore, noteAfter });
   await ctx.session.screenshot(path.join(ctx.report.dir, 'next-question-focus-note-after-lane-update.png'));
 
+  // The Later box shares the note's class, so the first box in the form must not take its focus.
+  const press = label => ctx.session.eval(`(() => {const form=document.querySelector(${sel(`${card} .next-question-form`)});
+    const button=[...(form?.querySelectorAll('button')||[])].find(candidate => candidate.textContent === ${sel(label)});
+    if (!button) return {pressed:false,buttons:[...(form?.querySelectorAll('button')||[])].map(candidate => candidate.textContent)};
+    button.click();return {pressed:true};})()`);
+  const laterPress = await press('Later');
+  check(ctx, 'the question card offers Later', laterPress.pressed, laterPress);
+  const customPress = await press('Something else');
+  check(ctx, 'Later offers a free-text return time', customPress.pressed, customPress);
+  await wait(ctx, `!!document.querySelector(${sel(later)})`, 'the Later box opens');
+  await realPointerClick(ctx, later);
+  await ctx.session.send('Input.insertText', { text: 'tomorrow' });
+  const laterPlaced = await ctx.session.eval(`(() => {const field=document.querySelector(${sel(later)});
+    field?.setSelectionRange(3,3);return {active:document.activeElement===field,value:field?.value||'',caret:field?.selectionStart??null};})()`);
+  check(ctx, 'Later text is typed and the caret is placed at 3', laterPlaced.active && laterPlaced.value === 'tomorrow' && laterPlaced.caret === 3, laterPlaced);
+  const second = await sessionsUpdate('Web gate sessions update again');
+  const laterBefore = await boxState(later);
+  await ctx.session.send('Input.insertText', { text: 'X' });
+  const laterAfter = await boxState(later);
+  const noteKept = await boxState(note);
+  check(ctx, 'sessions update keeps Later focus, caret and insertion, and leaves the answer note alone',
+    second.applied && laterBefore.active && laterBefore.caret === 3 && laterAfter.active && laterAfter.value === 'tomXorrow' && laterAfter.caret === 4
+      && !noteKept.active && noteKept.value === '012X3456',
+    { second, laterBefore, laterAfter, noteKept });
+  await ctx.session.screenshot(path.join(ctx.report.dir, 'next-question-focus-later-after-lane-update.png'));
+
   const status = await fixtureRequest(ctx.runtime, H.PRODUCER, { type: 'prompt.status', question_id: question.question_id });
-  check(ctx, 'the question is still open: nothing typed was sent as an answer', status?.question?.state === 'open'
+  check(ctx, 'the question is still open: nothing typed for Later was sent as an answer', status?.question?.state === 'open'
     && await ctx.session.eval(`!!document.querySelector('[aria-label="Questions (1)"]')`), { state: status?.question?.state });
 }
 

@@ -24,7 +24,7 @@ function readFileAsDataBase64(file, env, noun = 'image') {
       const value = String(reader.result || '');
       resolve(value.includes(',') ? value.slice(value.indexOf(',') + 1) : value);
     };
-    reader.onerror = () => reject(new Error(cannotRead(noun)));
+    reader.onerror = () => reject(reader.error || new Error(cannotRead(noun)));
     reader.readAsDataURL(file);
   });
 }

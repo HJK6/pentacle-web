@@ -1885,8 +1885,9 @@ function createQuestions(options = {}) {
   }
 
   // A redraw replaces the form. Restore the active field and selection within the same question and mount.
-  // A form can hold several such boxes (answer note, review feedback); focus goes back only to the same one.
+  // A form can hold several such boxes (answer note, Later, review feedback); focus goes back only to the same one.
   function ownRole(box) {
+    if (box.closest('.next-question-later')) return 'later';
     if (box.classList.contains('nq-feedback-text')) return 'feedback';
     if (box.classList.contains('nq-reject-text')) return 'reject';
     return 'note';

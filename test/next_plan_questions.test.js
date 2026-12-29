@@ -215,7 +215,7 @@ test('Later is a snooze even when the plan cannot be fetched', async t => {
   await until(() => s.button(/^Try again$/), 'failed read');
   assertGated(s);
   s.button(/^Later$/).click();
-  s.$('.next-question-later .nq-chip').click();
+  s.$('.next-question-later .next-question-actions button').click();
   await until(() => s.controller.getSnapshot().snoozed.some(item => item.id === original), 'Later placement');
   assert.equal(s.later.length, 1);
   assert.deepEqual(Object.keys(s.later[0]).sort(), ['question_id', 'until']);

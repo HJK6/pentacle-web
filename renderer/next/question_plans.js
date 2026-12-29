@@ -110,7 +110,6 @@ function mountPlanRow({ make, icon, doc, parent, state, onOpen, onRetry }) {
       retry.addEventListener('click', onRetry);
     }
     problem.firstChild.textContent = message;
-    problem.firstChild.hidden = !message;
   };
 }
 
