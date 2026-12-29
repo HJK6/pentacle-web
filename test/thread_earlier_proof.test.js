@@ -220,7 +220,7 @@ test('a confirmed last page allows an empty Status log', async t => {
 
 function retryHistory(root) {
   const button = [...root.querySelectorAll('button')].find(b =>
-    !b.closest('[hidden]') && !b.disabled && /^try again$/i.test(b.textContent));
+    !b.closest('[hidden]') && !b.disabled && /retry.*history|^try again$/i.test(b.textContent));
   assert.ok(button, 'unknown history must offer a retry in the open view');
   return button;
 }

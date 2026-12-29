@@ -339,7 +339,6 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     else if (id) {
       const registered = thread?.id ? { verify: registeredSendGuard({ cc, namespace: thread.namespace,
         threadId: thread.id, streamId: id, generation: thread.chat?.generation }) } : undefined;
-      if (registered) store.readdressUnsentThreadMessages?.(registered);
       composer = chatFor(inner).compose({ host: composerMount, transcript: voice, streamId: id, draftKey: thread?.id && threadDraftKey(thread.id), drafts, directDrafts: thread?.id ? undefined : directDrafts, cc, chatStore: store, env, recorderOptions, registered });
     }
     render();

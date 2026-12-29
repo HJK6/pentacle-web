@@ -40,20 +40,18 @@ function editor(x) { return x.dom.window.document.querySelector('[data-next-mess
 function sendButton(x) { return [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Send'); }
 function type(x, text) { const input = editor(x); assert.ok(input); input.value = text; input.dispatchEvent(new x.dom.window.Event('input', { bubbles: true })); }
 
-test('layout maximize and restore cannot adopt a changed lead without an explicit Retry', async t => {
+test('layout maximize and restore cannot adopt a changed lead without explicit reselection', async t => {
   let count = 0; const leadB = { ...wire.show, append_target: { stream_id: 'lead-b', generation: 'generation-b' },
     lead: { stream_id: 'lead-b', generation: 'generation-b' } };
   const x = await setup(t, { namespace: '1', show: () => ++count === 1 ? wire.show : leadB });
   type(x, 'original draft'); sendButton(x).click(); await ticks(); assert.equal(x.sent.length, 0);
   x.dom.window.document.querySelector('[aria-label="Maximize thread"]').click(); await ticks();
   x.dom.window.document.querySelector('[aria-label="Restore thread"]').click(); await ticks();
-  assert.equal(editor(x).value, ''); sendButton(x).click(); await ticks();
+  assert.equal(editor(x).value, 'original draft'); sendButton(x).click(); await ticks();
   assert.equal(x.sent.length, 0, 'layout alone cannot retarget');
   x.dom.window.document.querySelector('.threads-back').click();
   x.dom.window.document.querySelector('[aria-label="Open Existing"]').click(); await ticks();
-  assert.match(x.dom.window.document.body.textContent, /original draft/); assert.equal(x.sent.length, 0);
-  [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Retry').click(); await ticks(12);
-  assert.equal(x.sent.length, 1); assert.equal(x.sent[0].input, 'original draft'); assert.equal(x.sent[0].expected_lead.stream_id, 'lead-b');
+  sendButton(x).click(); await ticks(); assert.equal(x.sent.length, 1); assert.equal(x.sent[0].expected_lead.stream_id, 'lead-b');
 });
 
 test('a delayed start marker serializes preparation through both append handoffs', async t => {

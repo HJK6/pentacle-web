@@ -235,17 +235,17 @@ for (const route of ROUTES) {
     assert.deepEqual([s.sends.at(-1).stream, s.sends.at(-1).text], [HOME, 'Draft for the assistant']);
   });
 
-  test(`${route}: a send refused before it leaves closes the label, and the box says where the words are`, async t => {
+  test(`${route}: a send refused before it leaves keeps the label and the words`, async t => {
     const s = await shell(t, { route });
     await s.reply();
     s.type('Not yet');
     s.window.cc.threadShow = async () => { throw Object.assign(new Error('Thread unavailable'), { code: 'timeout' }); };
     s.button('send').click();
-    await eventually(() => !s.label(), 'label closed');
-    await eventually(() => s.notice(), 'notice');
+    await settle();
     assert.equal(s.left(), 0);
-    assert.equal(s.box().value, '');
-    assert.equal(s.notice(), NOTICE);
+    assert.ok(s.label());
+    assert.equal(s.box().value, 'Not yet');
+    assert.equal(s.notice(), '');
   });
 
   test(`${route}: a reply that fails after the label closed says so at the assistant composer`, async t => {
@@ -278,13 +278,13 @@ for (const route of ROUTES) {
     s.window.cc.threadShow = async (...args) => { await gate; return show(...args); };
     s.type('First');
     s.button('send').click();
-    await eventually(() => !s.box().value, 'the stored words left the box');
-    s.type('More');
+    await flush();
+    s.type('First and more');
     proceed();
     await eventually(() => answer, 'first message left');
     await settle();
     assert.ok(s.label());
-    assert.equal(s.box().value, 'More');
+    assert.equal(s.box().value, 'First and more');
     assert.equal(s.left(), 1);
   });
 

@@ -352,7 +352,7 @@ function mountComposer({
       if (error.textContent === ALREADY_SENDING) setError('');
       return;
     }
-    let optimisticId, kept = null;
+    let handedOff = false, optimisticId, kept = null;
     sendPending = true;
     setError('');
     updateControls();
@@ -372,6 +372,7 @@ function mountComposer({
       queueMicrotask(() => onSent?.(optimisticId, isClear(), reply));
     };
     try {
+      if (registered) await registered.verify();
       if (reply && !await reply.check()) { reply.connected(); return; }
       if (attachments.some(item => !item.saved)) {
         own.pictures.trySend();
@@ -379,21 +380,27 @@ function mountComposer({
       }
       const descriptors = await uploadAttachments(attachments, own);
       checkAccount(own);
-      // The row of a thread's message says that its agent is gone, and offers Retry.
-      if (!registered && generation && !chatStore.getState().sessions?.some(row =>
+      if (generation && !chatStore.getState().sessions?.some(row =>
         row.stream_id === stream && row.session_generation === generation && !row.closed && !row.closed_at && row.status !== 'closed'))
         throw new Error(NOT_SENT);
-      optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
+      optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered: {
+        verify: registered.verify,
+        onAdmitted: admitted,
+        onRefused(error) { refuse(error?.message || NOT_SENT); finish(); },
+      } }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
         : chatStore.sendTurn(stream, text, descriptors, ...(kept?.request ? [{ identity: { requestId: kept.request } }] : []));
       if (!optimisticId) throw new Error(NOT_SENT);
-      kept?.leaves(literal, attachments.map(({ name }) => ({ name })), own.text === textAtSend && versionAtSend === own.version
-        && attachments.every(item => own.pictures.items.includes(item)));
-      admitted(); kept?.follow(optimisticId); kept = null;
+      if (registered) handedOff = true;
+      else {
+        kept?.leaves(literal, attachments.map(({ name }) => ({ name })), own.text === textAtSend && versionAtSend === own.version
+          && attachments.every(item => own.pictures.items.includes(item)));
+        admitted(); kept?.follow(optimisticId); kept = null;
+      }
     } catch (reason) {
       kept?.failed();
       refuse(reason instanceof Error ? reason.message : NOT_SENT);
     } finally {
-      finish();
+      if (!handedOff) finish();
     }
   }
 

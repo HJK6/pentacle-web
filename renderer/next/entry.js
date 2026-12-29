@@ -497,7 +497,7 @@ function revokeThreadPicture(control, id) {
 function leadChange(id, { lead }) {
   const current = sessions().find(row => row.stream_id === lead.stream_id);
   if (current && (current.session_generation !== lead.generation || isClosed(current) || current.closed_at)) return null;
-  const kept = drafts.get(threadDraftKey(id)), draft = kept?.claim?.held ? null : kept;
+  const draft = drafts.get(threadDraftKey(id));
   return { text: draft?.text || '',
     restored() { if (draft) { draft.text = ''; draft.version++; draft.save?.(); } } };
 }
@@ -511,7 +511,7 @@ const threadDrafts = {
     return [lead, ...former.filter(stream => !open.has(stream))]
       .map(stream => drafts.take(stream, inChat && stream === lead && stream !== assistantComposerStream, open.has(stream))).filter(Boolean);
   },
-  // Settles when the pictures of the message that is leaving the agent's chat have gone up or failed.
+  // Settles when the message that is leaving the agent's chat has gone or was refused.
   sending(namespace, id) {
     drafts.name(namespace);
     const claim = drafts.get(threadDraftKey(id))?.claim;
@@ -523,7 +523,7 @@ const threadDrafts = {
     if (draft.text !== text) { draft.text = text; draft.version++; }
     return Object.assign(draft, rest);
   },
-  // Messages that certainly did not reach the agent they were written to.
+  // Messages that were refused after their box was empty.
   unsent: (namespace, id) => store.unsentThreadMessages?.(namespace, id) || [],
   returned: id => store.dropUnsentThreadMessage(id),
   watch: look => store.subscribe(look),

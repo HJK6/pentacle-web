@@ -11,16 +11,15 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
   const key = JSON.stringify(['public-opening-v2', namespace]);
   if (!openingClaims.has(namespace)) openingClaims.set(namespace, createDraftClaim());
   const claim = openingClaims.get(namespace), pictures = pagePictures(env, namespace, 'opening');
-  const update = change => store.transact(async tx => {
-    const previous = (await tx.get(key)) ?? { draft: '' };
-    if (!validThreadOpening(previous)) throw new Error('Opening unavailable');
-    const next = change(previous);
-    if (next !== previous) await tx.put(key, next);
-    return next;
-  });
   const service = createThreadOpening({
     nextId() { const id = env.crypto.randomUUID(); carry?.(id); carry = null; return id; }, online: () => enabled && !disposed && env.navigator?.onLine !== false,
-    update,
+    update: change => store.transact(async tx => {
+      const previous = (await tx.get(key)) ?? { draft: '' };
+      if (!validThreadOpening(previous)) throw new Error('Opening unavailable');
+      const next = change(previous);
+      if (next !== previous) await tx.put(key, next);
+      return next;
+    }),
     async transport(frame) {
       await checkScope();
       if ('original_request_id' in frame) return cc.threadStartStatus(namespace, frame.original_request_id, frame.request_id);
@@ -70,27 +69,22 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
     action.disabled = busy || (!unsaved && !enabled);
     drafts.replaceChildren();
     for (const item of refused) {
-      mountDeliveryRow(drafts, { text: item.input || 'Image', heading: NOT_SENT, label: 'Retry',
-        disabled: busy || !enabled || !!pending, action: () => void retryRefused(item.request_id) });
+      const { button: resume } = mountDeliveryRow(drafts, { text: item.input || 'Image', heading: NOT_SENT, label: 'Resume',
+        disabled: busy || !enabled || !!pending || !!box.value || !!source || !!editor?.snapshot().attachmentCount });
+      resume.onclick = async () => {
+        busy = true; box.readOnly = true; render();
+        try {
+          const saved = await service.resume(item.request_id);
+          source = saved.linked_from; refused = saved.refused ?? []; expanded = true;
+          editFirst(); editor.setText(saved.draft); editor.setSavedImages(saved.resumedMedia?.attachments);
+          note.textContent = '';
+        } catch { failed(); }
+        finally { box.readOnly = false; busy = false; render(); box.focus(); }
+      };
     }
   }
   open.onclick = () => { if (picker) return onNew(); expanded = true; render(); box.focus(); };
   const failed = () => { unsaved = true; note.textContent = ''; render(); };
-  // The service proved that it did not take this message, so it leaves as a new one.
-  async function retryRefused(id) {
-    if (busy || pending || disposed) return;
-    busy = true; render();
-    try {
-      const saved = await update(({ refused: kept = [], ...previous }) => {
-        const item = kept.find(row => row.request_id === id);
-        if (!item || previous.pending) throw new Error('First message changed');
-        return { ...previous, refused: kept.filter(row => row !== item), pending: { ...item, request_id: env.crypto.randomUUID(), state: 'failed' } };
-      });
-      pending = saved.pending; refused = saved.refused;
-    } catch { busy = false; failed(); return; }
-    busy = false;
-    await run(true);
-  }
   async function alreadySending() {
     note.textContent = ALREADY_SENDING; render();
     await claim.settled();

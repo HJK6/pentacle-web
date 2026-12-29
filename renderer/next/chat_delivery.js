@@ -8,18 +8,17 @@ const { ALREADY_SENDING, DRAFT_CHANGED, NOT_SENT } = require('./draft_claim');
 const { createDraftPictures } = require('./draft_records');
 
 async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, actions, makeIntent, getShow, isCurrent, isCurrentRead = isCurrent,
-  leadChange, reopen, transcriptHost,
+  leadChange, transcriptHost,
   cc, mediaEnabled = false, recordEnabled = false, pendingEnabled = false, onSends = () => {}, onSaved = () => {}, onReply = () => {}, onDelivery = () => {}, acquirePreparation = async () => () => {}, env = host.ownerDocument.defaultView, pictures = createDraftPictures(env), recorderOptions, confirmationReads, latestRead }) {
   if (typeof compose !== 'function' || !thread?.id || !outbox || !draftQueue || !actions || typeof makeIntent !== 'function' || typeof getShow !== 'function'
       || typeof isCurrent !== 'function' || typeof isCurrentRead !== 'function' || typeof acquirePreparation !== 'function') throw new TypeError('Thread composer dependencies required');
-  let draft = await draftQueue.load(thread.id, outbox);
+  const draft = await draftQueue.load(thread.id, outbox);
   const restored = await actions.restore(thread.id);
+  let resumedIntent = null;
   if (draft.resumeId) {
-    // An earlier version put a refused message back into the box. It has its own row with Retry.
-    const held = (await outbox.records.list(thread.id)).find(item => item.intent.request_id === draft.resumeId)?.intent;
-    if (held?.input === draft.text && JSON.stringify(threadMedia(held).attachments) === JSON.stringify(threadMedia({ attachments: draft.attachments }).attachments)) {
-      draft = { text: '', version: await draftQueue.save(thread.id, '') };
-    }
+    const prior = (await outbox.records.list(thread.id)).find(item => item.intent.request_id === draft.resumeId);
+    if (prior?.state !== 'draft' || prior.intent.input !== draft.text) throw new Error('Draft no longer available');
+    resumedIntent = prior.intent;
   }
   // The messages this device holds, once a picture may have left with one. Their pictures leave the draft.
   async function storedMessages() {
@@ -44,9 +43,9 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   const status = host.ownerDocument.createElement('span'); status.setAttribute('aria-live', 'polite');
   const recovery = host.ownerDocument.createElement('div'); recovery.setAttribute('aria-label', 'Pending thread inputs');
   recovery.className = 'thread-recovery';
-  const again = host.ownerDocument.createElement('button'); again.type = 'button'; again.textContent = 'Try again';
+  const saveAgain = host.ownerDocument.createElement('button'); saveAgain.type = 'button'; saveAgain.textContent = 'Try again';
   status.className = 'next-working';
-  host.append(status, again, recovery);
+  host.append(status, saveAgain, recovery);
   const sendAction = async event => {
     const button = event.target.closest('.slot-chat-send-retry,.slot-chat-send-discard');
     if (!button || button.disabled || !records) return;
@@ -58,17 +57,16 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   transcript?.addEventListener('click', sendAction);
   const working = mountDeliveryWorking(host, env);
   const onWorking = id => working.update(id);
+  const recordHost = host.ownerDocument.createElement('div'); recordHost.className = 'thread-recovery';
   let records;
   // The stored revision a Send takes. None is left once a message has taken it.
   let pending = draft.version ? Promise.resolve(draft.version) : null, disposed = false, sending = false, storageFailed = draft.failed === true;
-  let draftVersion = 0, attemptedVersion = -1, sendGeneration = 0, failed = false, waiting = false;
+  let draftVersion = 0, attemptedVersion = -1, sendGeneration = 0, intentError = '';
   let submittingVersion;
   let voiceHandoff;
   let statusChecks = new Map(), recoveryRevision = 0;
-  // Messages stored by this box whose first try is still on its way.
-  const leaving = new Set();
   function announce() {
-    status.textContent = failed ? NOT_SENT : waiting || sending ? ALREADY_SENDING : '';
+    status.textContent = storageFailed ? '' : intentError || (sending ? ALREADY_SENDING : '');
   }
   const usable = () => !disposed && isCurrent() === true;
   const readable = () => !disposed && isCurrentRead() === true;
@@ -83,70 +81,62 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     const hasSuccessor = new Set(items.map(item => item.intent.retry_of).filter(Boolean));
     for (const item of items) {
       if (hasSuccessor.has(item.intent.request_id)) continue;
-      const unstarted = item.started === false && item.state === 'pending', refused = item.state === 'refused_stale_lead';
+      const unstarted = item.started === false && item.state === 'pending';
       if (!['pending', 'admitted', 'delivered', 'failed_after_delivery', 'not_delivered', 'refused_stale_lead'].includes(item.state)) continue;
       const delivery = mountDeliveryRow(recovery, { id: item.intent.request_id, text: item.intent.input });
       const { row, button: action } = delivery;
-      let looking = false;
-      function setState(state) {
-        delivery.update(state === 'failed_after_delivery' ? { heading: 'Failed after delivery', detail: 'No reply received' }
-          : ['unstarted', 'not_delivered', 'refused_stale_lead'].includes(state) ? { heading: 'Not delivered', label: 'Retry' }
-            : { heading: state === 'delivered' ? 'Sent' : 'Sending' });
+      let mode = unstarted ? 'resume' : 'check', proof = null;
+      function setState(state, unresolved = false) {
+        const shown = unresolved ? 'pending' : state;
+        mode = state === 'unstarted' ? 'resume' : state === 'not_delivered' && !unresolved && proof && !hasSuccessor.has(item.intent.request_id)
+          ? 'retry' : ['refused_stale_lead', 'failed_after_delivery', 'answered', 'resumed'].includes(state) ? '' : 'check';
+        // A check runs by itself, so it has no button.
+        delivery.update({ label: mode === 'resume' ? 'Resume' : mode === 'retry' ? 'Retry' : '',
+          ...(shown === 'failed_after_delivery' ? { heading: 'Failed after delivery', detail: 'No reply received' }
+            : { heading: ['unstarted', 'resumed', 'not_delivered', 'refused_stale_lead'].includes(shown) ? 'Not delivered' : ['delivered', 'answered'].includes(shown) ? 'Sent' : 'Sending' }) });
       }
-      setState(unstarted && !leaving.has(item.intent.request_id) ? 'unstarted' : item.state);
-      // Resolves to the answer only when it settles what happened to the message.
+      setState(unstarted ? 'unstarted' : item.state);
       const checkStatus = async () => {
-        if (!readable() || looking || unstarted) return null;
-        looking = true;
+        if (!readable() || action.disabled || unstarted) return; action.disabled = true; proof = null;
         try {
           const result = await actions.reconcile(thread.id, item.intent.request_id);
-          if (!readable() || rowRevision !== recoveryRevision) return null;
-          const state = result.state.state, unresolved = result.response?.state === 'unknown' && !refused;
-          if (!unresolved && state === 'answered') { statusChecks.delete(item.intent.request_id); row.remove(); onReply(item.intent.request_id); return result; }
-          setState(unresolved ? 'pending' : state);
-          if (unresolved || ['admitted', 'delivered'].includes(state)) statusChecks.set(item.intent.request_id, checkStatus);
-          else statusChecks.delete(item.intent.request_id);
-          return unresolved ? null : result;
-        } catch (_) { return null; }
-        finally { looking = false; }
+          if (!readable() || rowRevision !== recoveryRevision) return;
+          proof = result; const state = result.state.state, unresolved = result.response?.state === 'unknown';
+          setState(state, unresolved);
+          if (!unresolved && ['answered', 'not_delivered', 'failed_after_delivery'].includes(state)) statusChecks.delete(item.intent.request_id);
+          if (!unresolved && state === 'answered') { row.remove(); onReply(item.intent.request_id); }
+        } catch (_) { if (readable() && rowRevision === recoveryRevision) setState('pending', true); }
+        finally { if (readable()) action.disabled = false; }
       };
       const retryNow = async () => {
-        if (!usable() || sending || leaving.has(item.intent.request_id)) return; action.disabled = true; sending = true; update();
-        const generation = ++sendGeneration; let nextId = null, record = null, release = () => {};
+        if (!usable() || !proof || sending) return; action.disabled = true; sending = true; update();
+        const generation = ++sendGeneration; let nextId = null, release = () => {};
         try {
-          // The service is asked first, so a message that arrived after all never goes twice.
-          const proof = await checkStatus();
-          if (!unstarted && !['not_delivered', 'refused_stale_lead'].includes(proof?.state.state)) return;
           release = await acquirePreparation();
           const show = await getShow(thread.id); if (!usable()) throw new Error('Thread scope unavailable');
-          const next = makeIntent(thread.id, item.intent.input, show, closedDecision(show, thread.id));
-          const { stream_id, generation: led } = item.intent.expected_lead;
-          const moved = refused || show.append_target?.stream_id !== stream_id || show.append_target.generation !== led;
-          nextId = unstarted && !moved ? item.intent.request_id : next.request_id;
-          if (moved) await actions.replace({ threadId: thread.id, originalRequestId: item.intent.request_id, intent: next, confirmed: true });
-          if (moved && next.type === 'thread_ledger.thread.append.v2') record = next;
-          const callbacks = { show, fresh: true, confirmed: true,
+          const next = makeIntent(thread.id, item.intent.input, show); nextId = next.request_id;
+          const result = await actions.retry({ threadId: thread.id, originalRequestId: item.intent.request_id, newRequestId: nextId,
+            statusRequestId: proof.statusRequestId, response: proof.response, show, fresh: true, confirmed: true,
             onCommitted() {
               if (sendGeneration === generation) { sending = false; update(); } },
-            onStarted() { void refreshRecovery().catch(() => {}); }, onHandoff() { release(); } };
-          const result = record ? null : moved || unstarted
-            ? await actions.sendUnstarted({ threadId: thread.id, requestId: nextId, input: item.intent.input, ...callbacks })
-            : await actions.retry({ threadId: thread.id, originalRequestId: item.intent.request_id, newRequestId: nextId,
-              statusRequestId: proof.statusRequestId, response: proof.response, ...callbacks });
-          if (readable() && result?.state === 'answered') onReply(nextId);
-        } catch (_) { record = null; /* The message keeps its own row. */ }
+            onStarted() { void refreshRecovery().catch(() => {}); }, onHandoff() { release(); } });
+          if (readable() && result.state === 'answered') onReply(nextId);
+        } catch (_) { /* The message keeps its own row. */ }
         finally {
           release();
           if (nextId && readable()) { try { await refreshRecovery(); } catch (_) {} }
           if (sendGeneration === generation) sending = false; if (readable()) { action.disabled = false; announce(); update(); }
         }
-        if (record && readable()) { records.track(record.request_id); await retryRecord(record); }
       };
-      action.addEventListener('click', () => void retryNow());
-      if (!unstarted && ['pending', 'admitted', 'delivered'].includes(item.state)) {
-        statusChecks.set(item.intent.request_id, checkStatus);
-        if (refresh) void checkStatus();
-      }
+      action.addEventListener('click', () => {
+        if (mode === 'retry') { void retryNow(); return; }
+        if (mode !== 'resume' || !readable()) return;
+        if (input.value) return;
+        resumedIntent = item.intent; composer.setText(item.intent.input); draftVersion++; attemptedVersion = -1;
+        intentError = ''; setState('resumed'); update();
+      });
+      if (!unstarted && mode === 'check') statusChecks.set(item.intent.request_id, checkStatus);
+      if (refresh && !unstarted && mode === 'check') void checkStatus();
     }
     announce();
   }
@@ -161,15 +151,15 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         onStarted: () => { void records.reload().catch(() => {}); }, onHandoff: release });
     } finally { release(); }
   }
-  async function retryRecord(intent, refused = false) {
+  async function retryRecord(intent) {
     if (!usable() || sending) return;
-    sending = true; update();
+    sending = true; intentError = ''; update();
     let release = () => {};
     try {
       release = await acquirePreparation();
       const show = await getShow(thread.id);
       if (!usable()) throw new Error('Thread unavailable');
-      const result = await followConflict(await actions.retryRecord({ intent, refused, show, fresh: true, confirmed: true,
+      const result = await followConflict(await actions.retryRecord({ intent, show, fresh: true, confirmed: true,
         onStarted: () => { void records.reload().catch(() => {}); }, onHandoff: () => release() }));
       if (readable() && result.state === 'answered') onReply(intent.request_id);
       else if (readable() && result.state === 'saved') onSaved();
@@ -180,19 +170,54 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     }
   }
   if (outbox.records && pendingEnabled) {
+    recordHost.setAttribute('aria-live', 'polite');
+    host.append(recordHost);
     // Allow status checks after a manual reassignment, never background replay.
-    records = createThreadRecordRecovery({ threadId: thread.id, records: outbox.records, actions, leaving,
+    records = createThreadRecordRecovery({ host: recordHost, threadId: thread.id, records: outbox.records, actions,
       getShow: leadChange ? undefined : getShow, confirmationReads, latestRead,
-      readable, writable: () => recordEnabled && usable() && !sending, retry: retryRecord, onSends, onWorking, onReply });
+      readable, writable: () => recordEnabled && usable() && !sending, retry: retryRecord, onSends, onWorking, onReply,
+      resume: intent => {
+        if (!usable() || sending || input.value || composer.snapshot().attachmentCount) return;
+        composer.setText(intent.input); composer.setSavedImages(intent.attachments);
+        resumedIntent = intent; draftVersion++; intentError = ''; saveCurrent();
+      } });
     void records.refresh().catch(() => {});
   }
+  let notice, restore, restoring = false;
+  const transition = leadChange?.();
+  if (transition?.text) {
+    notice = host.ownerDocument.createElement('div'); notice.className = 'thread-recovery';
+    const row = host.ownerDocument.createElement('div'); row.className = 'thread-recovery-card';
+    notice.append(row); host.append(notice);
+    restore = host.ownerDocument.createElement('button'); restore.type = 'button';
+    restore.textContent = 'Restore draft'; row.append(restore);
+    restore.onclick = async () => {
+      if (restoring || restore.disabled || !usable() || sending || input.value) return;
+      const version = draftVersion;
+      restoring = true; restore.disabled = true;
+      let release;
+      try {
+        release = await acquirePreparation();
+        await getShow(thread.id);
+        if (!usable() || sending || input.value || composer.snapshot().attachmentCount || version !== draftVersion
+          || leadChange()?.text !== transition.text) return;
+        composer.setText(transition.text); changed(); transition.restored?.(); notice.remove(); notice = restore = null; input.focus();
+      } catch (_) { /* The button stays. */ }
+      finally { restoring = false; release?.(); if (readable()) update(); }
+    };
+  }
   host.append(composer.element);
-  const update = () => { send.disabled = !usable() || sending || attemptedVersion === draftVersion || storageFailed || (!input.value.trim() && !composer.snapshot().attachmentCount);
-    again.hidden = !storageFailed && !(failed && (usable() || reopen)); again.disabled = !readable(); };
+  renderRecovery(restored, true);
+  const update = () => { send.disabled = !usable() || sending || attemptedVersion === draftVersion || storageFailed || (!input.value.trim() && !composer.snapshot().attachmentCount && !resumedIntent?.attachments);
+    if (notice && !usable()) notice.remove();
+    else if (notice && !notice.parentNode) host.insertBefore(notice, composer.element);
+    if (restore) restore.disabled = restoring || !usable() || sending || !!input.value || !!composer.snapshot().attachmentCount;
+    saveAgain.hidden = !storageFailed; saveAgain.disabled = !readable(); };
   const saveCurrent = () => {
     if (!readable()) { storageFailed = true; announce(); update(); return; }
     const value = input.value, localVersion = draftVersion;
-    pending = draftQueue.save(thread.id, value, undefined, composer.savedImages(),
+    const id = resumedIntent?.type === 'thread_ledger.thread.append.v2' ? resumedIntent.request_id : undefined;
+    pending = draftQueue.save(thread.id, value, id, composer.savedImages(),
       () => localVersion !== draftVersion && localVersion !== submittingVersion, pictures.missing());
     pending.then(() => {
       if (localVersion === draftVersion) { storageFailed = false; if (!disposed) {
@@ -206,43 +231,40 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     if (!pending && (await draftQueue.load(thread.id, outbox).catch(() => ({ text: 'unread' }))).text) return;
     if (!sending) saveCurrent();
   }
-  const changed = () => { draftVersion++; failed = waiting = false; saveCurrent(); };
-  composer.setSavedImages(draft.attachments);
+  const changed = () => { resumedIntent = null; draftVersion++; intentError = ''; saveCurrent(); };
+  composer.setSavedImages(draft.attachments ?? resumedIntent?.attachments);
   pictures.leaveOut(draft.missing);
-  renderRecovery(restored, true);
-  // Words left under the agent before belong to the thread. They wait here for a Send.
-  const left = leadChange?.();
-  if (left?.text && readable()) { composer.setText([input.value, left.text].filter(Boolean).join('\n')); changed(); left.restored?.(); }
   async function settleDuplicate() {
     const revision = draftVersion, settled = claim.settled();
-    waiting = true; announce();
+    intentError = ALREADY_SENDING; announce();
     try {
       const version = await pending;
       await settled;
       if (!readable() || draftVersion !== revision) return;
-      if (waiting) { waiting = false; announce(); }
+      if (intentError === ALREADY_SENDING) { intentError = ''; announce(); }
       const saved = await outbox.readDraftSnapshot(thread.id);
       if (!readable() || draftVersion !== revision) return;
       if (saved.version > version && !saved.text && !saved.attachments?.length) {
-        composer.setText(''); composer.setSavedImages(); draftVersion++; pending = null;
+        composer.setText(''); composer.setSavedImages(); draftVersion++; pending = null; resumedIntent = null;
         onSaved(); void records?.reload().catch(() => {}); update();
       }
     } catch (_) { /* The original draft remains available for a later explicit send. */ }
   }
   async function submit(text, media, recordingId, consumeImages, claimed) {
     if (!usable() || sending || storageFailed || (!recordingId && attemptedVersion === draftVersion)
-      || (!text.trim() && !media?.attachments)) return false;
+      || (!text.trim() && !media?.attachments && !resumedIntent?.attachments)) return false;
     const releaseDraft = recordingId ? () => {} : claimed || claim.take();
     if (!releaseDraft) { await settleDuplicate(); return false; }
-    sending = true; failed = waiting = false; announce(); update();
+    sending = true; intentError = ''; announce(); update();
     if (recordingId && recordEnabled) voiceHandoff = { id: recordingId, complete: consumeImages };
     const version = draftVersion, generation = ++sendGeneration;
     submittingVersion = version;
+    const same = !media || JSON.stringify(threadMedia(media)) === JSON.stringify(threadMedia({ attachments: resumedIntent?.attachments }));
+    const prior = resumedIntent?.input === text && !recordingId && same ? resumedIntent : null;
     let intent, result, record = false, committed = false, release = () => {};
     const delivery = left => onDelivery({ id: intent.request_id, left, result, clear: composer.isClear(recordingId), closeBox: composer.dispose });
-    const handoff = () => { release(); delivery(true); };
     try {
-      if (!recordingId && !pending) {
+      if (!recordingId && !prior && !pending) {
         // This box has stored no words of its own. Another one may have, and they are not replaced.
         const stored = await draftQueue.load(thread.id, outbox);
         if (draftVersion === version && stored.text) {
@@ -253,60 +275,57 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         saveCurrent();
       }
       const persistedVersion = await pending;
-      if (!readable()) throw new Error('Thread scope unavailable');
-      if (recordingId) {
-        release = await acquirePreparation();
-        if (!usable()) throw new Error('Thread scope unavailable');
-        const show = await getShow(thread.id);
-        if (!usable()) throw new Error('Thread scope unavailable');
-        intent = makeIntent(thread.id, text, show, closedDecision(show, thread.id), media, recordingId);
-        record = intent.type === 'thread_ledger.thread.append.v2';
-        result = await actions.send({ intent, show, fresh: true, confirmed: true, onHandoff: handoff,
-          onCommitted() { committed = true; if (record) records.track(intent.request_id); else consumeImages?.(); if (sendGeneration === generation) { sending = false; update(); } announce(); },
-          onStarted() { void (record ? records.reload() : refreshRecovery()).catch(() => {}); } });
-      } else {
-        // The message is stored under its own number first. Only then the box is empty, and every try sends that number.
-        await storedMessages();
-        intent = makeIntent(thread.id, text, null, undefined, media);
-        record = intent.type === 'thread_ledger.thread.append.v2';
-        if (consumeImages?.(intent.request_id) === false) throw new Error(DRAFT_CHANGED);
-        leaving.add(intent.request_id);
-        intent = record ? await outbox.records.persist(intent, persistedVersion)
-          : await outbox.persistConfirmedIntent(intent, { confirmed: true, requireNew: true, draftVersion: persistedVersion });
-        committed = true; releaseDraft(); leaveBox(intent.request_id, version);
-        if (sendGeneration === generation) { sending = false; update(); }
-        announce();
-        if (record) { records.track(intent.request_id); void records.reload().catch(() => {}); }
-        else void refreshRecovery().catch(() => {});
-        release = await acquirePreparation();
-        if (!usable()) throw new Error('Thread scope unavailable');
-        const show = await getShow(thread.id);
-        if (!usable()) throw new Error('Thread scope unavailable');
-        const started = () => { leaving.delete(intent.request_id); void (record ? records.reload() : refreshRecovery()).catch(() => {}); };
-        result = await (record ? actions.retryRecord({ intent, show, fresh: true, confirmed: true, onStarted: started, onHandoff: handoff })
-          : actions.sendUnstarted({ threadId: thread.id, requestId: intent.request_id, input: intent.input, show, fresh: true, confirmed: true, onStarted: started, onHandoff: handoff }));
-      }
+      if (!usable()) throw new Error('Thread scope unavailable');
+      release = await acquirePreparation();
+      if (!usable()) throw new Error('Thread scope unavailable');
+      const show = await getShow(thread.id);
+      if (!usable()) throw new Error('Thread scope unavailable');
+      const recordDraft = prior?.type === 'thread_ledger.thread.append.v2';
+      if (recordDraft && !recordEnabled) throw new Error('Thread unavailable');
+      const resumed = prior && !recordDraft ? prior : null;
+      intent = resumed || makeIntent(thread.id, text, show, closedDecision(show, thread.id, recordDraft ? prior.closed_decision : undefined), media || (recordDraft ? threadMedia(prior) : undefined), recordingId);
+      if (recordDraft) intent = { ...intent, request_id: prior.request_id };
+      record = intent.type === 'thread_ledger.thread.append.v2';
+      if (!recordingId) await storedMessages();
+      if (!recordingId && consumeImages?.(intent.request_id) === false) throw new Error(DRAFT_CHANGED);
+      const callbacks = {
+        onCommitted() {
+          committed = true; releaseDraft();
+          if (!recordingId) pictures.left([intent.request_id]);
+          else if (!record) consumeImages?.();
+          if (!recordingId) { attemptedVersion = version; resumedIntent = null; }
+          if (record) records.track(intent.request_id);
+          if (!recordingId && readable() && draftVersion === version) { composer.setText(''); draftVersion++; pending = null; }
+          if (sendGeneration === generation) { sending = false; update(); }
+          announce();
+          if (!record) void refreshRecovery().catch(() => {});
+        },
+        onStarted() { void (record ? records.reload() : refreshRecovery()).catch(() => {}); },
+        onHandoff() { release(); delivery(true); },
+      };
+      result = resumed
+        ? await actions.sendUnstarted({ threadId: thread.id, requestId: resumed.request_id, input: text, show, fresh: true,
+          confirmed: true, ...callbacks })
+        : await actions.send({ intent, show, fresh: true, draftVersion: recordingId ? undefined : persistedVersion, confirmed: true, ...callbacks });
       if (record) result = await followConflict(result);
       if (result?.state === 'answered' && readable()) onReply(intent.request_id);
       else if (record && result?.state === 'saved' && readable()) onSaved();
     } catch (error) {
       if (error?.message === DRAFT_CHANGED) throw error;
-      // The write can have succeeded although its answer was lost.
       const stored = !committed && !recordingId && (await storedMessages()).includes(intent?.request_id);
       if (stored) committed = true;
       if (readable() && (stored || error?.code === 'draft_claimed')) {
-        leaveBox(intent.request_id, version);
+        if (draftVersion === version) {
+          composer.setSavedImages(); composer.setText(''); draftVersion++; pending = null; resumedIntent = null;
+        }
         void records?.reload().catch(() => {});
         onSaved();
       } else if (readable() && !committed) {
-        // A recording has its own Retry.
-        failed = !recordingId; announce();
+        intentError = NOT_SENT; announce();
       }
-      if (committed && !recordingId) result ??= { state: 'not_submitted' };
     }
     finally {
       release(); releaseDraft();
-      if (intent) leaving.delete(intent.request_id);
       if (!committed && voiceHandoff?.id === recordingId) voiceHandoff = null;
       if (committed && readable()) {
         try {
@@ -320,18 +339,8 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     }
     return committed && intent.request_id;
   }
-  // The words of a stored message leave the box. If they were changed meanwhile, the box stays as it is.
-  function leaveBox(id, version) {
-    pictures.left([id]); attemptedVersion = version;
-    if (!readable() || draftVersion !== version) return;
-    composer.setSavedImages(); composer.setText(''); draftVersion++; pending = null;
-  }
-  function tryAgain() {
-    if (storageFailed) { saveCurrent(); return; }
-    if (usable()) send.click(); else reopen?.();
-  }
   input.addEventListener('input', changed);
-  again.addEventListener('click', tryAgain); update();
+  saveAgain.addEventListener('click', saveCurrent); update();
   return { async bring(text, attachments, items) {
     while (claim.held) await claim.settled();
     if (!usable()) return false;
@@ -339,19 +348,6 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     composer.setSavedImages([...composer.savedImages(), ...attachments.filter(image => !composer.savedImages().some(saved => saved.key === image.key))]);
     composer.setText([input.value, text].filter(Boolean).join('\n')); changed();
     await pending; return true;
-  },
-  // A message that was refused elsewhere gets its own row with Retry. A thread without a record takes no pictures.
-  async keep(intent) {
-    if (!readable() || (!recordEnabled && intent.attachments?.length)) return false;
-    if (recordEnabled) {
-      const { expected_lead, ...message } = intent;
-      await outbox.records.keep(message);
-      if (readable()) { records.track(message.request_id); await records.reload(); }
-    } else {
-      await outbox.persistConfirmedIntent(intent, { confirmed: true });
-      if (readable()) await refreshRecovery();
-    }
-    return true;
   }, historyRendered(node, latestAccepted) {
     if (!voiceHandoff) return;
     const { id, complete } = voiceHandoff;
@@ -364,13 +360,13 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     working.dispose();
     transcript?.removeEventListener('click', sendAction);
     input.removeEventListener('input', changed);
-    again.removeEventListener('click', tryAgain);
+    saveAgain.removeEventListener('click', saveCurrent);
     await composer.dispose(); ownVoice?.remove(); await pending?.catch(() => {});
-    status.remove(); again.remove(); recovery.remove(); }, flush: () => pending,
+    notice?.remove(); status.remove(); saveAgain.remove(); recovery.remove(); recordHost.remove(); }, flush: () => pending,
   async refreshStatuses() {
     if (leadChange && readable()) {
       // A poll shares the action queue so it cannot supersede an explicit
-      // Send read, or restore a grant after a newer refusal.
+      // Restore or Send read, or restore a grant after a newer refusal.
       let release;
       try {
         release = await acquirePreparation();

@@ -78,7 +78,7 @@ for (const newer of ['different input', 'same input']) {
     const thread = { id: wire.show.thread_id, title: wire.show.title };
     const view = await mountThreadComposer(dom.window.document.querySelector('#host'), { thread, outbox, draftQueue: queue, actions,
       env: dom.window, isCurrent: () => true, getShow: async () => wire.show,
-      makeIntent: (id, input, show) => ({ thread_id: id, request_id: `send-${++sendNumber}`, input, expected_lead: (show || wire.show).append_target }) });
+      makeIntent: (id, input, show) => ({ thread_id: id, request_id: `send-${++sendNumber}`, input, expected_lead: show.append_target }) });
     t.after(async () => { await view.dispose(); dom.window.close(); });
     const input = dom.window.document.querySelector('[data-next-message]');
     const send = [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Send');
@@ -101,7 +101,7 @@ test('after retry the status control addresses the new successor request', async
   const button = label => [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === label);
   await flush(); button('Retry').click(); await flush(); await flush();
   const successor = x.dom.window.document.querySelector('[data-thread-request-id="successor"]'); assert.ok(successor);
-  await view.refreshStatuses(); await flush();
+  successor.querySelector('button').click(); await flush();
   assert.equal(x.calls.some(value => Array.isArray(value) && value[1] === 'successor'), true);
   assert.equal(x.calls.at(-1), 'successor');
 });

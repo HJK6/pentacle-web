@@ -157,10 +157,7 @@ test('only an exact request-bound pre-admission stale-lead refusal resolves the 
   assert.equal((await box.readStatus(original.thread_id, original.request_id)).state, 'pending');
   const result = await box.recordRefusal({ threadId: original.thread_id, requestId: original.request_id, response });
   assert.equal(result.state, 'refused_stale_lead');
-  // A person can try again: the service is asked first, and a message it does know is not sent once more.
-  await box.reserveStatusRead({ threadId: original.thread_id, originalRequestId: original.request_id, statusRequestId: 'read' });
-  await box.recordStatus({ threadId: original.thread_id, originalRequestId: original.request_id, statusRequestId: 'read',
-    response: { ...status('unknown'), request_id: 'read' } });
+  await assert.rejects(box.reserveStatusRead({ threadId: original.thread_id, originalRequestId: original.request_id, statusRequestId: 'read' }), /refused/);
   const reopened = createThreadOutbox({ store, scope: 'scope-refusal', clientId: 'client' });
   assert.equal((await reopened.listIntents(original.thread_id))[0].state, 'refused_stale_lead');
 });

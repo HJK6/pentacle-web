@@ -295,7 +295,7 @@ test('after combining, the list has only the remaining thread and its page has t
 });
 
 for (const way of ['its next refresh', 'a press on Send', 'an old link']) {
-  test(`a page of the combined thread stays there after ${way}, sends nothing and loses no words`, async t => {
+  test(`a page of the combined thread stays there after ${way}, sends nothing and keeps the unsent words`, async t => {
     const store = storeFixture();
     await outbox(store).saveDraft(A, DRAFT);
     const page = await openPage(t, { state: way === 'an old link' ? 'merged' : 'before', store, link: A });
@@ -307,10 +307,7 @@ for (const way of ['its next refresh', 'a press on Send', 'an old link']) {
     }
     assert.deepEqual(page.words(), []);
     offered(page);
-    if (way === 'a press on Send') {
-      const box = outbox(store), rows = [...await box.records.list(A), ...await box.listIntents(A)];
-      assert.deepEqual(rows.map(row => row.intent.input), [DRAFT]); assert.equal(await box.readDraft(A), '');
-    } else assert.equal(await outbox(store).readDraft(A), DRAFT);
+    assert.equal(await outbox(store).readDraft(A), DRAFT);
     assert.equal(await outbox(store).readDraft(B), null);
     page.quiet();
   });
