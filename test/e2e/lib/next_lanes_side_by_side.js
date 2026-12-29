@@ -210,7 +210,13 @@ function mapProbe() {
     if (node.dataset.more !== undefined) { labels.push({ id: node.dataset.testid, ring, text: node.textContent, r: box(node) }); continue; }
     const label = node.querySelector('.next-lanes-lbl');
     if (!label || !visible(label)) continue;
-    for (const part of label.querySelectorAll('strong, .age')) labels.push({ id: node.dataset.proj || node.dataset.lane, ring, text: part.textContent, r: box(part) });
+    // The backing is painted on each wrapped span. A strong element's
+    // bounding box also covers empty space beside shorter lines.
+    for (const part of label.querySelectorAll('strong span, .age')) {
+      for (const {left, top, right, bottom} of part.getClientRects()) {
+        labels.push({ id: node.dataset.proj || node.dataset.lane, ring, text: part.textContent, r: {left, top, right, bottom} });
+      }
+    }
   }
   for (const name of map.querySelectorAll('.next-lanes-arc')) if (visible(name)) labels.push({ id: 'name', ring: 'name', text: name.textContent, r: box(name) });
   return {

@@ -1255,19 +1255,29 @@ async function nextLanesProjectsRun(ctx, _ownedIds, hooks) {
   const inventory = normalizeWorkLanesInventory(fixture.frame);
   const entries = laneEntries(inventory, laneInputs(inventory.lanes, {}));
   await install(ctx, hooks, 1440, fixture.lanes, fixture.frame);
+  // A scrollbar can shrink the map below 440 and step back the very places under test.
+  await ctx.session.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1200, deviceScaleFactor: 1, mobile: false });
   const nodeOf = id => `[data-testid="next-lanes-map"] .next-lanes-node[data-proj="${id}"], [data-testid="next-lanes-map"] .next-lanes-node[data-lane="${id}"]`;
   await wait(ctx, `!!document.querySelector(${sel(nodeOf(F.PROJECT_ONE_ID))}) && !!document.querySelector(${sel(nodeOf(F.PROJECT_TWO_ID))})`, 'both projects on the map');
   const settle = () => ctx.session.eval(`new Promise(resolve => { const read = () => [...document.querySelectorAll('[data-testid="next-lanes-map"] .next-lanes-node')].map(n => n.style.left + n.style.top).join('|');
     let last = read(), still = 0; const tick = () => { const now = read(); still = now === last ? still + 1 : 0; last = now; if (still >= 3) resolve(true); else setTimeout(tick, 120); }; setTimeout(tick, 120); })`);
   const drawnCentres = () => ctx.session.eval(`(() => { const map = document.querySelector('[data-testid="next-lanes-map"]');
     const hub = map.querySelector('.next-lanes-hub'); const at = el => ({ x: parseFloat(el.style.left), y: parseFloat(el.style.top) });
-    const h = at(hub); return { open: map.dataset.open, height: parseFloat(map.style.height), width: parseFloat(map.style.width),
+    const boxes = {};
+    for (const button of map.querySelectorAll('.next-lanes-node[data-lane],.next-lanes-node[data-proj]')) {
+      const ring = button.querySelector('.next-lanes-ring').getBoundingClientRect();
+      const x = ring.x + ring.width/2, y = ring.y + ring.height/2;
+      boxes[button.dataset.lane || button.dataset.proj] = [...button.querySelectorAll('strong span,.age')]
+        .flatMap(el => [...el.getClientRects()].map(r => [r.left-x, r.top-y, r.right-x, r.bottom-y]));
+    }
+    const heading = map.querySelector('.next-lanes-arc')?.getBoundingClientRect().height;
+    const h = at(hub); return { open: map.dataset.open, boxes, heading, height: parseFloat(map.style.height), width: parseFloat(map.style.width),
       nodes: Object.fromEntries([...map.querySelectorAll('.next-lanes-node')].filter(n => n.dataset.proj || n.dataset.lane).map(n => [n.dataset.proj || n.dataset.lane, { x: Math.round((at(n).x - h.x) * 1000) / 1000, y: Math.round((at(n).y - h.y) * 1000) / 1000 }])) }; })()`);
   const comparePlan = async (open, label) => {
     await settle();
     const drawn = await drawnCentres();
     // The plan is the shared one at the width the map was drawn: 440, or the room a classic scrollbar leaves.
-    const states = lanesMapStates(entries, drawn.width);
+    const states = lanesMapStates(entries, drawn.width, open ? { project: open, boxes: drawn.boxes, heading: drawn.heading } : undefined);
     const plan = states.plans[open], want = states.at[open];
     const rel = id => ({ x: Math.round(want[id].x * 1000) / 1000, y: Math.round(want[id].y * 1000) / 1000 });
     // Option A: on a map narrower than 440 the outer places the plan steps back while an inner project is open fade out and, at
@@ -1319,6 +1329,12 @@ async function nextLanesProjectsRun(ctx, _ownedIds, hooks) {
     await realPointerClick(ctx, nodeOf(F.PROJECT_ONE_ID));
     await wait(ctx, `document.querySelector('[data-testid="next-lanes-map"]')?.dataset.open === ${sel(F.PROJECT_ONE_ID)}`, 'project opens on the map');
     await comparePlan(F.PROJECT_ONE_ID, `${theme} project open`);
+    const { mapProbe, mapLabelOverlaps } = require('./next_lanes_side_by_side');
+    const probe = await ctx.session.eval(`(${mapProbe.toString()})()`);
+    const overlaps = mapLabelOverlaps(probe.labels);
+    check(ctx, `${theme}: the open project's names and ages stay clear of outer names at 440`,
+      probe.width === 440 && new Set(probe.labels.filter(label => label.ring === 'out').map(label => label.id)).size === 2 && overlaps.length === 0,
+      { width: probe.width, labels: probe.labels, overlaps });
     await ctx.session.screenshot(path.join(ctx.report.dir, `next-lanes-projects-${theme}-open.png`));
     await realPointerClick(ctx, nodeOf(F.L11_ID));
     await wait(ctx, `document.querySelector('.next-lanes-scroll')?.dataset.level === 'lane' && !document.querySelector('[data-testid="next-lanes-stack"]')`, 'lane page after the push');

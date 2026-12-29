@@ -647,3 +647,22 @@ test('F17: a quiet lane of an opened inner project on a ring of 52 is drawn mute
   assert.ok(mark('z0').classList.contains('on') && mark('z0').querySelectorAll('circle.arc').length > 0, 'the busy member keeps its rings');
   dom.window.close();
 });
+
+test('an outer name can make room for the open project without losing its button', () => {
+  const lanes = Array.from({ length: 6 }, (_, i) => solo('a' + i, 'working', i, 'Meadow'));
+  const entries = fleetOf(quietSolos(7).map(l => ({ ...l, title: 'Meadow' })), [{ id: 'pa', title: 'Atlas', lanes }]);
+  const { map, root } = mount({ entries });
+  const button = () => root.querySelector('[data-lane="q5"]');
+  const opacity = () => button().querySelector('.next-lanes-lbl').style.opacity;
+  const point = centre(button());
+  // This DOM fixture has no font layout. Supply the measured planner's decision.
+  map.states.at.pa.q5.hideLabel = true;
+  map.move('pa');
+  assert.equal(opacity(), '0');
+  assert.deepEqual(centre(button()), point);
+  assert.equal(button().getAttribute('aria-label'), 'Meadow');
+  assert.ok(!button().disabled && button().tabIndex >= 0);
+  map.move('');
+  assert.equal(opacity(), '1');
+  map.destroy();
+});
