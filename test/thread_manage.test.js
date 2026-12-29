@@ -213,3 +213,11 @@ test('the Web change route forwards only complete changes of one scope and retur
   current = false;
   await assert.rejects(rpc.change({ sender }, namespace, archive), /scope/);
 });
+
+test('after a lost answer a changed thread is never deleted without a new question', async t => {
+  const s = await open(t); s.answers.push(new Error('timeout'));
+  await s.remove(); assert.equal(s.notice(), 'Try again');
+  s.service.revision = 'r9'; s.again().click(); await s.settle();
+  assert.deepEqual(s.sent.map(frame => frame.expected_revision), ['r1']);
+  assert.ok(s.host.querySelector('.next-chat-question'));
+});

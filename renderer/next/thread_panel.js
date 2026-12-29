@@ -150,7 +150,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     if (state.denied || !state.context || !selectedAuthorized(id)) return undefined;
     const { busy, notice } = manage.state(id) || {}, lead = shownLead(lastShow);
     return { subject: 'thread', name: state.context.title || '', question: 'Delete thread?', pending: !!busy, notice,
-      canDelete: canArchive(lastShow), rename: title => manage.rename(id, title), remove: () => manage.archive(id, lead),
+      canDelete: canArchive(lastShow), rename: title => manage.rename(id, title), remove: () => manage.archive(id, lead), changed: () => manage.changed(id),
       dismiss: () => manage.dismiss(id) };
   }
   function publishSummary() {

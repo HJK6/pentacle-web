@@ -11,11 +11,12 @@ const FIRST = {
   thread_accountable_lane_open: 'Work is still open',
 };
 // A notice is { text, again }: `again(item, ask)` repeats the change on what the header shows now, or asks before Delete.
-// Without a code nobody knows whether it changed, so only Try again stands there.
+// Without a code nobody knows whether it changed, so only Try again stands there. A thread that changed since the
+// person confirmed is never deleted without a new question.
 function notDeleted(code) {
   if (FIRST[code]) return { text: FIRST[code] };
   if (code === NO_OFFER) return { text: 'Not deleted' };
-  return { text: code ? 'Not deleted' : '', again: code === CONFLICT ? (_item, ask) => ask() : item => item.remove() };
+  return { text: code ? 'Not deleted' : '', again: async (item, ask) => { if (code === CONFLICT || await item.changed()) ask(); else await item.remove(); } };
 }
 function notRenamed(code, title) {
   if (code === 'thread_title_invalid') return { text: 'Use a name on one line' };
@@ -47,7 +48,7 @@ async function sendChange(cc, namespace, frame) {
 // `archives` keeps a request without an answer, so asking again repeats exactly that request
 // while the thread is unchanged.
 function createThreadManage({ cc, namespace, nextId, archives = new Map(), onChange = () => {}, onRenamed = () => {}, onArchived = () => {} }) {
-  const states = new Map();
+  const states = new Map(), confirmed = new Map();
   const set = (id, state) => { if (state) states.set(id, state); else states.delete(id); onChange(id); };
   async function run(id, state, work, words) {
     if (states.get(id)?.busy) return;
@@ -56,9 +57,23 @@ function createThreadManage({ cc, namespace, nextId, archives = new Map(), onCha
     try { await work(); } catch (error) { notice = words(refusal(error)); }
     set(id, notice && { notice });
   }
-  async function archive(id, expected) {
+  async function read(id) {
     const show = decodeThreadShow(await cc.threadShow(namespace, id, 'composite_v2', 'refresh'), id);
     if (!show || show.merged_into !== null) throw new Error('Thread unavailable');
+    return show;
+  }
+  // The thread is not the one the last Delete was confirmed for. Unread, nobody knows, so the person is asked.
+  async function changed(id) {
+    const last = confirmed.get(id);
+    if (!last) return false;
+    try {
+      const show = await read(id), lead = shownLead(show);
+      return show.state !== 'finished' && (show.revision !== last.revision
+        || lead?.stream_id !== last.lead?.stream_id || lead?.generation !== last.lead?.generation);
+    } catch (_) { return true; }
+  }
+  async function archive(id, expected) {
+    const show = await read(id);
     const lead = shownLead(show);
     let frame = archives.get(id);
     // Repeat only while the thread is still as it was. One that was reopened since gets a new request.
@@ -75,11 +90,13 @@ function createThreadManage({ cc, namespace, nextId, archives = new Map(), onCha
       frame = { type: ARCHIVE, thread_id: id, request_id: nextId(), expected_revision: show.revision, expected_lead: lead };
       archives.set(id, frame);
     }
+    confirmed.set(id, { revision: frame.expected_revision, lead: frame.expected_lead });
     try { await sendChange(cc, namespace, frame); archives.delete(id); }
     catch (error) { if (refusal(error)) archives.delete(id); throw error; }
   }
   return {
     state: id => states.get(id),
+    changed,
     dismiss: id => { if (states.get(id)?.notice) set(id); },
     rename: (id, title) => run(id, { title }, async () => {
       await sendChange(cc, namespace, { type: RENAME, thread_id: id, request_id: nextId(), title });
