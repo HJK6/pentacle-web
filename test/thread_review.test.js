@@ -300,12 +300,13 @@ function localTime(t) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T14:00:00Z') });
 }
 
-test('thread local time on a hold with a deadline', async t => {
+test('a dated hold keeps the preview and stays private', async t => {
   localTime(t);
   const { state, get, click } = await panel(t);
   state.threads.find(thread => thread.thread_id === 'hold').rolling.hold.until = utc;
+  assert.match(get('[data-thread-id="hold"]').textContent, /Work continues/);
   await click('[data-thread-id="hold"]');
-  assert.equal(get('.threads-review-hold span').textContent, 'On hold until 11:00 AM CST');
+  assert.equal(get('.threads-review-hold'), null);
 });
 
 test('thread local time on a return proposal', async t => {
@@ -343,10 +344,11 @@ test('thread local time in the pending list title', async t => {
   assert.equal(get(select('q-return') + ' .threads-preview').textContent, 'Meet at 11:00 AM CST');
 });
 
-test('a hold without a deadline stays undated', async t => {
+test('an indefinite hold stays private', async t => {
   const { get, click } = await panel(t);
+  assert.match(get('[data-thread-id="hold"]').textContent, /Work continues/);
   await click('[data-thread-id="hold"]');
-  assert.equal(get('.threads-review-hold span').textContent, 'On hold');
+  assert.equal(get('.threads-review-hold'), null);
 });
 
 for (const day of [29, 30]) {

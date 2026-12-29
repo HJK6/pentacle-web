@@ -31,7 +31,7 @@ function button(host, cls, label, action) {
 function mountThreadDecision(host, controller, context) {
   const { threadId, review, threadScope } = context;
   if (!review) return controller.mountCards(host, context);
-  const { proposal, hold, notice, back, sendReview, recap } = review;
+  const { proposal, notice, back, sendReview, recap } = review;
   const localize = reviewLocalizer(new Date().toISOString(), recap?.sourceTime);
   if (recap) {
     const note = add(host, 'section', 'thread-recap');
@@ -42,15 +42,6 @@ function mountThreadDecision(host, controller, context) {
   }
   if (back) button(host, 'threads-review-link', '‹ All pending', back);
   if (notice) add(host, 'p', 'threads-review-notice', notice).setAttribute('role', 'status');
-  if (hold) {
-    const line = add(host, 'div', 'threads-review-hold');
-    add(line, 'span', '', hold.until ? localize('On hold until ' + hold.until) : 'On hold');
-    const release = button(line, 'threads-review-link', 'Release hold', async () => {
-      release.disabled = true;
-      try { await sendReview(threadId, hold, null, () => threadScope.active); }
-      finally { release.disabled = false; }
-    });
-  }
   let unmount;
   function mount() {
     if (proposal) {
