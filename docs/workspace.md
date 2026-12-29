@@ -27,7 +27,7 @@ message and keep its text.
 
 ## Read times in Threads
 
-The browser shows hold deadlines, proposed return times and UTC times
+The browser shows proposed return times and UTC times
 in recaps and pending items in your local time zone. It adds the date
 when the time falls on another day. For a UTC time without a date in an
 older recap, Web uses the source message’s date. If that date is unknown,
