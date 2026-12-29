@@ -325,7 +325,7 @@ function writeProfile(scratch, daemonPort, modelerFixtureUrl = null, catalog = n
   };
   const config = {
     appName: 'Pentacle',
-    features: { mic: false, chatUi: true, inputBar: true, dashboards: true, assistantRole: 'web-gate-chat-tools-protected' },
+    features: { mic: false, chatUi: true, dashboards: true, assistantRole: 'web-gate-chat-tools-protected' },
     ...(modelerFixtureUrl ? { dashboardHub: { url: modelerFixtureUrl } } : {}),
     ...(Object.keys(dashboards).length ? { dashboards } : {}),
     tmux: 'tmux',

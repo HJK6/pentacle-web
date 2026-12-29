@@ -87,14 +87,10 @@ module.exports = {
     "brightWhite": "#d6e8da"
   },
   "features": {
-    "defaultChatView": true, // default true: new sessions open in Chat; false opens Terminal
-    "chatFirstStyle": false, // default false; optional chat-first look (reload after changing)
-    "inputBar": true, // compatibility-only, currently unused
     "dashboards": false, // default false; optional dashboard adapters
     "mic": false, // default false; requires an independently installed, running mic endpoint
     "sourceTags": false, // default false; session host tags
-    "showTurnDuration": false, // default false; timing annotations in Chat
-    "rawTmux": false // compatibility-only, currently unused
+    "showTurnDuration": false // default false; timing annotations in Chat
   },
   "chatStream": {
     // hostMap: { local: 'laptop', remote: 'workstation' }, // default {}; exact routing aliases

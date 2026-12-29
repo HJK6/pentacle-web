@@ -22,7 +22,7 @@ function writeGenericProfile(t) {
   fs.writeFileSync(file, `'use strict';
 module.exports = {
   appName: 'Pentacle', appId: 'com.pentacle.web',
-  features: { mic: false, usage: true, chatUi: true, inputBar: true, dashboards: true, sourceTags: true },
+  features: { mic: false, usage: true, chatUi: true, dashboards: true, sourceTags: true },
   hosts: { builder: { host: 'builder.example', user: 'op', port: 22 }, desk: { host: 'desk.example', user: 'op', port: 22 } },
   chatStream: {
     localHost: 'primary',

@@ -85,7 +85,6 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | --- | --- | --- |
 | `features` | Object; example flags below | Defaults before saved Settings overrides. |
 | `features.chatUi` | Legacy, ignored | Web always requests the configured assistant. The daemon decides whether to include it. |
-| `features.inputBar` | Boolean; example true | Retained compatibility flag; currently unused. |
 | `features.usage` | Legacy, ignored | Web always subscribes to available usage updates. The daemon needs a configured limits collector to supply fresh data. |
 | `features.dashboards` | Boolean; false | Dashboard/widgets controls; actual backends require external adapters. |
 | `dashboards` | Object; absent | Dashboard view settings below. A host's `publicConfig` never sends `catalogRoot` to the renderer. |
@@ -99,7 +98,6 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | `features.sourceTags` | Boolean; false | Host tags on sessions. Reload after changing. |
 | `features.showTurnDuration` | Boolean; false | Timing annotations in Chat; changes live. |
 | `features.assistantRole` | String; absent or empty | Private opt-in for a daemon session with exactly this existing `role`. That row pins first and cannot be deleted in the browser. Public examples leave it off; do not commit a private role value. |
-| `features.rawTmux` | Boolean; example false | Retained compatibility flag; currently unused. |
 | `mic` | Object; absent | Optional microphone settings below. |
 | `micServerUrl` | String; `http://127.0.0.1:7780` | Mic HTTP endpoint unless useStreamHost is enabled. |
 | `mic.useStreamHost` | Boolean; false | Derive `http://<chatStream.url hostname>:7780`. Missing/invalid chatStream URL falls back to micServerUrl. |
