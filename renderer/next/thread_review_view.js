@@ -38,7 +38,6 @@ function mountThreadDecision(host, controller, context) {
     const note = add(host, 'section', 'thread-recap');
     add(note, 'small', '', 'Recap');
     add(note, 'strong', '', localize(recap.summary));
-    if (recap.owner) add(note, 'span', '', 'Owner · ' + recap.owner);
     if (recap.next) add(note, 'span', '', 'Next · ' + localize(recap.next));
   }
   if (back) button(host, 'threads-review-link', '‹ All pending', back);

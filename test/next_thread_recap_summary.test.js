@@ -54,16 +54,18 @@ function originals(root) {
   return messages;
 }
 
-test('Web recap shows all three fields on first open and reopen while keeping every original', async t => {
+test('Web recap shows the summary and next step without the owner on first open and reopen while keeping every original', async t => {
   const p = await open(t, { ...wire.show, rolling });
   const before = originals(p.root);
   assert.ok(p.note(), 'missing summary on first open');
-  for (const text of [recap.summary, recap.owner, recap.next]) assert.ok(p.note().textContent.includes(text));
+  const visible = () => Array.from(p.note().children, child => child.textContent);
+  const expected = ['Recap', recap.summary, 'Next · ' + recap.next];
+  assert.deepEqual(visible(), expected);
   assert.equal(p.note().querySelector('button, a, passed'), null);
   p.root.querySelector('.threads-back').click();
   await flush();
   await p.select();
-  assert.ok(p.note());
+  assert.deepEqual(visible(), expected);
   assert.deepEqual(originals(p.root), before);
 });
 
