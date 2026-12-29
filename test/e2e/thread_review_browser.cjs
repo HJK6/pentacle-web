@@ -163,6 +163,27 @@ async function journey() {
     assert.deepEqual(answer.payload, { selections: ['iphone'], custom_text: 'On the small one', submit: true });
     assert.equal(await page.evaluate(() => window.review.appends.length), 0);
     await page.evaluate(() => window.review.close());
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.reload();
+    await page.waitForFunction(() => !!window.review);
+    await context.setOffline(true);
+    await context.setOffline(false);
+    await page.evaluate(async () => {
+      window.review.threads.find(row => row.thread_id === 'first').rolling.hold = { revision: 'new', until: null };
+      await window.review.panel.refreshReview();
+    });
+    assert.doesNotMatch(await page.locator('body').innerText(), /On hold|Release hold|Hold released/);
+    await pending.click();
+    await select('ask-first');
+    await detail('Music composer');
+    await page.locator('.chat-inline-questions .nq-form').waitFor();
+    assert.doesNotMatch(await page.locator('body').innerText(), /On hold|Release hold|Hold released/);
+    await option('pixel').click();
+    await send.click();
+    await page.waitForFunction(() => window.review.answers.length === 1);
+    assert.equal((await calls()).length, 0);
+    await page.evaluate(() => window.review.close());
+    console.log('PASS narrow held thread refresh and question after reconnect');
     await context.close();
     assert.deepEqual(errors, []);
     console.log('PASS thread review browser: list, queue, chat, dismissal, hold, merge preview, defer, finished question');
