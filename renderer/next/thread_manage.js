@@ -3,22 +3,24 @@ const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/thre
 
 const RENAME = 'thread_ledger.thread.rename';
 const ARCHIVE = 'thread_ledger.thread.archive.v1';
-const WAITING = 'A question here still waits for your answer. Answer it first.';
-const PROMISED = 'The agent still owes you something it promised here. Delete the thread after that is done.';
-const REASONS = {
-  thread_pending_reply: 'A message here still waits for its answer. Delete the thread after the answer arrives.',
-  thread_question_pending: WAITING, home_discussion_answer_required: WAITING, thread_question_required: WAITING,
-  thread_promise_pending: PROMISED, thread_commitment_pending: PROMISED,
-  thread_replacement_pending: 'This thread is changing its agent. Try again when that is done.',
-  thread_revision_conflict: 'This thread just changed. Check it, then try again.',
-  thread_lead_handoff_in_flight: 'This thread is changing its agent. Try again when that is done.',
-  thread_accountable_lane_open: 'This thread still has open work. Finish that first.',
-  thread_close_unsettled: 'The assistant still has points of this thread to settle. Delete the thread after that is done.',
-  thread_show_first: 'The assistant wants to show you the result of this thread first.',
-  thread_feedback_pending: 'Your feedback here is not settled yet. Delete the thread after that is done.',
-  thread_report_pending: 'A report here still waits for your review.',
-  thread_title_invalid: 'Use a name on one line.',
+// What a person has to do first. Any other refusal of Delete says only that nothing was deleted.
+const ANSWER = 'Answer the open question first', NO_OFFER = 'thread_archive_unavailable', CONFLICT = 'thread_revision_conflict';
+const FIRST = {
+  thread_question_pending: ANSWER, home_discussion_answer_required: ANSWER, thread_question_required: ANSWER,
+  thread_report_pending: 'Review the open report first',
+  thread_accountable_lane_open: 'Work is still open',
 };
+// A notice is { text, again }: `again(item, ask)` repeats the change on what the header shows now, or asks before Delete.
+// Without a code nobody knows whether it changed, so only Try again stands there.
+function notDeleted(code) {
+  if (FIRST[code]) return { text: FIRST[code] };
+  if (code === NO_OFFER) return { text: 'Not deleted' };
+  return { text: code ? 'Not deleted' : '', again: code === CONFLICT ? (_item, ask) => ask() : item => item.remove() };
+}
+function notRenamed(code, title) {
+  if (code === 'thread_title_invalid') return { text: 'Use a name on one line' };
+  return { text: code ? 'Not renamed' : '', again: item => item.rename(title) };
+}
 
 function canArchive(show) {
   return show?.archive_protocol === 'thread_archive_v1' && show.state !== 'finished' && show.merged_into === null;
@@ -68,8 +70,8 @@ function createThreadManage({ cc, namespace, nextId, archives = new Map(), onCha
     if (show.state === 'finished') return;
     if (!frame) {
       if (!show.revision || lead?.stream_id !== expected?.stream_id || lead?.generation !== expected?.generation)
-        throw { error_code: 'thread_revision_conflict' };
-      if (!canArchive(show)) throw { error_code: 'thread_archive_unavailable' };
+        throw { error_code: CONFLICT };
+      if (!canArchive(show)) throw { error_code: NO_OFFER };
       frame = { type: ARCHIVE, thread_id: id, request_id: nextId(), expected_revision: show.revision, expected_lead: lead };
       archives.set(id, frame);
     }
@@ -82,11 +84,8 @@ function createThreadManage({ cc, namespace, nextId, archives = new Map(), onCha
     rename: (id, title) => run(id, { title }, async () => {
       await sendChange(cc, namespace, { type: RENAME, thread_id: id, request_id: nextId(), title });
       await onRenamed(id);
-    }, code => code ? REASONS[code] || 'This thread cannot be renamed right now. Nothing changed.'
-      : 'Could not confirm the new name. Check the connection and try again.'),
-    archive: (id, lead) => run(id, {}, async () => { await archive(id, lead); await onArchived(id); },
-      code => code ? REASONS[code] || 'This thread cannot be deleted right now. Nothing changed.'
-        : 'Could not confirm that the thread was deleted. Try again to check.'),
+    }, code => notRenamed(code, title)),
+    archive: (id, lead) => run(id, {}, async () => { await archive(id, lead); await onArchived(id); }, notDeleted),
   };
 }
 module.exports = { createThreadManage, canArchive, shownLead, sendChange, refusal };

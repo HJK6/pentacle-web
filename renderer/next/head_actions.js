@@ -72,18 +72,25 @@ function mountHeadActions({ card, head, heading, title, renameButton, deleteButt
     head.append(asking);
     cancel.focus();
   }
+  // A notice is one line, or { text, again } where Try again can help.
   function showNotice(item) {
-    if (notice?.text === item?.notice) return;
+    if (notice?.shown === item?.notice) return;
     notice?.el.remove();
     notice = null;
     if (!item?.notice) return;
-    const el = make('p', 'thread-notice', item.notice), close = make('button', '', '×');
+    const shown = item.notice, { text, again } = typeof shown === 'string' ? { text: shown } : shown;
+    const el = make('p', 'thread-notice', text), close = make('button', '', '×');
     el.setAttribute('role', 'alert');
     close.setAttribute('aria-label', 'Dismiss');
     close.onclick = () => target()?.dismiss?.();
+    if (again) {
+      const retry = make('button', 'thread-notice-again', 'Try again');
+      retry.onclick = () => { const now = ready(); if (now) void again(now, startDelete); };
+      el.append(retry);
+    }
     el.append(close);
     card.append(el);
-    notice = { text: item.notice, el };
+    notice = { shown, el };
   }
   // Paint what the target offers. A target that is gone offers nothing.
   function update() {

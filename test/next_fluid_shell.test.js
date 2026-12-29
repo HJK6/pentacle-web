@@ -2939,7 +2939,7 @@ test('Rename and Delete in a registered thread act on the thread and never on it
   await eventually(() => !tool('Rename').disabled);
   assert.equal(card.querySelector('.next-chat-title').textContent, 'Garden plan');
   tool('Thread options').click(); tool('Delete').click();
-  assert.match(card.querySelector('.next-chat-question').textContent, /history is kept/);
+  assert.match(card.querySelector('.next-chat-question').textContent, /^Delete thread\?$/);
   assert.equal(tool('Close').hidden, true);
   card.querySelector('.next-chat-confirm').click();
   await eventually(() => card.hidden);

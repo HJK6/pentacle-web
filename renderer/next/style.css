@@ -501,6 +501,7 @@ html[data-rail] .next-app>.popover.chat-switch{right:auto;bottom:auto;left:var(-
 .card-head .next-chat-ask .next-chat-question{flex:0 1 auto;min-width:0;line-height:1.25}
 .thread-notice{position:absolute;top:54px;left:16px;right:16px;z-index:4;display:flex;align-items:flex-start;gap:10px;margin:0;padding:10px 12px;border-radius:12px;background:var(--float);box-shadow:0 0 0 1px var(--line-strong),0 12px 36px var(--shade-pop);color:var(--text);font-size:13px;line-height:1.4}
 .thread-notice button{margin-left:auto;padding:0 6px;color:var(--dim);font-size:16px;line-height:18px}
+.thread-notice .thread-notice-again{margin:0;padding:0;color:var(--accent);font-size:13px;font-weight:600}
 .chat-card .card-head>.icon-button:disabled{opacity:.4;cursor:default}
 .rail-button.update-button{color:var(--accent)}
 .brand.assistant-unread::after{content:'';position:absolute;top:2px;right:2px;width:9px;height:9px;margin:0}
