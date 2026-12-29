@@ -66,6 +66,10 @@ function mountThreadOptions(head, rename, remove, full) {
     (items().at(last ? -1 : 0) || trigger).focus();
   }
   trigger.onclick = () => menu.hidden ? open() : close(true);
+  // A press in the padding belongs to the menu, even outside its buttons.
+  menu.addEventListener('pointerdown', event => {
+    if (event.target === menu) event.stopPropagation();
+  });
   // Dismiss before the chosen action moves focus to a dialog, input or question.
   menu.addEventListener('click', event => {
     const item = event.target.closest('button');
