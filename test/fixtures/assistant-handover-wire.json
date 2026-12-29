@@ -1,0 +1,1428 @@
+{
+ "one place": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "one-place",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Please verify the last twenty seconds of the demo.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-8a45d1ac34fe4caeb5db73dee5773a8e",
+      "thread_ids": [
+       "thr-8a45d1ac34fe4caeb5db73dee5773a8e"
+      ],
+      "sent_thread_ids": [
+       "thr-8a45d1ac34fe4caeb5db73dee5773a8e"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-forward-bfdc6922ebb2345f6ef545933889c046d240951aab7b5faf4af4995cc1008aa5",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "All twenty seconds played.",
+    "reply_to_message_id": "one-place",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-8a45d1ac34fe4caeb5db73dee5773a8e",
+      "handover": true,
+      "title": "Demo playback",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "one-place",
+       "daemon_seq": 1,
+       "preview": "Please verify the last twenty seconds of the demo."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-8a45d1ac34fe4caeb5db73dee5773a8e": "Demo playback"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "one-place",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-8a45d1ac34fe4caeb5db73dee5773a8e"
+      ],
+      "sent_thread_ids": [
+       "thr-8a45d1ac34fe4caeb5db73dee5773a8e"
+      ]
+     }
+    },
+    "4": {
+     "message_id": "publication:home-answer-home-forward-bfdc6922ebb2345f6ef545933889c046d240951aab7b5faf4af4995cc1008aa5",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-8a45d1ac34fe4caeb5db73dee5773a8e",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "one-place",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-8a45d1ac34fe4caeb5db73dee5773a8e": {
+     "title": "Demo playback",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  }
+ },
+ "a new thread": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "new",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Could we create a searchable directory of local walking trails?",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-511b1ea5743c4e9983efba9620e70e77",
+      "thread_ids": [
+       "thr-511b1ea5743c4e9983efba9620e70e77"
+      ],
+      "sent_thread_ids": [
+       "thr-511b1ea5743c4e9983efba9620e70e77"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-input-6d7489921bcda3d0a2399247d7d9c3183be564ef5162954e1037303036121035",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "A directory could filter by distance and terrain.",
+    "reply_to_message_id": "new",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-511b1ea5743c4e9983efba9620e70e77",
+      "handover": true,
+      "title": "Walking trails",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "new",
+       "daemon_seq": 1,
+       "preview": "Could we create a searchable directory of local walking trails?"
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-511b1ea5743c4e9983efba9620e70e77": "Walking trails"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "new",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-511b1ea5743c4e9983efba9620e70e77"
+      ],
+      "sent_thread_ids": [
+       "thr-511b1ea5743c4e9983efba9620e70e77"
+      ]
+     }
+    },
+    "4": {
+     "message_id": "publication:home-answer-home-input-6d7489921bcda3d0a2399247d7d9c3183be564ef5162954e1037303036121035",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-511b1ea5743c4e9983efba9620e70e77",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "new",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-511b1ea5743c4e9983efba9620e70e77": {
+     "title": "Walking trails",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  }
+ },
+ "two places": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "two-places",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Playback loses sound on seek. Mobile clips the volume slider.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-2038ea75108849d4a8ed60767ac36223",
+       "thr-4d8bdf1c106240938cdb194a2b96d232"
+      ],
+      "sent_thread_ids": [
+       "thr-2038ea75108849d4a8ed60767ac36223",
+       "thr-4d8bdf1c106240938cdb194a2b96d232"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-forward-9b2b6709df4891e7f64b40fb75b2c2e91f8f35737867c607205ba25bd5aa2c29",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 5,
+    "text": "The slider exceeds the viewport.",
+    "reply_to_message_id": "two-places",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-4d8bdf1c106240938cdb194a2b96d232",
+      "handover": true,
+      "title": "Mobile",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1,
+       "preview": "Playback loses sound on seek. Mobile clips the volume slider."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "part"
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-forward-abe026e43f9813d34f551ff9d2031a77a06a2789ae246c958152e8ace56d42d9",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 7,
+    "text": "Seeking drops the sound track.",
+    "reply_to_message_id": "two-places",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-2038ea75108849d4a8ed60767ac36223",
+      "handover": true,
+      "title": "Demo playback",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1,
+       "preview": "Playback loses sound on seek. Mobile clips the volume slider."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-2038ea75108849d4a8ed60767ac36223": "Demo playback",
+   "thr-4d8bdf1c106240938cdb194a2b96d232": "Mobile"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "two-places",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-2038ea75108849d4a8ed60767ac36223",
+       "thr-4d8bdf1c106240938cdb194a2b96d232"
+      ],
+      "sent_thread_ids": [
+       "thr-2038ea75108849d4a8ed60767ac36223",
+       "thr-4d8bdf1c106240938cdb194a2b96d232"
+      ]
+     }
+    },
+    "5": {
+     "message_id": "publication:home-answer-home-forward-9b2b6709df4891e7f64b40fb75b2c2e91f8f35737867c607205ba25bd5aa2c29",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-4d8bdf1c106240938cdb194a2b96d232",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1
+      }
+     }
+    },
+    "7": {
+     "message_id": "publication:home-answer-home-forward-abe026e43f9813d34f551ff9d2031a77a06a2789ae246c958152e8ace56d42d9",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-2038ea75108849d4a8ed60767ac36223",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-2038ea75108849d4a8ed60767ac36223": {
+     "title": "Demo playback",
+     "state": "open",
+     "color_key": "gray"
+    },
+    "thr-4d8bdf1c106240938cdb194a2b96d232": {
+     "title": "Mobile",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  }
+ },
+ "two places, one answer": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "two-places",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Playback loses sound on seek. Mobile clips the volume slider.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-ebac1db5ea1344208eb0877cbb979fe7",
+       "thr-1112c174bbea4b14ba08cf85f96ca9c2"
+      ],
+      "sent_thread_ids": [
+       "thr-ebac1db5ea1344208eb0877cbb979fe7",
+       "thr-1112c174bbea4b14ba08cf85f96ca9c2"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-forward-f3155a56797914360a5e095ae9cd99bfc781d8a0e13429be1dc74397c8bc6dda",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 5,
+    "text": "Seeking drops the sound track.",
+    "reply_to_message_id": "two-places",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-ebac1db5ea1344208eb0877cbb979fe7",
+      "handover": true,
+      "title": "Demo playback",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1,
+       "preview": "Playback loses sound on seek. Mobile clips the volume slider."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "part"
+    }
+   }
+  ],
+  "titles": {
+   "thr-ebac1db5ea1344208eb0877cbb979fe7": "Demo playback",
+   "thr-1112c174bbea4b14ba08cf85f96ca9c2": "Mobile"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "two-places",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-ebac1db5ea1344208eb0877cbb979fe7",
+       "thr-1112c174bbea4b14ba08cf85f96ca9c2"
+      ],
+      "sent_thread_ids": [
+       "thr-ebac1db5ea1344208eb0877cbb979fe7",
+       "thr-1112c174bbea4b14ba08cf85f96ca9c2"
+      ]
+     }
+    },
+    "5": {
+     "message_id": "publication:home-answer-home-forward-f3155a56797914360a5e095ae9cd99bfc781d8a0e13429be1dc74397c8bc6dda",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-ebac1db5ea1344208eb0877cbb979fe7",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-ebac1db5ea1344208eb0877cbb979fe7": {
+     "title": "Demo playback",
+     "state": "open",
+     "color_key": "gray"
+    },
+    "thr-1112c174bbea4b14ba08cf85f96ca9c2": {
+     "title": "Mobile",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  }
+ },
+ "two places, one reached": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "two-places",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Playback loses sound on seek. Mobile clips the volume slider.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-3f0fa580818a4784b002ba5ad8755155",
+       "thr-ebfe8fdd13ee4f25b74dbc6aca3b407e"
+      ],
+      "sent_thread_ids": [
+       "thr-3f0fa580818a4784b002ba5ad8755155"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-forward-cb8cee79c2afcbc70072015735d9476bf2cc6d47e5092d4336fdeabf12a71872",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "Seeking drops the sound track.",
+    "reply_to_message_id": "two-places",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-3f0fa580818a4784b002ba5ad8755155",
+      "handover": true,
+      "title": "Demo playback",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1,
+       "preview": "Playback loses sound on seek. Mobile clips the volume slider."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "part"
+    }
+   }
+  ],
+  "titles": {
+   "thr-3f0fa580818a4784b002ba5ad8755155": "Demo playback",
+   "thr-ebfe8fdd13ee4f25b74dbc6aca3b407e": "Mobile"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "two-places",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-3f0fa580818a4784b002ba5ad8755155",
+       "thr-ebfe8fdd13ee4f25b74dbc6aca3b407e"
+      ],
+      "sent_thread_ids": [
+       "thr-3f0fa580818a4784b002ba5ad8755155"
+      ]
+     }
+    },
+    "4": {
+     "message_id": "publication:home-answer-home-forward-cb8cee79c2afcbc70072015735d9476bf2cc6d47e5092d4336fdeabf12a71872",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-3f0fa580818a4784b002ba5ad8755155",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "two-places",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-3f0fa580818a4784b002ba5ad8755155": {
+     "title": "Demo playback",
+     "state": "open",
+     "color_key": "gray"
+    },
+    "thr-ebfe8fdd13ee4f25b74dbc6aca3b407e": {
+     "title": "Mobile",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  }
+ },
+ "a picture without words": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "attachment-only",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "",
+    "reply_to_message_id": null,
+    "attachments": [
+     {
+      "key": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+      "mime": "image/png",
+      "bytes": 68
+     }
+    ],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-35347aee4df648b18905ddb5b38397e4",
+      "thread_ids": [
+       "thr-35347aee4df648b18905ddb5b38397e4"
+      ],
+      "sent_thread_ids": [
+       "thr-35347aee4df648b18905ddb5b38397e4"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": [
+      {
+       "key": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+       "mime": "image/png",
+       "bytes": 68
+      }
+     ]
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-forward-33652677f9b983ad177e893d4de8383613170078cb289beb7463e2b1dfc20654",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "Use navy for the marker.",
+    "reply_to_message_id": "attachment-only",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-35347aee4df648b18905ddb5b38397e4",
+      "handover": true,
+      "title": "Demo playback",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "attachment-only",
+       "daemon_seq": 1
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-35347aee4df648b18905ddb5b38397e4": "Demo playback"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "attachment-only",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-35347aee4df648b18905ddb5b38397e4"
+      ],
+      "sent_thread_ids": [
+       "thr-35347aee4df648b18905ddb5b38397e4"
+      ]
+     }
+    },
+    "4": {
+     "message_id": "publication:home-answer-home-forward-33652677f9b983ad177e893d4de8383613170078cb289beb7463e2b1dfc20654",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-35347aee4df648b18905ddb5b38397e4",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "attachment-only",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-35347aee4df648b18905ddb5b38397e4": {
+     "title": "Demo playback",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  }
+ },
+ "a picture without words, earlier service": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "attachment-only",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "",
+    "reply_to_message_id": null,
+    "attachments": [
+     {
+      "key": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+      "mime": "image/png",
+      "bytes": 68
+     }
+    ],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-99979aace6db449cbe9a4c77883cd72c",
+      "thread_ids": [
+       "thr-99979aace6db449cbe9a4c77883cd72c"
+      ],
+      "duty": {
+       "state": "answered",
+       "revision": 2
+      }
+     },
+     "assistant_composite": true,
+     "attachments": [
+      {
+       "key": "431ced6916a2a21a156e38701afe55bbd7f88969fbbfc56d7fe099d47f265460",
+       "mime": "image/png",
+       "bytes": 68
+      }
+     ]
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:publish:assistant-direct-ee303a4193fc4dcc97b3bcb68d5ad343",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 2,
+    "text": "Use navy for the marker.",
+    "reply_to_message_id": "attachment-only",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-99979aace6db449cbe9a4c77883cd72c",
+      "title": "Demo playback"
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-99979aace6db449cbe9a4c77883cd72c": "Demo playback"
+  }
+ },
+ "new work: answered after a wait": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "book-delayed",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-b631d8867c51467ca98dbf62acf53baa",
+      "thread_ids": [
+       "thr-b631d8867c51467ca98dbf62acf53baa"
+      ],
+      "sent_thread_ids": [
+       "thr-b631d8867c51467ca98dbf62acf53baa"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-input-639d3924c0888066b11ba97a9e32582ba8f9ad903a37c3d38b3c072ab97c3d93",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "The demo inventory is complete. The practice inbox received the count of 12 books.",
+    "reply_to_message_id": "book-delayed",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-b631d8867c51467ca98dbf62acf53baa",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "book-delayed",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-b631d8867c51467ca98dbf62acf53baa": "Demo inventory"
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ],
+   [
+    "waiting",
+    1
+   ],
+   [
+    "first",
+    2
+   ],
+   [
+    "retry",
+    2
+   ]
+  ]
+ },
+ "new work: answered after five minutes": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "book-checked",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-d91f73512ad64a01a99cbba28a28e9e8",
+      "thread_ids": [
+       "thr-d91f73512ad64a01a99cbba28a28e9e8"
+      ],
+      "sent_thread_ids": [
+       "thr-d91f73512ad64a01a99cbba28a28e9e8"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-input-b49a5e3942ad2f93f8baa5f7c6f8c009392a2416db144f460f4dacf996a35768",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "The demo inventory is complete. The practice inbox received the count of 12 books.",
+    "reply_to_message_id": "book-checked",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-d91f73512ad64a01a99cbba28a28e9e8",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "book-checked",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-d91f73512ad64a01a99cbba28a28e9e8": "Demo inventory"
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ],
+   [
+    "waiting",
+    1
+   ],
+   [
+    "first",
+    2
+   ],
+   [
+    "retry",
+    2
+   ]
+  ]
+ },
+ "new work: answered just within a day": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "book-day-before",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-261adc9cb18740539cac1285a78ef700",
+      "thread_ids": [
+       "thr-261adc9cb18740539cac1285a78ef700"
+      ],
+      "sent_thread_ids": [
+       "thr-261adc9cb18740539cac1285a78ef700"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-input-5efcdd86fff685f94b96900e1736a3ad2de2a76666906173afaa3ac154cf4753",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "The demo inventory is complete. The practice inbox received the count of 12 books.",
+    "reply_to_message_id": "book-day-before",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-261adc9cb18740539cac1285a78ef700",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "book-day-before",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-261adc9cb18740539cac1285a78ef700": "Demo inventory"
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ],
+   [
+    "waiting",
+    1
+   ],
+   [
+    "still-pending",
+    1
+   ],
+   [
+    "first",
+    2
+   ],
+   [
+    "retry",
+    2
+   ]
+  ]
+ },
+ "new work: not answered within a day": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "book-day-after",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-c47d61a3ad3846939f7b870b9d53c1f5",
+      "thread_ids": [
+       "thr-c47d61a3ad3846939f7b870b9d53c1f5"
+      ],
+      "sent_thread_ids": [
+       "thr-c47d61a3ad3846939f7b870b9d53c1f5"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   }
+  ],
+  "titles": {
+   "thr-c47d61a3ad3846939f7b870b9d53c1f5": "Demo inventory"
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ],
+   [
+    "waiting",
+    1
+   ],
+   [
+    "still-pending",
+    1
+   ],
+   [
+    "expired",
+    1
+   ],
+   [
+    "first",
+    1
+   ],
+   [
+    "retry",
+    1
+   ]
+  ]
+ },
+ "new work: not delivered": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "undelivered",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-8c37e00286b7401da24093699ce86a7a",
+      "thread_ids": [
+       "thr-8c37e00286b7401da24093699ce86a7a"
+      ],
+      "sent_thread_ids": []
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   }
+  ],
+  "titles": {
+   "thr-8c37e00286b7401da24093699ce86a7a": "Demo playback"
+  },
+  "steps": [
+   [
+    "undelivered",
+    1
+   ]
+  ]
+ },
+ "new work: answered, and finished later without a link": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "demo-promise",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-9403ae823fb545039967973f1f8e6634",
+      "thread_ids": [
+       "thr-9403ae823fb545039967973f1f8e6634"
+      ],
+      "sent_thread_ids": [
+       "thr-9403ae823fb545039967973f1f8e6634"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-input-3260596169193fe7329d413f6ac77ad5aa44db959abb61654c6c6150a089f089",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "I will repeat the check and send the count to the practice inbox.",
+    "reply_to_message_id": "demo-promise",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-9403ae823fb545039967973f1f8e6634",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-promise",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   }
+  ],
+  "titles": {
+   "thr-9403ae823fb545039967973f1f8e6634": "Demo inventory"
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ],
+   [
+    "first",
+    2
+   ],
+   [
+    "late",
+    2
+   ],
+   [
+    "retry",
+    2
+   ]
+  ]
+ },
+ "new work: answered, then a linked result": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "demo-ongoing-promises-0",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-285a50bd79a74e3496d04efb83d107ca",
+      "thread_ids": [
+       "thr-285a50bd79a74e3496d04efb83d107ca"
+      ],
+      "sent_thread_ids": [
+       "thr-285a50bd79a74e3496d04efb83d107ca"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-input-dcdf3ce980cab24ba3d4e32b09635bc3c31cf4274af09ce6c81cb0d681863212",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "I will repeat the check and send the count to the practice inbox.",
+    "reply_to_message_id": "demo-ongoing-promises-0",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-285a50bd79a74e3496d04efb83d107ca",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-ongoing-promises-0",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-result-home-input-dcdf3ce980cab24ba3d4e32b09635bc3c31cf4274af09ce6c81cb0d681863212",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 7,
+    "text": "The demo inventory is complete. The practice inbox received the count of 12 books.",
+    "reply_to_message_id": "demo-ongoing-promises-0",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-285a50bd79a74e3496d04efb83d107ca",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-ongoing-promises-0",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true
+    }
+   }
+  ],
+  "titles": {
+   "thr-285a50bd79a74e3496d04efb83d107ca": "Demo inventory"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "demo-ongoing-promises-0",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-285a50bd79a74e3496d04efb83d107ca"
+      ],
+      "sent_thread_ids": [
+       "thr-285a50bd79a74e3496d04efb83d107ca"
+      ]
+     }
+    },
+    "4": {
+     "message_id": "publication:home-answer-home-input-dcdf3ce980cab24ba3d4e32b09635bc3c31cf4274af09ce6c81cb0d681863212",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-285a50bd79a74e3496d04efb83d107ca",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-ongoing-promises-0",
+       "daemon_seq": 1
+      }
+     }
+    },
+    "7": {
+     "message_id": "publication:home-result-home-input-dcdf3ce980cab24ba3d4e32b09635bc3c31cf4274af09ce6c81cb0d681863212",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-285a50bd79a74e3496d04efb83d107ca",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-ongoing-promises-0",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-285a50bd79a74e3496d04efb83d107ca": {
+     "title": "Demo inventory",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ],
+   [
+    "first",
+    2
+   ],
+   [
+    "unlinked",
+    2
+   ],
+   [
+    "refresh",
+    3
+   ],
+   [
+    "reopened",
+    3
+   ]
+  ]
+ },
+ "new work: answered after five minutes, then a linked result": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "demo-slow-first-promises-0",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-69361c15062447e3ab5df6f71237d678",
+      "thread_ids": [
+       "thr-69361c15062447e3ab5df6f71237d678"
+      ],
+      "sent_thread_ids": [
+       "thr-69361c15062447e3ab5df6f71237d678"
+      ]
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-answer-home-input-465757a4bbb6047d830b8a535182e01b238124a3a6a9dcbca6e75ef3d874605c",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 4,
+    "text": "I will repeat the check and send the count to the practice inbox.",
+    "reply_to_message_id": "demo-slow-first-promises-0",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-69361c15062447e3ab5df6f71237d678",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-slow-first-promises-0",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true,
+     "response_state": "final"
+    }
+   },
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "publication:home-result-home-input-465757a4bbb6047d830b8a535182e01b238124a3a6a9dcbca6e75ef3d874605c",
+    "kind": "ASSIST_TEXT",
+    "daemon_seq": 7,
+    "text": "The demo inventory is complete. The practice inbox received the count of 12 books.",
+    "reply_to_message_id": "demo-slow-first-promises-0",
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-69361c15062447e3ab5df6f71237d678",
+      "handover": true,
+      "title": "Demo inventory",
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-slow-first-promises-0",
+       "daemon_seq": 1,
+       "preview": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again."
+      }
+     },
+     "assistant_composite": true
+    }
+   }
+  ],
+  "titles": {
+   "thr-69361c15062447e3ab5df6f71237d678": "Demo inventory"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "demo-slow-first-promises-0",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-69361c15062447e3ab5df6f71237d678"
+      ],
+      "sent_thread_ids": [
+       "thr-69361c15062447e3ab5df6f71237d678"
+      ]
+     }
+    },
+    "4": {
+     "message_id": "publication:home-answer-home-input-465757a4bbb6047d830b8a535182e01b238124a3a6a9dcbca6e75ef3d874605c",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-69361c15062447e3ab5df6f71237d678",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-slow-first-promises-0",
+       "daemon_seq": 1
+      }
+     }
+    },
+    "7": {
+     "message_id": "publication:home-result-home-input-465757a4bbb6047d830b8a535182e01b238124a3a6a9dcbca6e75ef3d874605c",
+     "thread_origin": {
+      "direction": "from",
+      "thread_id": "thr-69361c15062447e3ab5df6f71237d678",
+      "handover": true,
+      "parent": {
+       "stream_id": "assistant:assistant",
+       "message_id": "demo-slow-first-promises-0",
+       "daemon_seq": 1
+      }
+     }
+    }
+   },
+   "threads": {
+    "thr-69361c15062447e3ab5df6f71237d678": {
+     "title": "Demo inventory",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ],
+   [
+    "waiting",
+    1
+   ],
+   [
+    "first",
+    2
+   ],
+   [
+    "unlinked",
+    2
+   ],
+   [
+    "refresh",
+    3
+   ],
+   [
+    "reopened",
+    3
+   ]
+  ]
+ },
+ "new work: not delivered, combined service": {
+  "events": [
+   {
+    "stream_id": "assistant:assistant",
+    "message_id": "undelivered",
+    "kind": "USER",
+    "daemon_seq": 1,
+    "text": "Next, repeat the inventory check on the demo book list and send the count to the practice inbox again.",
+    "reply_to_message_id": null,
+    "attachments": [],
+    "raw": {
+     "thread_origin": {
+      "direction": "for",
+      "thread_id": "thr-a9c788d4c358405fafc23523ef503993",
+      "thread_ids": [
+       "thr-a9c788d4c358405fafc23523ef503993"
+      ],
+      "sent_thread_ids": []
+     },
+     "assistant_composite": true,
+     "attachments": []
+    }
+   }
+  ],
+  "titles": {
+   "thr-a9c788d4c358405fafc23523ef503993": "Demo playback"
+  },
+  "labels": {
+   "rows": {
+    "1": {
+     "message_id": "undelivered",
+     "thread_origin": {
+      "direction": "for",
+      "thread_ids": [
+       "thr-a9c788d4c358405fafc23523ef503993"
+      ],
+      "sent_thread_ids": []
+     }
+    }
+   },
+   "threads": {
+    "thr-a9c788d4c358405fafc23523ef503993": {
+     "title": "Demo playback",
+     "state": "open",
+     "color_key": "gray"
+    }
+   }
+  },
+  "steps": [
+   [
+    "landed",
+    1
+   ]
+  ]
+ }
+}

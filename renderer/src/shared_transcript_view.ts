@@ -80,6 +80,7 @@ export type TranscriptRenderOptions = {
   secretViewQuestions?: readonly unknown[];
   threadId?: string | null;
   assistantThreadLabels?: ReadonlyMap<string, AssistantThreadLabel>;
+  loadedItems?: readonly PentacleTranscriptItem[];
 };
 
 export type DashboardBoard = { id: string; name: string; kind: 'hosted-view' | 'web-adapter' | string };
@@ -221,19 +222,26 @@ function assistantThreadOpen(label: AssistantThreadLabel, text = '') {
   return `<button type="button" class="assistant-thread-open" data-assistant-thread-open="${escapeHtml(label.id)}" aria-label="${escapeHtml('Open thread ' + label.title)}" title="${escapeHtml(label.title)}" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}">${assistantThreadMark(label)}${text ? `<span>${escapeHtml(text)}</span>` : ''}</button>`;
 }
 
-export function renderAssistantInputLabels(labels: readonly AssistantThreadLabel[], multiple = labels.length > 1, key?: string, state?: string): string {
-  if (!labels.length) return '';
-  return `<div class="assistant-thread-input-labels${multiple ? ' multiple' : ''}"${key ? ` data-chat-control-key="${escapeHtml(key)}"` : ''}>${labels.map(label => assistantThreadOpen(label, multiple ? '' : label.title)).join('')}${state ? `<span class="assistant-thread-state">· ${state}</span>` : ''}</div>`;
+// A message handed to a thread and its answer: the line itself says what a tap does.
+function handoverOpen(label: AssistantThreadLabel, before: string, after = '') {
+  return `<button type="button" class="assistant-thread-open" data-assistant-thread-open="${escapeHtml(label.id)}" title="${escapeHtml(label.title)}" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}">${assistantThreadMark(label)}<span>${escapeHtml(`${before} ${label.title}`)}</span>${after ? `<span class="assistant-thread-state"> · ${after}</span>` : ''}</button>`;
 }
 
-export function renderAssistantThreadReply(label: AssistantThreadLabel, quote: AssistantThreadQuote | null, bodyHtml: string, messageId = ''): string {
-  const hasQuote = !!quote?.text.trim() && !!quote.sourceKey;
-  const origin = hasQuote
-    ? `${assistantThreadOpen(label)}<button type="button" class="assistant-thread-quote" data-assistant-thread-source="${escapeHtml(quote.sourceKey)}" title="${escapeHtml(quote.text)}" aria-label="${escapeHtml('Show original message in ' + label.title)}">“${escapeHtml(quote.text)}”</button>`
-    : assistantThreadOpen(label, label.title);
+export function renderAssistantInputLabels(labels: readonly AssistantThreadLabel[], multiple = labels.length > 1, key?: string, state?: string, sent?: readonly string[]): string {
+  if (!labels.length) return '';
+  return `<div class="assistant-thread-input-labels${multiple && !sent ? ' multiple' : ''}"${key ? ` data-chat-control-key="${escapeHtml(key)}"` : ''}>${labels.map(label => sent?.includes(label.id) ? handoverOpen(label, 'Sent to') : assistantThreadOpen(label, multiple && !sent ? '' : label.title)).join('')}${state ? `<span class="assistant-thread-state">· ${state}</span>` : ''}</div>`;
+}
+
+export function renderAssistantThreadReply(label: AssistantThreadLabel, quote: AssistantThreadQuote | null, bodyHtml: string, messageId = '', handover = false): string {
+  const quoted = quote?.text.trim() ? quote.text : '';
+  const hasQuote = !!quoted && !!quote?.sourceKey;
+  const source = hasQuote
+    ? `<button type="button" class="assistant-thread-quote" data-assistant-thread-source="${escapeHtml(quote.sourceKey)}" title="${escapeHtml(quoted)}" aria-label="${escapeHtml('Show original message in ' + label.title)}">“${escapeHtml(quoted)}”</button>` : '';
+  const origin = handover ? handoverOpen(label, 'From', 'Open thread') : assistantThreadOpen(label, hasQuote ? '' : label.title);
   const reply = label.writable
     ? `<button type="button" class="assistant-thread-reply-action" data-assistant-thread-reply="${escapeHtml(label.id)}"${messageId ? ` data-assistant-thread-message="${escapeHtml(messageId)}"` : ''} aria-label="${escapeHtml('Reply in ' + label.title)}" title="${escapeHtml('Reply in ' + label.title)}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3L2.5 6.5 6 10M2.5 6.5H9a4.5 4.5 0 0 1 4.5 4.5V13"/></svg></button>` : '';
-  return `<div class="assistant-thread-reply" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}"><div class="assistant-thread-reply-header">${origin}${reply}</div><div class="assistant-thread-reply-body">${bodyHtml}</div></div>`;
+  const header = handover ? origin + reply + source : origin + source + reply;
+  return `<div class="assistant-thread-reply${handover ? ' is-handover' : ''}" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}"><div class="assistant-thread-reply-header">${header}</div><div class="assistant-thread-reply-body">${bodyHtml}</div></div>`;
 }
 
 function renderCopyButton(text: string, label: string, className = ''): string {
@@ -533,6 +541,20 @@ function renderAttachmentHtml(attachment: RenderAttachment, index: number, pictu
     <img class="slot-chat-media-img"${src ? ` src="${escapeHtml(src)}"` : ' data-needs-blob="1"'} alt="${escapeHtml(alt)}" loading="lazy">
     ${!src && key ? '<span class="slot-chat-media-loading"><i class="next-ring" role="img" aria-label="Loading image"></i></span>' : ''}
   </button>`;
+}
+
+// A new reading of the links comes without the quoted words. They are taken from the original in this
+// chat, only while its own link proves that it reached the thread of the answer. Without words its file is named.
+function loadedOriginal(options: TranscriptRenderOptions, threadId: string, parent: { messageId: string; daemonSeq: number }): string {
+  const found = options.loadedItems?.filter(item => item.messageId === parent.messageId) || [];
+  const original = found[0] as (PentacleTranscriptItem & { attachments?: RenderAttachment[] }) | undefined, origin = original?.threadOrigin;
+  if (!original || found.length !== 1 || !original.isUser || original.kind !== 'USER' || original.daemonSeq !== parent.daemonSeq
+    || origin?.direction !== 'for' || !origin.sentThreadIds?.includes(threadId)) return '';
+  // The same length as the service gives.
+  const words = Array.from(original.text.replace(/\s+/g, ' ').trim());
+  if (words.length) return words.length > 160 ? words.slice(0, 159).join('') + '…' : words.join('');
+  const file = original.attachments?.[0];
+  return String(file?.filename || file?.name || '').split(/[\\/]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, '');
 }
 
 function renderAttachmentsHtml(attachments: RenderAttachment[] | undefined, pictureItem?: string): string {
@@ -981,8 +1003,8 @@ function renderTranscriptItemBodyHtml(
   const label = origin?.direction === 'from' ? options.assistantThreadLabels?.get(origin.threadId) : undefined;
   const parent = origin?.direction === 'from' ? origin.parent : undefined;
   const quote = label && parent && parent.streamId === options.streamId && parent.messageId === item.replyToMessageId
-    ? { text: parent.preview, sourceKey: JSON.stringify([parent.streamId, parent.messageId, parent.daemonSeq, label.id, item.messageId, item.daemonSeq]) } : null;
-  return `<article class="slot-chat-row" data-copy-kind="message">${label ? renderAssistantThreadReply(label, quote, answerHtml, item.messageId) : answerHtml}${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}</article>`;
+    ? { text: parent.preview ?? loadedOriginal(options, label.id, parent), sourceKey: JSON.stringify([parent.streamId, parent.messageId, parent.daemonSeq, label.id, item.messageId, item.daemonSeq]) } : null;
+  return `<article class="slot-chat-row" data-copy-kind="message">${label ? renderAssistantThreadReply(label, quote, answerHtml, item.messageId, origin?.direction === 'from' && origin.handover) : answerHtml}${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}</article>`;
 }
 
 export function renderTranscriptItemHtml(
@@ -1007,11 +1029,13 @@ export function renderTranscriptItemHtml(
   const rendered = html.replace(/^(<(?:article|div)\b[^>]*)(>)/, (_match, open, close) =>
     `${open} data-transcript-key="${escapeHtml(JSON.stringify([options.streamId || '', item.id]))}"${item.timestamp ? ` title="${escapeHtml(item.timestamp)}"` : ''}${description ? ` aria-description="${description}"` : ''}${item.threadRequestId ? ` data-thread-request-id="${escapeHtml(item.threadRequestId)}"` : ''}${close}`);
   const origin = item.threadOrigin;
+  // The name of a filed thread stands at once. It says "Sent to" when the service names it as reached.
+  const sent = origin?.direction === 'for' ? origin.sentThreadIds : undefined;
   const labels = item.isUser && origin?.direction === 'for' && options.assistantThreadLabels
     ? renderAssistantInputLabels(origin.threadIds.flatMap(id => {
       const label = options.assistantThreadLabels?.get(id); return label ? [label] : [];
     }), origin.threadIds.length > 1, JSON.stringify([options.streamId, item.id, 'assistant-labels']),
-      item.duty && MESSAGE_DUTY_LABELS[item.duty.state]) : '';
+      sent ? undefined : item.duty && MESSAGE_DUTY_LABELS[item.duty.state], sent) : '';
   const note = item.threadSourceMissing ? 'Source unavailable' : item.threadPreview ? 'Preview' : '';
   return rendered + labels + (note ? `<div class="threads-entry-label">${note}</div>` : '');
 }
@@ -1097,7 +1121,8 @@ export function renderTranscriptTimelineHtml(
 ): string {
   options = { ...options, streamId: detail?.streamId || options.streamId,
     sessionGeneration: detail?.sessionGeneration ?? options.sessionGeneration,
-    allowQueuedSendNow: detail?.sessionKind !== 'assistant_composite' && options.allowQueuedSendNow !== false };
+    allowQueuedSendNow: detail?.sessionKind !== 'assistant_composite' && options.allowQueuedSendNow !== false,
+    loadedItems: detail?.transcriptItems };
   const viewNotificationIds = new Set((options.secretViewQuestions || []).flatMap((record: any) =>
     record?.question?.card?.subkind === 'secret_view' && typeof record.notification_id === 'string' ? [record.notification_id] : []));
   const items = withResolvedQuestionAnswers(detail?.transcriptItems || [], options.resolvedQuestions)

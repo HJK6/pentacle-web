@@ -39,6 +39,20 @@ test('Assistant reply shows an exact quote and separate writable reply action, w
   assert.equal(fallback.querySelector('[data-assistant-thread-reply]'), null);
 });
 
+test('a handed over message and its answer carry their line, escaped, and no line without the marks', () => {
+  const sent = read(renderAssistantInputLabels([trip, music], true, 'key', undefined, [trip.id, music.id]));
+  assert.deepEqual([...sent.querySelectorAll('button')].map(b => b.textContent), ['Sent to ' + trip.title, 'Sent to ' + music.title]);
+  for (const [reached, shown] of [[[], [trip.title, music.title]], [[music.id], [trip.title, 'Sent to ' + music.title]]])
+    assert.deepEqual([...read(renderAssistantInputLabels([trip, music], true, 'key', undefined, reached)).querySelectorAll('button')].map(b => b.textContent.trim()), shown);
+  assert.equal(sent.querySelector('.multiple'), null);
+  assert.equal(renderAssistantInputLabels([], true, 'key', undefined, []), '');
+  const answer = read(renderAssistantThreadReply({ ...music, title: '<b>Bad</b>' }, { ...parent, text: '' }, '<p>Yes.</p>', 'answer', true));
+  assert.equal(answer.querySelector('b'), null);
+  assert.equal(answer.querySelector('.assistant-thread-reply-header')?.textContent, 'From <b>Bad</b> · Open thread');
+  assert.equal(answer.querySelector('[data-assistant-thread-source]'), null, 'nothing to quote, nothing shown');
+  assert.equal(read(renderAssistantThreadReply(music, { ...parent, text: '' }, '')).querySelector('[data-assistant-thread-source]'), null);
+});
+
 test('thread title, mark, source identity and quote are escaped in label markup', () => {
   const title = '<script>bad</script>';
   const doc = read(renderAssistantThreadReply({ ...music, title, mark: '"><script>bad</script>', hue: 'not-a-hue' }, { text: title, sourceKey: '" onclick="bad()' }, '<p>Answer</p>'));
@@ -129,4 +143,33 @@ test('scoped corrections revoke only named occurrences and linked quotes, keepin
   assert.equal(get(2), undefined);
   assert.deepEqual(get(4), { direction: 'from', threadId: other, title: 'Another plan', colorKey: 'violet' });
   assert.deepEqual(get(5), { direction: 'for', threadIds: [other] });
+});
+
+test('an answer without its quoted words takes them only from the proven original in this chat', () => {
+  const stream = 'fixture:assistant', other = 'thr-' + 'd'.repeat(32), labels = new Map([[c, { ...music, id: c }]]);
+  const from = { direction: 'from', threadId: c, handover: true, parent: { streamId: stream, messageId: 'p1', daemonSeq: 1 } };
+  const original = { id: '1', kind: 'USER', isUser: true, tone: 'user', messageId: 'p1', daemonSeq: 1, text: ' First\n\n line ', displayRule: 'bubble:user',
+    threadOrigin: { direction: 'for', threadIds: [c, other], sentThreadIds: [c] } };
+  const answer = { id: '2', kind: 'ASSIST_TEXT', isUser: false, tone: 'assistant', messageId: 'p2', daemonSeq: 2, text: 'Answer', displayRule: 'bubble:assistant',
+    replyToMessageId: 'p1', threadOrigin: from };
+  const quote = (items: object[]) => {
+    const doc = read(renderTranscriptTimelineHtml({ streamId: stream, transcriptItems: items } as never, undefined, { streamId: stream, assistantThreadLabels: labels }));
+    assert.equal(doc.querySelector('.assistant-thread-reply-header [data-assistant-thread-open]')?.textContent, `From ${music.title} · Open thread`);
+    assert.equal(doc.querySelector<HTMLElement>('.assistant-thread-reply-header [data-assistant-thread-open]')?.title, music.title);
+    return doc.querySelector('[data-assistant-thread-source]')?.textContent;
+  };
+  assert.equal(quote([original, answer]), '“First line”');
+  assert.equal(quote([{ ...original, text: '😀'.repeat(160) }, answer]), `“${'😀'.repeat(160)}”`);
+  assert.equal(quote([{ ...original, text: '😀'.repeat(161) }, answer]), `“${'😀'.repeat(159)}…”`);
+  assert.equal(quote([original, { ...answer, threadOrigin: { ...from, parent: { ...from.parent, preview: 'As sent' } } }]), '“As sent”');
+  for (const [name, items] of Object.entries({
+    'not in this chat': [answer], 'no words': [{ ...original, text: ' ' }, answer],
+    'another number': [{ ...original, daemonSeq: 3 }, answer], 'only on this device': [{ ...original, daemonSeq: undefined }, answer],
+    'another message': [{ ...original, messageId: 'p3' }, answer], 'twice': [original, { ...original, id: '3', daemonSeq: 3 }, answer],
+    'not a message of the user': [{ ...original, kind: 'TOOL' }, answer], 'link taken back': [{ ...original, threadOrigin: undefined }, answer],
+    'not arrived there': [{ ...original, threadOrigin: { ...original.threadOrigin, sentThreadIds: [other] } }, answer],
+    'arrival not named': [{ ...original, threadOrigin: { direction: 'for', threadIds: [c] } }, answer],
+    'another chat': [original, { ...answer, threadOrigin: { ...from, parent: { ...from.parent, streamId: 'fixture:other' } } }],
+    'its own link taken back': [original, { ...answer, threadOrigin: { ...from, parent: undefined } }],
+  })) assert.equal(quote(items), undefined, name);
 });
