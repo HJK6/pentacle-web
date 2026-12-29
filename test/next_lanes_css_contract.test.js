@@ -70,9 +70,3 @@ test('F12: no style rule sets the opacity of a map mark\'s tracks; the legacy tr
   assert.deepEqual(legacy, [['.next-lanes-mk:not(.map) .trk', '.34'], ['.next-lanes-mk.on:not(.map) .trk', '.26']], 'a mark off the map keeps the legacy tracks');
   dom.window.close();
 });
-
-test('the last known state banner uses full contrast at a readable size', () => {
-  const rule = css.match(/\.next-lanes-index-banner\{([^}]*)\}/)[1];
-  assert.match(rule, /color:var\(--text\)/);
-  assert.ok(parseFloat(rule.match(/font-size:([\d.]+)px/)[1]) >= 14);
-});

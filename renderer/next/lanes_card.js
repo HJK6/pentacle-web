@@ -470,7 +470,7 @@ function sliceSection(doc, parent, slice, ui, laneId) {
   }
 }
 
-/** A lane's page: the lead, ownership, bar and counts, its questions and updates, its slices, then its other open goals by state and the folds. */
+/** A lane's page: the lead, bar and counts, its questions and updates, its slices, then its other open goals by state and the folds. */
 function drawLanePage(doc, body, model, ui, deps) {
   const laneId = model.lane.lane_id;
   // The lane's question cards come from the questions feed, not from the lane read: they are drawn above the line that
@@ -488,7 +488,6 @@ function drawLanePage(doc, body, model, ui, deps) {
   const lead = el(doc, 'p', 'next-lanes-lead', page);
   lead.dataset.testid = 'next-lanes-lane-lead';
   lead.textContent = model.leadText;
-  if (deps.ownership) deps.ownership(page);
   if (model.segments) meter(doc, page, { segments: model.segments, unit: 'goals', hours: model.hours, testid: 'next-lanes-lane-meter' });
   if (model.countsLine) { const counts = el(doc, 'p', 'next-lanes-lane-counts', page); counts.dataset.testid = 'next-lanes-lane-counts'; counts.textContent = model.countsLine; }
   if (!model.complete) loading(doc, page, 'next-lanes-members-paging', 'Loading more specs');

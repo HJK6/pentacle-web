@@ -1,5 +1,6 @@
 'use strict';
 
+const { loadingRing } = require('./chat_status');
 const { mountThreadOptions, showThreadSubtitle } = require('./thread_options');
 const { mountChat, threadMarkSvg } = require('./chat');
 const { mountHeadActions } = require('./head_actions');
@@ -23,10 +24,10 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   const composerDrafts = new Map();
   let threads = [], selected = null, order = switchFrom ? 'recent' : (browseState.order || 'recent'), maximized = false;
   let pending = null, pendingButton = null, pendingQuestion = null, notice = '';
-  let listBody = null, tabButtons = new Map();
+  let listBody = null, listWaiting = false, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
-  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, staleNote = null, headActions = null, replacement = null;
+  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, headActions = null, replacement = null;
   const el = (tag, cls, text) => {
     const n = doc.createElement(tag);
     n.className = cls;
@@ -100,7 +101,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   }
   function paintList() {
     if (switchFrom) {
-      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: 'No threads yet.' });
+      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: listWaiting ? '' : 'No threads yet.' });
+      if (listWaiting) root.append(loadingRing(doc, 'Loading threads…'));
       list.update(recentRows(threads).map(item => ({ id: item.id, name: item.title, selected: item.id === switchFrom,
         working: item.state === 'working', protectedRow: true })));
       return;
@@ -130,7 +132,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     const enabled = !!questionController?.() && items.some(thread => thread.rolling);
     pendingButton.hidden = !enabled;
     pendingButton.textContent = 'All pending · ' + (needs.length + review.length) + ' ›';
-    if (!items.length) listBody.append(el('p', 'threads-empty', 'No threads to show.'));
+    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', 'No threads to show.'));
     else if (order === 'recent') {
       const recent = recentRows(items);
       const questions = new Map();
@@ -279,8 +281,6 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     historyChat.setScroll(attachTranscriptScroll?.(frame.inner, undefined, { counted: true }));
     historyChat.ledger(thread, false, thread.historyPosition);
     historyChat.setQuestions(questionController?.(), { threadId: thread.id, questions: thread.questions, review: thread.review, verify: summaryActions.verifyQuestion });
-    staleNote = el('p', 'threads-stale', 'Connection is slow. Trying again…'); staleNote.setAttribute('role', 'status');
-    staleNote.hidden = !thread.stale; frame.composerMount.before(staleNote);
     const compose = composerHost = frame.composerMount; compose.className += ' threads-compose';
     summaryView = mountThreadStatus(root, { head: frame.head, icons, body: historyHost, ...summaryActions, onOlder: () => onOlder(thread.id) });
     summaryView.update(thread);
@@ -351,7 +351,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     open(id) {
       if (threads.some(row => row.id === id)) select(id);
     },
-    update(value, { filingOnly = false } = {}) {
+    update(value, { filingOnly = false, waiting = false } = {}) {
+      listWaiting = waiting;
       threads = Array.isArray(value) ? value.slice() : [];
       if (pending) { pending.update(decisions(), notice); return; }
       const current = threads.find(item => item.id === selected);
@@ -362,7 +363,6 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
         if (current.title) composer?.setPlaceholder?.(`Message ${current.title}`);
         if (detailSubtitle) showThreadSubtitle(detailSubtitle, current.subtitle, current.lane);
         if (filingOnly) return;
-        staleNote.hidden = !current.stale;
         manage = current.manage; headActions?.update(); replacement?.update(current.replace);
         options?.update();
         summaryView?.setEnabled(!current.historyRevoked);

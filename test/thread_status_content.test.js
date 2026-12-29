@@ -45,12 +45,16 @@ function fixture(t) {
   return dom.window.document.querySelector('main');
 }
 
-test('Status explains when the lead has not saved an objective', t => {
+test('Status leaves the Objective part out when there is none', t => {
   const root = fixture(t);
-  renderThreadStatusContent(root, { ...model, summary: {
-    current: { ...current, objective: null }, freshness: { objective_present: false },
-  } });
-  assert.equal(root.querySelector('.thread-status-objective h2').textContent, 'No objective saved yet by the lead');
+  for (const objective_present of [false, null]) {
+    renderThreadStatusContent(root, { ...model, summary: {
+      current: { ...current, objective: null }, freshness: { objective_present },
+    } });
+    assert.equal(root.querySelector('.thread-status-hero'), null);
+    assert.doesNotMatch(root.textContent, /Objective/);
+    assert.equal(root.querySelector('.thread-status-count').textContent, '1 of 2', 'the rest stays');
+  }
 });
 
 test('objective, progress, exact question, criteria and freshness render together', t => {
@@ -67,7 +71,7 @@ test('objective, progress, exact question, criteria and freshness render togethe
   assert.equal(root.querySelectorAll('.thread-status-check.met').length, 1);
   assert.equal(root.querySelectorAll('.thread-status-event.question-event').length, 1);
   assert.match(root.querySelector('[data-summary-row*=blank]').textContent, /Activity/);
-  assert.match(root.lastElementChild.textContent, /0 messages since save/);
+  assert.match(root.lastElementChild.textContent, /^Updated /);
   assert.doesNotMatch(root.textContent, /Recent decisions|Accepted design/);
 });
 
@@ -115,9 +119,8 @@ test('unknown denominator has no arc, waiting without an exact card has no amber
   }, { decisionsOnly: true, onRetry: value => retry.push(value), onOlder: () => retry.push('older') });
   assert.equal(root.querySelector('[class*=ring], .thread-status-seal'), null);
   assert.equal(root.querySelector('.thread-status-ask'), null);
-  assert.match(root.textContent, /Objective unknown/);
-  assert.doesNotMatch(root.textContent, /Message count unknown/);
-  assert.equal(root.querySelector('.thread-status-freshness').textContent, 'Update unknown');
+  assert.doesNotMatch(root.textContent, /Objective|unknown/);
+  assert.equal(root.querySelector('.thread-status-freshness'), null);
   assert.doesNotMatch(root.textContent, /Keep two tracks|Which phone|One grid/);
   [...root.querySelectorAll('button')].find(b => b.textContent === 'Retry status').click();
   [...root.querySelectorAll('button')].find(b => b.textContent === 'Retry thread history').click();
@@ -162,18 +165,16 @@ test('an objective row reads Objective set with the target mark, and every row h
   assert.ok(row.querySelector('.thread-status-event-detail .thread-status-link'), 'an opened row keeps Show in thread');
 });
 
-test('the footer gives the save time and a message count only when the service sends a number', t => {
+test('the footer gives the save time and the messages since, and nothing without a save', t => {
   const root = fixture(t);
   const footer = freshness => {
     renderThreadStatusContent(root, { summary: { current, freshness, events: [] } });
-    return root.querySelector('.thread-status-freshness').textContent;
+    return root.querySelector('.thread-status-freshness')?.textContent;
   };
   const saved = footer({ last_visible_save_at: stamp, operator_messages_since_save: null });
   assert.match(saved, /^Updated [^·]+ · [^·]+$/, 'the save time alone');
-  assert.equal(footer({ last_visible_save_at: null, operator_messages_since_save: null }), 'Update unknown');
-  assert.equal(footer({ last_visible_save_at: null, operator_messages_since_save: 2 }), 'Update unknown · 2 messages since save');
-  assert.equal(footer({ last_visible_save_at: stamp, operator_messages_since_save: 0 }), saved + ' · 0 messages since save');
-  assert.equal(footer({ last_visible_save_at: stamp, operator_messages_since_save: 1 }), saved + ' · 1 message since save');
-  assert.equal(footer({ last_visible_save_at: stamp, operator_messages_since_save: 2 }), saved + ' · 2 messages since save');
-  assert.equal(footer({ last_visible_save_at: stamp, operator_messages_since_save: 3 }), saved + ' · 3 messages since save · May be behind');
+  for (const [operator_messages_since_save, words] of [[0, ''], [1, ' · 1 message from you since'], [3, ' · 3 messages from you since']]) {
+    assert.equal(footer({ last_visible_save_at: stamp, operator_messages_since_save }), saved + words);
+    assert.equal(footer({ last_visible_save_at: null, operator_messages_since_save }), undefined);
+  }
 });

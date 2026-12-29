@@ -132,8 +132,8 @@ test('view preserves mounted draft, exact source return and freshness states', a
   const doc = dom.window.document, root = doc.querySelector('section'), body = doc.querySelector('.chat'), composer = root.lastElementChild;
   const view = mountThreadStatus(root, { body, composer, icons: { status: '<svg data-checklist></svg>' } }); const draft = composer.querySelector('textarea'); draft.value = 'Draft';
   view.update({ summary: { current, freshness, events: events.slice(0, 25), decisions, moreEvents: true }, generation: 1 });
-  view.show(); assert.match(view.panel.textContent, /2 messages since save/); assert.doesNotMatch(view.panel.textContent, /May be behind/);
-  view.update({ summary: { current, freshness: { ...freshness, operator_messages_since_save: 3 } }, generation: 1 }); assert.match(view.panel.textContent, /May be behind/);
+  view.show(); assert.match(view.panel.textContent, /2 messages from you since$/);
+  view.update({ summary: { current, freshness: { ...freshness, operator_messages_since_save: 3 } }, generation: 1 }); assert.match(view.panel.textContent, /3 messages from you since$/);
   view.update({ summary: { current, freshness: { ...freshness, operator_messages_since_save: null } }, generation: 1 }); assert.doesNotMatch(view.panel.textContent, /Message count unknown/);
   assert.ok(root.querySelector('.thread-status-chip [data-checklist]'));
   assert.equal(root.querySelector('.thread-status-chip [class*=ring]'), null);

@@ -186,17 +186,19 @@ test('review: delivered per-turn status is not labelled pending', async t => {
   assert.match(x.dom.window.document.querySelector('[aria-label="Pending thread inputs"]').textContent, /Delivered/);
 });
 
-test('review: answered status retires the recovery row and clears stale live pending announcement', async t => {
+test('review: answered status retires the recovery row and no delivery step is announced', async t => {
   let answer = false; const x = reviewHarness({ namespace: '8'.repeat(64) });
   x.cc.threadStatus = async (_scope, id, original, request) => ({ type: 'thread_ledger.thread.append.status.ok',
     thread_id: id, original_request_id: original, request_id: request, state: answer ? 'answered' : 'delivered', dispatch_id: 'dispatch' });
   const { panel, input, send } = await openReview(x); t.after(async () => { await panel.destroy(); x.dom.window.close(); });
   input.value = 'hello'; input.dispatchEvent(new x.dom.window.Event('input', { bubbles: true })); send.click();
-  await flush(); await flush(); await flush(); await flush(); answer = true;
+  await flush(); await flush(); await flush(); await flush();
+  assert.equal(x.dom.window.document.querySelector('[aria-live="polite"]').textContent, '');
+  answer = true;
   [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Check status').click();
   await flush(); await flush();
   assert.equal(x.dom.window.document.querySelectorAll('[aria-label="Pending thread inputs"] [data-thread-request-id]').length, 0);
-  assert.doesNotMatch(x.dom.window.document.querySelector('[aria-live="polite"]').textContent, /Pending|unresolved/);
+  assert.equal(x.dom.window.document.querySelector('[aria-live="polite"]').textContent, '');
 });
 
 test('review: Enter routes through the explicit thread send', async t => {

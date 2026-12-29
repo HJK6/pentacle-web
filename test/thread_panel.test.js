@@ -2386,6 +2386,34 @@ test('a replaced check-in read cannot resurrect a delayed, closed or revoked rec
 
 const originalChat = { stream_id: 'fixture:alex', generation: 'first' };
 const newRecordLead = { ...wire.show, append_protocol: 'composite_v2', pending_protocol: 'composite_v2', append_target: null };
+test('a draft in a registered Chat finished elsewhere reopens that thread exactly once', async t => {
+  const { threadDraftKey, draftRecord, createAccountDrafts } = require('../renderer/next/draft_records');
+  const store = storeFixture(), words = 'Half written';
+  const service = lifecycleService({ ...wire.show, lead: originalChat, chat: originalChat, append_target: null });
+  let draft;
+  const mount = (host, options) => mountThreadPanel(host, { ...options, threadDrafts: {
+    take: () => [], sending: () => null, unsent: () => [],
+    open(namespace, id, kept) {
+      draft = Object.assign(draftRecord(createAccountDrafts(), threadDraftKey(id), options.env), kept);
+      return draft;
+    },
+  } });
+  const first = await recordPanel(t, { ...service, store, mount });
+  draft.text = words; draft.version++; draft.save(); await flush();
+  assert.equal(await first.box.readDraft(threadDraftKey(threadId)), words);
+  await first.close();
+  service.state = finished('elsewhere');
+  const page = await recordPanel(t, { ...service, store, mount });
+  assert.equal(page.input.value, words);
+  assert.equal(page.calls(appendV2).length, 0);
+  page.button('Send').click(); await flush(); await flush();
+  assert.equal(page.calls(appendV2).length, 1);
+  assert.equal(service.saved.length, 1);
+  assert.equal(service.saved[0].input, words);
+  assert.equal(service.saved[0].thread_id, threadId);
+  assert.deepEqual(service.saved[0].closed_decision, reopens('elsewhere'));
+});
+
 async function priorChatStore(t) {
   const page = await recordPanel(t, { show: () => ({ ...wire.show, lead: originalChat, chat: originalChat, append_target: null }) });
   assert.equal(page.input, null);
@@ -2782,7 +2810,7 @@ test('selected detail reads supplemental status, revalidates the linked question
   doc.querySelector('.threads-row').click(); await flush(); await flush(); await flush();
   const draft = doc.querySelector('[data-next-message]'); draft.value = 'Keep my draft'; draft.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   button('Status').click(); await flush(); await flush();
-  const content = doc.querySelector('.thread-status-content'); assert.match(content.textContent, /Review the result/); assert.match(content.textContent, /May be behind/);
+  const content = doc.querySelector('.thread-status-content'); assert.match(content.textContent, /Review the result/); assert.match(content.textContent, /3 messages from you since$/);
   button('question-one').click(); await flush(); await flush(); assert.deepEqual(opened, ['question-one']);
   waiting = ['question-two']; button('question-one').click(); await flush(); await flush(); assert.deepEqual(opened, ['question-one']);
   assert.equal(button('question-one'), undefined); assert.ok(button('question-two'));

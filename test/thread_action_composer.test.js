@@ -19,6 +19,12 @@ function fixtureStore() {
   } };
 }
 
+// The row of the message itself stays. The line above the message box names no delivery step.
+function assertNoDeliverySteps(doc) {
+  assert.match(doc.querySelector('[aria-label="Pending thread inputs"]').textContent, /Delivery unknown/);
+  assert.equal(doc.querySelector('[aria-live="polite"]').textContent, '');
+}
+
 test('mounted fixture restores thread draft, persists exact input before explicit send and locks after uncertainty', async t => {
   const dom = new JSDOM('<div id="host"></div>'), calls = [];
   const outbox = { async readDraftSnapshot(id) { calls.push(['read', id]); return { text: 'saved', version: 1 }; },
@@ -67,7 +73,7 @@ test('mounted fixture connects draft and explicit input through outbox to synthe
   assert.equal(frames[0].options.requestId, 'fixture-send');
   assert.equal((await outbox.listIntents(thread.id))[0].dispatchId, 'fixture-dispatch');
   await view.flush(); assert.equal(await outbox.readDraft(thread.id), '');
-  assert.equal(dom.window.document.querySelector('[aria-live="polite"]').textContent, 'Delivery unresolved.');
+  assertNoDeliverySteps(dom.window.document);
 });
 
 test('a newer same-text user edit survives first settlement and a second action has its own correlated reply', async t => {
@@ -96,10 +102,10 @@ test('a newer same-text user edit survives first settlement and a second action 
   input.value = 'same'; input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   settle(); await new Promise(resolve => setImmediate(resolve)); await view.flush();
   assert.equal(input.value, 'same'); assert.equal(await outbox.readDraft(thread.id), 'same');
-  assert.equal(dom.window.document.querySelector('[aria-live="polite"]').textContent, 'Delivery unresolved.');
+  assertNoDeliverySteps(dom.window.document);
   send.click(); await new Promise(resolve => setImmediate(resolve)); await view.flush();
   assert.deepEqual(frames.map(frame => frame.request_id), ['send-1', 'send-2']);
-  assert.equal(dom.window.document.querySelector('[aria-live="polite"]').textContent, 'Delivery unresolved.');
+  assertNoDeliverySteps(dom.window.document);
   const reply = { ...wire.timeline.entries[0], request_id: 'send-2' };
   const page = readTimelinePage({ ...wire.timeline, entries: [reply], next_key: [reply.happened_at, reply.subject_id, reply.subject_kind, reply.subject_stream] });
   assert.equal(page.entries[0].kind, 'reply'); assert.equal(page.entries[0].requestId, frames[1].request_id);
@@ -109,6 +115,6 @@ test('a newer same-text user edit survives first settlement and a second action 
     makeIntent: () => { throw new Error('remount must not create an intent'); } });
   t.after(async () => { await reopened.dispose(); });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(dom.window.document.querySelector('[aria-live="polite"]').textContent, 'Delivery unresolved.');
+  assertNoDeliverySteps(dom.window.document);
   assert.equal(frames.length, 2);
 });

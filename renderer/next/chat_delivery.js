@@ -65,25 +65,12 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   let draftVersion = 0, attemptedVersion = -1, sendGeneration = 0, intentError = '';
   let submittingVersion;
   let voiceHandoff;
-  const turnStates = new Map(restored.map(item => [item.intent.request_id, item.state]));
   let statusChecks = new Map(), recoveryRevision = 0;
   function announce() {
-    const states = [...turnStates.values()];
     if (storageFailed) status.textContent = 'Draft could not be saved.';
     else if (intentError) status.textContent = intentError;
-    else if (states.some(value => value === 'unresolved')) status.textContent = 'Delivery unresolved.';
-    else if (states.some(value => value === 'pending')) status.textContent = 'Pending.';
-    else if (states.some(value => value === 'admitted')) status.textContent = 'Admitted.';
-    else if (states.some(value => value === 'delivered')) status.textContent = 'Delivered.';
-    else if (states.some(value => value === 'not_delivered')) status.textContent = 'Not delivered.';
-    else if (states.some(value => value === 'failed_after_delivery')) status.textContent = 'Delivery failed after admission.';
-    else if (states.some(value => value === 'refused_stale_lead')) status.textContent = 'Not sent: thread lead changed.';
-    else if (states.some(value => value === 'answered')) status.textContent = 'Answered.';
-    else if (states.some(value => value === 'unstarted')) status.textContent = 'Unsent draft.';
-    else status.textContent = '';
-    if (sending && !status.textContent) status.textContent = 'Sending';
+    else status.textContent = sending ? 'Sending' : '';
   }
-  if (restored.some(item => ['pending', 'admitted', 'delivered'].includes(item.state))) status.textContent = 'Pending.';
   const usable = () => !disposed && isCurrent() === true;
   const readable = () => !disposed && isCurrentRead() === true;
   async function refreshRecovery() {
@@ -96,9 +83,8 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     recovery.replaceChildren(); statusChecks = new Map();
     const hasSuccessor = new Set(items.map(item => item.intent.retry_of).filter(Boolean));
     for (const item of items) {
-      if (hasSuccessor.has(item.intent.request_id)) { turnStates.set(item.intent.request_id, 'superseded'); continue; }
+      if (hasSuccessor.has(item.intent.request_id)) continue;
       const unstarted = item.started === false && item.state === 'pending';
-      turnStates.set(item.intent.request_id, unstarted ? 'unstarted' : item.state);
       if (!['pending', 'admitted', 'delivered', 'failed_after_delivery', 'not_delivered', 'refused_stale_lead'].includes(item.state)) continue;
       const delivery = mountDeliveryRow(recovery, { id: item.intent.request_id, text: item.intent.input });
       const { row, button: action } = delivery;
@@ -123,30 +109,30 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
           const result = await actions.reconcile(thread.id, item.intent.request_id);
           if (!readable() || rowRevision !== recoveryRevision) return;
           proof = result; const state = result.state.state, unresolved = result.response?.state === 'unknown';
-          turnStates.set(item.intent.request_id, unresolved ? 'unresolved' : state); announce(); setState(state, unresolved);
+          setState(state, unresolved);
           if (!unresolved && ['answered', 'not_delivered', 'failed_after_delivery'].includes(state)) statusChecks.delete(item.intent.request_id);
           if (!unresolved && state === 'answered') { row.remove(); onReply(item.intent.request_id); }
-        } catch (_) { if (readable() && rowRevision === recoveryRevision) { turnStates.set(item.intent.request_id, 'unresolved'); announce(); setState('pending', true); } }
+        } catch (_) { if (readable() && rowRevision === recoveryRevision) setState('pending', true); }
         finally { if (readable()) action.disabled = false; }
       };
       const retryNow = async () => {
         if (!usable() || !proof || sending) return; action.disabled = true; sending = true; update();
-        const generation = ++sendGeneration; let nextId = null, committed = false, release = () => {};
+        const generation = ++sendGeneration; let nextId = null, release = () => {};
         try {
           release = await acquirePreparation();
           const show = await getShow(thread.id); if (!usable()) throw new Error('Thread scope unavailable');
           const next = makeIntent(thread.id, item.intent.input, show); nextId = next.request_id;
           const result = await actions.retry({ threadId: thread.id, originalRequestId: item.intent.request_id, newRequestId: nextId,
             statusRequestId: proof.statusRequestId, response: proof.response, show, fresh: true, confirmed: true,
-            onCommitted() { committed = true; turnStates.set(nextId, 'unstarted'); announce();
+            onCommitted() {
               if (sendGeneration === generation) { sending = false; update(); } },
             onStarted() { void refreshRecovery().catch(() => {}); }, onHandoff() { release(); } });
-          if (readable()) { turnStates.set(nextId, result.state); announce(); if (result.state === 'answered') onReply(nextId); }
-        } catch (_) { if (readable() && committed) { turnStates.set(nextId, 'unresolved'); announce(); } }
+          if (readable() && result.state === 'answered') onReply(nextId);
+        } catch (_) { /* The message keeps its own row. */ }
         finally {
           release();
           if (nextId && readable()) { try { await refreshRecovery(); } catch (_) {} }
-          if (sendGeneration === generation) sending = false; if (readable()) { action.disabled = false; update(); }
+          if (sendGeneration === generation) sending = false; if (readable()) { action.disabled = false; announce(); update(); }
         }
       };
       action.addEventListener('click', () => {
@@ -324,7 +310,6 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
           else if (!record) consumeImages?.();
           if (!recordingId) { attemptedVersion = version; resumedIntent = null; }
           if (record) records.track(intent.request_id);
-          else turnStates.set(intent.request_id, 'pending');
           if (!recordingId && readable() && draftVersion === version) { composer.setText(''); draftVersion++; pending = null; }
           if (sendGeneration === generation) { sending = false; update(); }
           announce();
@@ -338,7 +323,6 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
           confirmed: true, ...callbacks })
         : await actions.send({ intent, show, fresh: true, draftVersion: recordingId ? undefined : persistedVersion, confirmed: true, ...callbacks });
       if (record) result = await followConflict(result);
-      if (readable() && !record) { turnStates.set(intent.request_id, result.state); announce(); }
       if (result?.state === 'answered' && readable()) onReply(intent.request_id);
       else if (record && result?.state === 'saved' && readable()) onSaved();
     } catch (error) {
@@ -351,9 +335,8 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         }
         void records?.reload().catch(() => {});
         onSaved();
-      } else if (readable() && !(committed && record)) {
-        if (committed) turnStates.set(intent.request_id, 'unresolved');
-        else if (persisting) intentError = 'Could not save input. Try again.';
+      } else if (readable() && !committed) {
+        if (persisting) intentError = 'Could not save input. Try again.';
         else intentError = 'Thread unavailable; reselect the thread.';
         announce();
       }
@@ -365,7 +348,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         try {
           if (record) await records.reload();
           else await refreshRecovery();
-        } catch (_) { if (readable() && !record) { turnStates.set(intent.request_id, 'unresolved'); announce(); } }
+        } catch (_) { /* The message keeps its own row. */ }
       }
       if (sendGeneration === generation) sending = false;
       if (!disposed) { announce(); update(); }

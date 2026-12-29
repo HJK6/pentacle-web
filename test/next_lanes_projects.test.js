@@ -79,13 +79,12 @@ test('root: with no projects there is no project group, every busy lane has a ca
   done(item);
 });
 
-test('root: an empty connected inventory says No open lanes; a stale work index shows its banner', () => {
+test('root: an empty connected inventory says No open lanes; a stale work index says nothing', () => {
   const empty = rig({ inventory: normalizeWorkLanesInventory({ type: 'work_lanes.inventory', lanes: [], counts: { open: 0 } }) });
   assert.equal(byId(empty.root, 'next-lanes-empty').textContent, 'No open lanes');
-  assert.equal(byId(empty.root, 'next-lanes-index-banner'), null);
   done(empty);
   const stale = rig({ inventory: normalizeWorkLanesInventory({ ...frame, work_index: { available: false, root_configured: true, snapshot_at: '2026-12-15T05:00:00Z' } }) });
-  assert.equal(byId(stale.root, 'next-lanes-index-banner').textContent, 'DATA AS OF 2026-12-15T05:00:00Z');
+  assert.doesNotMatch(stale.root.textContent, /DATA AS OF|2026-12-15/);
   assert.equal(byId(stale.root, 'next-lanes-empty'), null);
   done(stale);
 });
@@ -446,7 +445,7 @@ test('motion: a pressed lane card\'s mark and a pressed goal row\'s mark fly to 
   done(item);
 });
 
-test('lane page: the body runs lead, ownership, bar, counts, questions, tile, goals by state, then the folds, as on the phone (D39)', () => {
+test('lane page: the body runs lead, bar, counts, questions, tile, goals by state, then the folds, as on the phone (D39)', () => {
   // Every optional part is present, so the order of all of them is checked (F17).
   const line = { seq: 3, update_id: 'u-road', lane_id: 'wl-road', lane_title: 'Road lane', goal_id: null, goal_title: null, spec_id: null, until: null, kind: 'item_done', text: 'Road line', ts: '2026-12-15T05:50:00Z', seen_mark: null };
   const inventory = roadInventory({ accountable_thread_id: `thr-${'0'.repeat(32)}`, executor: null, latest_update: line, updates_new: 1 });
@@ -460,7 +459,7 @@ test('lane page: the body runs lead, ownership, bar, counts, questions, tile, go
   assert.ok(page, 'the lane page is drawn');
   const order = [...page.children].map(node => node.dataset.testid || node.className)
     .map(name => name.replace(/^next-lanes-lane-group-.*/, 'group')).filter((name, index, all) => name !== 'group' || all[index - 1] !== 'group');
-  assert.deepEqual(order, ['next-lanes-lane-lead', 'next-lanes-lane-ownership', 'next-lanes-lane-meter', 'next-lanes-lane-counts', 'fixture-question-cards', 'updates-tile-wl-road', 'group', 'next-lanes-folds']);
+  assert.deepEqual(order, ['next-lanes-lane-lead', 'next-lanes-lane-meter', 'next-lanes-lane-counts', 'fixture-question-cards', 'updates-tile-wl-road', 'group', 'next-lanes-folds']);
   done(item);
 });
 
