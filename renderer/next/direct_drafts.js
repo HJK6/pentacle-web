@@ -52,20 +52,20 @@ function createDirectDrafts({ cc, env, drafts, chatStore }) {
   }
   function attach(at, stream, own, entry) {
     own.entry = entry;
-    own.save = () => { save(at, stream, own).catch(() => { /* The queue keeps the words for this page. */ }); };
+    own.save = () => save(at, stream, own).catch(() => { /* The queue keeps the words for this page. */ });
   }
   function clear(at, stream, own) {
     own.entry = null; own.save = undefined;
-    at.queue.save(key(stream), '').catch(() => {});
+    return at.queue.save(key(stream), '').catch(() => {});
   }
 
-  // Another page of this browser can be sending the message right now.
+  // Release takes the final write promise so the next tab reads only after it commits.
   function hold(id) {
-    let release = () => {};
-    void env.navigator?.locks?.request?.(id, () => new Promise(resolve => { release = resolve; }))?.catch?.(() => {});
-    return () => release();
+    let release;
+    const settled = new Promise(resolve => { release = resolve; });
+    void env.navigator?.locks?.request?.(id, () => settled)?.catch?.(() => {});
+    return release;
   }
-  const heldElsewhere = async id => !!(await env.navigator?.locks?.query?.().catch(() => null))?.held?.some(lock => lock.name === id);
 
   // True or false from the daemon, null when it does not say in time.
   async function arrived(stream, request) {
@@ -81,29 +81,34 @@ function createDirectDrafts({ cc, env, drafts, chatStore }) {
 
   async function read(at, stream) {
     const { text, missing, resumeId: request } = await at.queue.load(key(stream), at.outbox);
-    if ((!text && !missing) || drafts.get(stream)?.entry) return true;
-    if (request && await heldElsewhere(box(at, stream))) return false;
+    if ((!text && !missing) || drafts.get(stream)?.entry) return;
     drafts.name(at.namespace);
     const own = draftRecord(drafts, stream, env);
     own.waits = true; paint(own);
     try {
       while (own.claim.held) await own.claim.settled();
       const answer = request ? await arrived(stream, request) : false;
-      if (answer) { clear(at, stream, own); return true; }
+      if (answer) { await clear(at, stream, own); return; }
       own.text = [text, own.text].filter(Boolean).join('\n'); own.version++;
       attach(at, stream, own, {});
       own.pictures.leaveOut(answer === null ? (missing || []).map(({ name }) => ({ name, unsure: true })) : missing);
-      own.save?.();
-      return true;
+      await own.save();
     } finally { own.waits = false; paint(own); }
   }
 
   // Once for each page and account.
   async function recover(stream) {
     const at = await place();
+    const own = drafts.get(stream), warnOnReload = !at;
+    if (own && !!own.warnOnReload !== warnOnReload) { own.warnOnReload = warnOnReload; paint(own); }
     if (!at) return;
     const id = box(at, stream);
-    if (!reads.has(id)) reads.set(id, read(at, stream).then(done => { if (done) ready.add(id); }, () => { reads.delete(id); }));
+    if (!reads.has(id)) {
+      // Read after the sending tab finishes its last write, even if this box stays open.
+      const load = () => read(at, stream);
+      const pending = env.navigator?.locks?.request?.(id, { mode: 'shared' }, load) ?? load();
+      reads.set(id, pending.then(() => ready.add(id), () => { reads.delete(id); }));
+    }
     await reads.get(id);
   }
 
@@ -111,17 +116,22 @@ function createDirectDrafts({ cc, env, drafts, chatStore }) {
     recover(stream) { wanted.add(stream); return recover(stream).catch(() => {}); },
     // The account was not known when the box opened.
     again() { for (const stream of wanted) void recover(stream).catch(() => {}); },
-    // Before the first upload of a message. Null when nothing can be saved: then it is sent as it is.
+    // Every file send is followed until it settles, even without an account to save it for.
     async keep(stream, own) {
-      let at;
-      try { at = await place(); } catch (_) { return null; }
-      if (!at || !ready.has(box(at, stream))) return null;
-      const entry = { request: `send-${env.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`}` };
-      const { request } = entry, release = hold(box(at, stream)), mine = () => own.entry === entry;
-      attach(at, stream, own, entry);
-      try { await save(at, stream, own); } catch (_) { release(); if (mine()) clear(at, stream, own); return null; }
-      return { request,
-        failed() { release(); entry.request = undefined; if (mine()) own.save(); },
+      let at, release;
+      const entry = {}, mine = () => own.entry === entry;
+      try {
+        at = await place();
+        if (at && ready.has(box(at, stream))) {
+          entry.request = `send-${env.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`}`;
+          release = hold(box(at, stream));
+          attach(at, stream, own, entry);
+          await save(at, stream, own);
+        }
+      } catch (_) { release?.(mine() ? clear(at, stream, own) : undefined); }
+      own.warnOnReload = !mine();
+      return { request: mine() ? entry.request : undefined,
+        failed() { entry.request = undefined; release?.(mine() ? own.save() : undefined); },
         // The message leaves. A box that was changed since Send keeps its own words, and they are no longer this message.
         leaves(text, files, unchanged) {
           if (!mine()) return;
@@ -142,8 +152,8 @@ function createDirectDrafts({ cc, env, drafts, chatStore }) {
               if (mine() && entry.left && send.request_id && send.request_id !== entry.request) { entry.request = send.request_id; own.save(); }
               return;
             }
-            ended = true; stop?.(); release();
-            if (!open && mine() && entry.left) clear(at, stream, own);
+            ended = true; stop?.();
+            release?.(!open && mine() && entry.left ? clear(at, stream, own) : undefined);
           };
           stop = chatStore.subscribe?.(look); look();
           if (ended) stop?.();

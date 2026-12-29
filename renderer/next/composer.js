@@ -220,7 +220,9 @@ function mountComposer({
       || voicePhase === 'sending' || voicePhase === 'cancelling'
       || !env.isSecureContext || typeof env.navigator?.mediaDevices?.getUserMedia !== 'function';
     if (!scoped) sendButton.disabled = draftOnly || sendPending || !!draft.waits;
-    upload.textContent = uploading ? 'Uploading' : draft.waits && (hasText || hasAttachments) ? 'Still sending' : '';
+    const warn = draft.warnOnReload && pictures.items.some(item => !item.saved);
+    upload.textContent = draft.waits && (hasText || hasAttachments) ? 'Still sending'
+      : warn ? 'Reloading during upload will lose this message.' : uploading ? 'Uploading' : '';
     upload.hidden = !upload.textContent;
   }
 
@@ -392,8 +394,8 @@ function mountComposer({
         verify: registered.verify,
         onAdmitted: admitted,
         onRefused(error) { refuse(error?.message || 'Couldn’t verify the thread’s agent. Your draft is saved.'); finish(); },
-      } }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept && { identity: { requestId: kept.request } }) })
-        : chatStore.sendTurn(stream, text, descriptors, ...(kept ? [{ identity: { requestId: kept.request } }] : []));
+      } }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
+        : chatStore.sendTurn(stream, text, descriptors, ...(kept?.request ? [{ identity: { requestId: kept.request } }] : []));
       if (!optimisticId) throw new Error('Chat send failed.');
       if (registered) handedOff = true;
       else {
