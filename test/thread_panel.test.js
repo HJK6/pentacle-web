@@ -1228,10 +1228,10 @@ test('a finished send made offline waits for Retry with its exact request', asyn
   await page.send('Written offline');
   assert.equal(page.calls(appendV2).length, 0);
   const [stored] = await page.box.records.list(threadId);
-  assert.deepEqual([stored.state, stored.intent.closed_decision], ['not_submitted', reopens('rev')]);
+  assert.equal(stored.state, 'not_submitted');
   online = true;
   page.button('Retry').click(); await flush();
-  assert.deepEqual(page.calls(appendV2), [stored.intent]);
+  assert.deepEqual(page.calls(appendV2), [{ ...stored.intent, closed_decision: reopens('rev') }]);
   assert.equal(service.saved.length, 1);
 });
 
@@ -3343,25 +3343,21 @@ test('one photo draft is claimed once by two separate tabs', async t => {
   assert.equal(c.doc.querySelector('.next-composer-attachment'), null);
 });
 
-test('Back during a held thread send leaves one claim, the words and one later Send', async t => {
+test('Back during a held thread send leaves one box and one row, and only its Retry sends', async t => {
   let release, held = false;
   const page = await recordPanel(t, { reply: () => ({ state: 'saved', dispatch_id: 'one' }),
     show: () => held ? new Promise(resolve => { release = () => resolve(noLead); }) : noLead });
   typeIn(page, 'say it once'); await flush();
   held = true; page.button('Send').click(); await flush();
   assert.equal(typeof release, 'function'); const first = release; held = false;
-  assert.equal(box(page).value, 'say it once', 'words stay while nothing is saved');
+  assert.equal(box(page).value, '');
   await backAndReopen(page);
   assert.equal(page.doc.querySelectorAll('[data-next-message]').length, 1);
   assert.equal(page.doc.querySelectorAll('.voice-host').length, 1);
-  assert.equal(box(page).value, 'say it once');
-  page.button('Send').click(); await flush();
-  assert.match(page.doc.querySelector('.composer-host').textContent, /Sending/);
-  assert.equal(page.calls(appendV2).length, 0);
+  assert.equal(box(page).value, '');
   first(); await flush(); await flush();
-  assert.doesNotMatch(page.doc.querySelector('.composer-host').textContent, /Sending/, 'the notice ends with the abandoned send');
-  assert.equal(page.calls(appendV2).length, 0); assert.equal(box(page).value, 'say it once');
-  page.button('Send').click(); await flush(); await flush();
+  assert.equal(page.calls(appendV2).length, 0);
+  page.button('Retry').click(); await flush(); await flush();
   assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['say it once']);
   assert.equal(box(page).value, ''); assert.equal(await page.box.readDraft(threadId), '');
 });
@@ -3843,3 +3839,28 @@ for (const boundary of ['more', 'end', 'unknown']) {
     }
   });
 }
+
+test('words typed while the thread is still read after Send are a message of their own', async t => {
+  let paused = false, unblock;
+  const page = await recordPanel(t, { show: () => paused ? new Promise(resolve => { unblock = () => resolve(noLead); }) : noLead,
+    reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }) });
+  typeIn(page, 'First'); await flush(); paused = true; page.button('Send').click(); await flush(); assert.ok(unblock);
+  assert.equal(box(page).value, ''); assert.match(page.doc.body.textContent, /First/);
+  assert.equal(page.button('Retry'), undefined, 'it is on its way');
+  typeIn(page, box(page).value + 'Second'); await flush(); paused = false; unblock(); await flush(); await flush(); await flush();
+  page.button('Send').click(); await flush(); await flush(); await flush();
+  assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['First', 'Second']);
+});
+
+test('a message whose thread was left while it was read keeps its row and its number, also on a new page', async t => {
+  let held = false, release;
+  const page = await recordPanel(t, { show: () => held ? new Promise(resolve => { release = () => resolve(noLead); }) : noLead });
+  typeIn(page, 'Only once'); await flush(); held = true; page.button('Send').click(); await flush(); assert.ok(release);
+  const [{ intent }] = await page.box.records.list(threadId);
+  const done = release; held = false; await backAndReopen(page); done(); await flush(); await flush();
+  assert.equal(page.calls(appendV2).length, 0);
+  const next = await recordPanel(t, { store: page.store, reply: () => ({ state: 'saved', dispatch_id: 'one' }) });
+  assert.deepEqual([box(next).value, !!next.button('Retry')], ['', true]);
+  next.button('Retry').click(); await flush(); await flush(); await flush();
+  assert.deepEqual(next.calls(appendV2).map(frame => [frame.request_id, frame.input]), [[intent.request_id, 'Only once']]);
+});

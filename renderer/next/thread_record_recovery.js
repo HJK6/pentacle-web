@@ -6,7 +6,7 @@ const { threadRecordPresentation } = require('../../pentacle-chat-core/src/servi
 const presentationOf = state => threadRecordPresentation(state === 'draft' ? 'not_submitted' : state);
 // Local delivery and remote work are independent. Pending pages include
 // requests made on other devices and can be older than the visible transcript.
-function createThreadRecordRecovery({ threadId, records, actions, readable, writable,
+function createThreadRecordRecovery({ threadId, records, actions, leaving = new Set(), readable, writable,
   retry, onSends, onWorking, onReply, getShow, confirmationReads = new Map(), latestRead = () => 0 }) {
   let local = [], revision = 0, reading = false;
   let pending = new Map(), collecting = new Map(), cursor, lookupOffset = 0;
@@ -18,7 +18,7 @@ function createThreadRecordRecovery({ threadId, records, actions, readable, writ
     const working = new Set();
     for (const { intent, state, destinationThreadId, happenedAt } of local) {
       const id = intent.request_id;
-      const presentation = presentationOf(state);
+      const presentation = presentationOf(leaving.has(id) ? 'unknown' : state);
       if (presentation.working) working.add(id);
       else if (presentation.state === 'sent') resolved.add(id);
       if (destinationThreadId && destinationThreadId !== threadId) continue;
@@ -40,7 +40,7 @@ function createThreadRecordRecovery({ threadId, records, actions, readable, writ
   }
   async function act(id, discard) {
     const item = local.find(row => row.intent.request_id === id);
-    if (!item || !writable() || !presentationOf(item.state).retry) return;
+    if (!item || leaving.has(id) || !writable() || !presentationOf(item.state).retry) return;
     if (!discard) return retry(item.intent, item.state === 'draft');
     await records.discard(threadId, id);
     if (readable()) await reload();

@@ -78,7 +78,7 @@ for (const newer of ['different input', 'same input']) {
     const thread = { id: wire.show.thread_id, title: wire.show.title };
     const view = await mountThreadComposer(dom.window.document.querySelector('#host'), { thread, outbox, draftQueue: queue, actions,
       env: dom.window, isCurrent: () => true, getShow: async () => wire.show,
-      makeIntent: (id, input, show) => ({ thread_id: id, request_id: `send-${++sendNumber}`, input, expected_lead: show.append_target }) });
+      makeIntent: (id, input, show) => ({ thread_id: id, request_id: `send-${++sendNumber}`, input, expected_lead: (show || wire.show).append_target }) });
     t.after(async () => { await view.dispose(); dom.window.close(); });
     const input = dom.window.document.querySelector('[data-next-message]');
     const send = [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Send');

@@ -279,12 +279,12 @@ for (const route of ROUTES) {
     s.type('First');
     s.button('send').click();
     await flush();
-    s.type('First and more');
+    s.type(s.box().value + 'More');
     proceed();
     await eventually(() => answer, 'first message left');
     await settle();
     assert.ok(s.label());
-    assert.equal(s.box().value, 'First and more');
+    assert.equal(s.box().value, 'More');
     assert.equal(s.left(), 1);
   });
 

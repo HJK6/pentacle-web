@@ -28,13 +28,13 @@ function assertNoDeliverySteps(doc) {
 test('mounted fixture restores thread draft, persists exact input before explicit send and locks after uncertainty', async t => {
   const dom = new JSDOM('<div id="host"></div>'), calls = [];
   const outbox = { async readDraftSnapshot(id) { calls.push(['read', id]); return { text: 'saved', version: 1 }; },
-    async saveDraft(id, text) { calls.push(['save', id, text]); return 2; } };
-  const actions = { async restore() { return []; }, async send(value) { calls.push(['send', value]);
-    value.onCommitted(); throw new Error('interrupted'); } };
+    async saveDraft(id, text) { calls.push(['save', id, text]); return 2; },
+    async persistConfirmedIntent(intent, options) { calls.push(['store', intent, options]); return intent; } };
+  const actions = { async restore() { return []; }, async sendUnstarted(value) { calls.push(['send', value]); throw new Error('interrupted'); } };
   const thread = { id: 'thread-a', title: 'A' };
   const view = await mountThreadActionComposer(dom.window.document.querySelector('#host'), { thread, outbox, actions,
     env: dom.window, isCurrent: () => true, getShow: async () => ({ fixture: true }),
-    makeIntent: (id, input) => ({ thread_id: id, input }) });
+    makeIntent: (id, input) => ({ thread_id: id, request_id: 'fixture-send', input }) });
   t.after(async () => { await view.dispose(); dom.window.close(); });
   const input = dom.window.document.querySelector('[data-next-message]');
   assert.equal(input.value, 'saved'); input.value = '  exact\nbody  ';
@@ -42,7 +42,9 @@ test('mounted fixture restores thread draft, persists exact input before explici
   const button = [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Send');
   button.click(); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls.slice(0, 2), [['read', 'thread-a'], ['save', 'thread-a', '  exact\nbody  ']]);
-  assert.equal(calls[2][1].intent.input, '  exact\nbody  '); assert.equal(calls[2][1].confirmed, true);
+  assert.equal(calls[2][0], 'store'); assert.equal(calls[2][1].input, '  exact\nbody  ');
+  assert.deepEqual([calls[2][2].confirmed, calls[2][2].draftVersion], [true, 2]);
+  assert.deepEqual([calls[3][0], calls[3][1].requestId, calls[3][1].input], ['send', 'fixture-send', '  exact\nbody  ']); assert.equal(input.value, '');
   assert.equal(button.disabled, true); button.click(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.filter(call => call[0] === 'send').length, 1);
 });
@@ -63,7 +65,7 @@ test('mounted fixture connects draft and explicit input through outbox to synthe
   const thread = { id: wire.show.thread_id, title: wire.show.title };
   const view = await mountThreadActionComposer(dom.window.document.querySelector('#host'), { thread, outbox, actions,
     env: dom.window, isCurrent: () => true, getShow: async () => wire.show,
-    makeIntent: (id, input, show) => ({ thread_id: id, request_id: 'fixture-send', input, expected_lead: show.append_target }) });
+    makeIntent: (id, input, show) => ({ thread_id: id, request_id: 'fixture-send', input, expected_lead: (show || wire.show).append_target }) });
   t.after(async () => { await view.dispose(); dom.window.close(); });
   const input = dom.window.document.querySelector('[data-next-message]'); input.value = '  exact input  ';
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
@@ -93,7 +95,7 @@ test('a newer same-text user edit survives first settlement and a second action 
   const thread = { id: wire.show.thread_id, title: wire.show.title };
   const view = await mountThreadActionComposer(dom.window.document.querySelector('#host'), { thread, outbox, actions,
     env: dom.window, isCurrent: () => true, getShow: async () => wire.show,
-    makeIntent: (id, input, show) => ({ thread_id: id, request_id: `send-${++number}`, input, expected_lead: show.append_target }) });
+    makeIntent: (id, input, show) => ({ thread_id: id, request_id: `send-${++number}`, input, expected_lead: (show || wire.show).append_target }) });
   t.after(async () => { await view.dispose(); dom.window.close(); });
   const input = dom.window.document.querySelector('[data-next-message]');
   const send = [...dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Send');

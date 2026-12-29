@@ -626,7 +626,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       for (let item; (item = threadDrafts.unsent(namespace, id).find(row => !seen.has(row.id)));) {
         if (ledgerBox?.id !== id) return;
         seen.add(item.id);
-        if (!rowIds.has(item.id)) rowIds.set(item.id, env.crypto.randomUUID());
+        if (!rowIds.has(item.id)) rowIds.set(item.id, item.rowId || env.crypto.randomUUID());
         const images = item.attachments.length ? item.attachments : undefined;
         if (await ledgerBox.keep({ thread_id: id, request_id: rowIds.get(item.id), input: item.text,
           ...threadMedia({ attachments: images }), expected_lead: item.lead })) threadDrafts.returned(item.id);
@@ -1005,6 +1005,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           historyRendered(node) { mounted.historyRendered(node, session.snapshot().latestAccepted); } };
         ledgerBox = { id: threadId, keep: mounted.keep };
         void returnUnsent();
+        void threadDrafts?.recover?.(namespace, threadId);
         void onItsWay?.then(() => bringBack(threadId, mounted)).catch(() => { /* The words stay where they were written. */ });
         if (host.ownerDocument.activeElement === host.ownerDocument.body && !host.closest('[hidden]'))
           hostNode.querySelector('[data-next-message]')?.focus();

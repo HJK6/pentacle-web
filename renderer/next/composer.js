@@ -81,6 +81,7 @@ function mountComposer({
   onSavedImageRemoved,
   onMissingChanged,
   directDrafts,
+  threadSends,
   claimSubmission,
   onClaimUnavailable,
   registered,
@@ -352,7 +353,7 @@ function mountComposer({
       if (error.textContent === ALREADY_SENDING) setError('');
       return;
     }
-    let optimisticId, kept = null;
+    let optimisticId, kept = null, stored = null;
     sendPending = true;
     setError('');
     updateControls();
@@ -364,7 +365,9 @@ function mountComposer({
     };
     const admitted = () => {
       const unchanged = own.text === textAtSend && versionAtSend === own.version;
-      if (unchanged) { own.text = ''; own.version++; }
+      // What was typed after a thread's message while it was stored is the next message.
+      const rest = unchanged ? '' : registered && own.text.startsWith(textAtSend) ? own.text.slice(textAtSend.length) : null;
+      if (rest !== null) { own.text = rest; own.version++; }
       own.pictures.drop(attachments, true);
       if (own === draft) draftGone(); else own.pictures.forgetLeftOut();
       own.save?.();
@@ -383,14 +386,19 @@ function mountComposer({
       if (!registered && generation && !chatStore.getState().sessions?.some(row =>
         row.stream_id === stream && row.session_generation === generation && !row.closed && !row.closed_at && row.status !== 'closed'))
         throw new Error(NOT_SENT);
-      optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
+      if (registered) {
+        stored = await threadSends?.keep(registered.verify.registration, { text, attachments: descriptors });
+        checkAccount(own);
+      }
+      optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered, ...(stored && { identity: { requestId: stored.request } }) }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
         : chatStore.sendTurn(stream, text, descriptors, ...(kept?.request ? [{ identity: { requestId: kept.request } }] : []));
       if (!optimisticId) throw new Error(NOT_SENT);
       kept?.leaves(literal, attachments.map(({ name }) => ({ name })), own.text === textAtSend && versionAtSend === own.version
         && attachments.every(item => own.pictures.items.includes(item)));
+      stored?.follow(optimisticId); stored = null;
       admitted(); kept?.follow(optimisticId); kept = null;
     } catch (reason) {
-      kept?.failed();
+      kept?.failed(); stored?.failed();
       refuse(reason instanceof Error ? reason.message : NOT_SENT);
     } finally {
       finish();
@@ -687,8 +695,12 @@ function mountComposer({
         }
           : async ({ streamId: target, text, meta, identity }) => {
             await verified();
-            return chatStore.sendTurn(target, text, [], { meta, identity, ...(registered && { registered }),
+            const stored = registered && await threadSends?.keep(registered.verify.registration, { text, request: identity?.requestId });
+            const sent = chatStore.sendTurn(target, text, [], { meta, identity, ...(registered && { registered }),
+              ...(stored && { identity: { ...identity, requestId: stored.request } }),
               ...(reply && { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true } }) });
+            if (sent) stored?.follow(sent); else stored?.failed();
+            return sent;
           },
         telemetry: (event, tags) => env.PentacleChatCore?.logTelemetry?.(event, tags),
         commit: scoped ? undefined : async unit => {

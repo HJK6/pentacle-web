@@ -88,6 +88,21 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
       await tx.put(draftKey, { text: '', version: current.version + 1 }); check();
     }
   }
+  // Messages to the thread's own chat, from before their box is empty until they are settled (thread_sends.js).
+  const chatSendsKey = threadId => key('chat-sends', threadKey(threadId));
+  async function chatSends(threadId) {
+    check(); const rows = await store.transact(async tx => { check(); return await tx.get(chatSendsKey(threadId)); });
+    check(); return Array.isArray(rows) ? rows : [];
+  }
+  async function changeChatSends(threadId, id, item) {
+    check(); await store.transact(async tx => {
+      const place = chatSendsKey(threadId), rows = await tx.get(place); check();
+      const others = (Array.isArray(rows) ? rows : []).filter(row => row.id !== id);
+      await tx.put(place, item ? [...others, item] : others); check();
+    });
+  }
+  const putChatSend = (threadId, item) => changeChatSends(threadId, item.id, { ...item });
+  const dropChatSend = (threadId, id) => changeChatSends(threadId, id, null);
   const records = createThreadRecordOutbox({ key, check, store, consumeDraft });
   async function persistConfirmedIntent(source, { confirmed = false, requireNew = false, draftVersion } = {}) {
     check();
@@ -364,7 +379,7 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
     });
     check();
   }
-  return { records, readDraft, readDraftSnapshot, saveDraft, persistConfirmedIntent, readIntent, readUnstarted, listIntents, markTransportStarted, readStatus, reserveStatusRead, recordAppend, recordRefusal, recordStatus,
+  return { chatSends, putChatSend, dropChatSend, records, readDraft, readDraftSnapshot, saveDraft, persistConfirmedIntent, readIntent, readUnstarted, listIntents, markTransportStarted, readStatus, reserveStatusRead, recordAppend, recordRefusal, recordStatus,
     persistConfirmedRetry, replaceUnsent, invalidate() { active = false; } };
 }
 module.exports = { createThreadOutbox };
