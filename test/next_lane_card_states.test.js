@@ -15,7 +15,7 @@ function mount(t, patch, state = {}) {
     { ...fixture.inventory_frame, lanes: [{ ...source, members: [], ...patch }] });
   const { window } = new JSDOM('<div id="root"></div>');
   const root = window.document.querySelector('#root');
-  // The page shows ownership only after the members read, including a held reply while offline.
+  // The page is drawn only after the members read, including a held reply while offline.
   const reply = {
     type: 'work_lanes.show.ok', lane: { lane_id: source.lane_id, version: source.version },
     members: [], members_total: 0,
@@ -52,14 +52,14 @@ test('lane cards and pages say the lifecycle and nothing about the health of a l
   }
 });
 
-test('a lane page names the owning thread and, apart from it, whoever is carrying it out', t => {
+test('a lane page shows no ids of the owning thread or agent, and says nothing about a lost connection', t => {
   const thread = 'thr-' + 'b'.repeat(32);
-  for (const [executor, shown] of [[null, 'Unassigned'], [{ stream_id: 'sample:replacement', generation: 'g2' }, 'sample:replacement']]) {
+  for (const executor of [null, { stream_id: 'sample:replacement', generation: 'g2' }]) {
     for (const current of [true, false]) {
       const u = mount(t, { accountable_thread_id: thread, executor }, { current });
       u.control.openLane(source.lane_id);
-      assert.equal(u.root.querySelector('.next-lanes-index-banner')?.textContent, current ? undefined : 'Last known state');
-      assert.equal(u.root.querySelector('.lane-ownership').textContent, `Thread ${thread} · ${shown}`);
+      assert.ok(u.root.querySelector('.next-lanes-crumb-sub'), 'the lane page is open');
+      assert.doesNotMatch(u.root.textContent, /thr-|sample:replacement|Unassigned|Last known state/);
     }
   }
 });

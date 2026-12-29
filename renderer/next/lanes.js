@@ -38,7 +38,6 @@ const { cardLeadGoals, finishedFacts, goalDay, goalFacts, goalHours, goalMeta, g
 const { readableLaneRowStatus } = require('../../pentacle-chat-core/src/services/webLaneStatus.ts');
 const { laneSliceCount, laneSliceGroups, laneSliceStateLine } = require('../../pentacle-chat-core/src/services/laneSlices.ts');
 
-const LAST_KNOWN_STATE = 'Last known state';
 const SECTION_ORDER = [
   { kind: 'working', label: 'Working now', limit: 6 },
   { kind: 'needs', label: 'Needs you', limit: 6 },
@@ -479,7 +478,6 @@ function laneDetailView(lane, reads, questions, now, expanded, inventory, curren
       segments: laneSegments(lane), quiet: QUIET(input.cls), subject: input.lane,
     },
     level: 'lane',
-    banner: current ? null : LAST_KNOWN_STATE,
     lane,
     laneClass: laneClass(lane),
     cls,
@@ -769,10 +767,6 @@ function buildHome({ inventory, lanes, questions, now, current, held, feed }) {
     return [input.source.lane_id, homeCard(input, now, classWord, feed)];
   }));
   const latest = inventory && !Array.isArray(inventory) ? inventory.latest_update || null : null;
-  const workIndex = inventory && !Array.isArray(inventory) ? inventory.work_index : null;
-  const banner = [];
-  if (!current && (lanes.length || inventory?.generated_at || workIndex)) banner.push(LAST_KNOWN_STATE);
-  if (workIndex?.available === false) banner.push(`DATA AS OF ${workIndex.snapshot_at || 'unknown'}`);
   return {
     level: 'all',
     inputs,
@@ -783,7 +777,6 @@ function buildHome({ inventory, lanes, questions, now, current, held, feed }) {
     parked: inputs.filter(input => input.cls === 'parked').map(input => foldRowModel(input, now)),
     held: sections,
     countsLine: homeCountsLine(inputs),
-    banner: banner.join(' — ') || null,
     empty: current && lanes.length === 0,
     tile: feed ? { id: 'updates-tile-all', laneId: null, count: Number(inventory && inventory.updates_new) || 0, row: latest, sub: latest && latest.lane_title } : null,
     latest,
@@ -991,11 +984,6 @@ function drawModel(root, model, { doc, questions, ui, scrollTop, addUnmount, dep
       if (model.head.sub) el(doc, 'span', `next-lanes-crumb-sub${model.head.tone ? ` t-${model.head.tone}` : ''}`, sub).textContent = model.head.sub;
     }
   }
-  if (model.banner) {
-    const banner = el(doc, 'p', 'next-lanes-index-banner', root);
-    banner.dataset.testid = 'next-lanes-index-banner';
-    banner.textContent = model.banner;
-  }
   const body = el(doc, 'div', 'next-lanes-scroll', root);
   body.dataset.level = model.level;
   const pageDeps = {
@@ -1003,16 +991,8 @@ function drawModel(root, model, { doc, questions, ui, scrollTop, addUnmount, dep
     questions: model.questions && model.questions.length ? parent => appendQuestionCards(doc, parent, questions, questionPlace(model), addUnmount) : null,
   };
   if (model.level === 'all') drawHome(doc, body, model, ui, deps);
-  else if (model.level === 'lane') {
-    pageDeps.ownership = parent => {
-      if (!model.lane.accountable_thread_id) return;
-      const owner = el(doc, 'p', 'next-lanes-ownership lane-ownership', parent);
-      owner.dataset.testid = 'next-lanes-lane-ownership';
-      const agent = model.lane.executor === null ? 'Unassigned' : model.lane.executor?.stream_id || 'Assignment unavailable';
-      owner.textContent = `Thread ${model.lane.accountable_thread_id} · ${agent}`;
-    };
-    drawLanePage(doc, body, model, ui, pageDeps);
-  } else if (model.level === 'goal') drawGoalPage(doc, body, model, ui, pageDeps);
+  else if (model.level === 'lane') drawLanePage(doc, body, model, ui, pageDeps);
+  else if (model.level === 'goal') drawGoalPage(doc, body, model, ui, pageDeps);
   else if (model.level === 'spec') {
     if (questions && typeof questions.mountYouSaid === 'function') {
       pageDeps.youSaid = parent => { const host = el(doc, 'div', 'next-lanes-you-said', parent); registerUnmount(addUnmount, questions.mountYouSaid(host, model.specId)); };
