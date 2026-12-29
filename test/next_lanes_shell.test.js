@@ -87,6 +87,19 @@ test('a lane link opens that lane\'s page once the lanes arrive', async t => {
   await settle();
   assert.equal(app.$('.lanes-card').hidden, false);
   assert.equal(page(), 'Sample daemon deploy');
+  const banner = () => app.$('.lanes-face [data-testid="next-lanes-index-banner"]')?.textContent;
+  assert.equal(banner(), undefined);
+  app.frame({ connected: false, state_version: 2 });
+  await settle();
+  assert.equal(page(), 'Sample daemon deploy');
+  assert.equal(banner(), 'Last known state');
+  app.frame({ connected: true, state_version: 3 });
+  await settle();
+  assert.equal(banner(), 'Last known state');
+  app.frame({ connected: true, state_version: 4, work_lanes: frame() });
+  await settle();
+  assert.equal(page(), 'Sample daemon deploy');
+  assert.equal(banner(), undefined);
 });
 
 test('a disconnected board keeps the work index timestamp beside the warning', async t => {

@@ -58,8 +58,8 @@ test('a lane page names the owning thread and, apart from it, whoever is carryin
     for (const current of [true, false]) {
       const u = mount(t, { accountable_thread_id: thread, executor }, { current });
       u.control.openLane(source.lane_id);
-      assert.equal(u.root.querySelector('.lane-ownership').textContent,
-        `Thread ${thread} · ${current ? '' : 'Last known · '}${shown}`);
+      assert.equal(u.root.querySelector('.next-lanes-index-banner')?.textContent, current ? undefined : 'Last known state');
+      assert.equal(u.root.querySelector('.lane-ownership').textContent, `Thread ${thread} · ${shown}`);
     }
   }
 });
