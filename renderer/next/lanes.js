@@ -765,6 +765,9 @@ function buildHome({ inventory, lanes, questions, now, current, held, feed }) {
   }));
   const latest = inventory && !Array.isArray(inventory) ? inventory.latest_update || null : null;
   const workIndex = inventory && !Array.isArray(inventory) ? inventory.work_index : null;
+  const banner = [];
+  if (!current && (lanes.length || inventory?.generated_at || workIndex)) banner.push('Last known state');
+  if (workIndex?.available === false) banner.push(`DATA AS OF ${workIndex.snapshot_at || 'unknown'}`);
   return {
     level: 'all',
     inputs,
@@ -775,7 +778,7 @@ function buildHome({ inventory, lanes, questions, now, current, held, feed }) {
     parked: inputs.filter(input => input.cls === 'parked').map(input => foldRowModel(input, now)),
     held: sections,
     countsLine: homeCountsLine(inputs),
-    banner: workIndex && workIndex.available === false ? `DATA AS OF ${workIndex.snapshot_at || 'unknown'}` : null,
+    banner: banner.join(' — ') || null,
     empty: current && lanes.length === 0,
     tile: feed ? { id: 'updates-tile-all', laneId: null, count: Number(inventory && inventory.updates_new) || 0, row: latest, sub: latest && latest.lane_title } : null,
     latest,
