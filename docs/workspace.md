@@ -1,5 +1,56 @@
 # Pentacle Web workspace
 
+## Use Thread options
+
+Open a thread. When known, the agent’s model and effort appear before
+the lane name. On a narrow screen the lane name shortens first. Select
+the checklist to open **Status**. An amber dot means a question needs
+attention. Select the checklist again to return to the conversation.
+
+Open the three dots in the header for **Thread options**. Use the arrow
+keys to move through the available actions and Escape to close the menu.
+
+- **Rename** changes the thread title.
+- **Delete** asks you to confirm. It archives the thread and keeps its
+  history. The agent closes only if it has no other work.
+
+If the thread stays open, finish sending any report comments and check
+whether a message or an agent change is still in progress. A new message
+from you can cancel a pending close. If the agent stops, ask your
+assistant for help. See
+[when a thread stays open](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md).
+
+In an agent’s chat, **Copy agent ID** stays beside the title and **Terminal**
+stays in the header. In a linked thread, **Open source** takes you back
+to the original thread. Choose **Remove link** to unlink a saved first
+message and keep its text.
+
+## Read times in Threads
+
+The browser shows proposed return times and UTC times
+in recaps and pending items in your local time zone. It adds the date
+when the time falls on another day. For a UTC time without a date in an
+older recap, Web uses the source message’s date. If that date is unknown,
+the time stays as written.
+
+## Check progress in Atlas
+
+Open **Atlas** and choose a lane. On the map, opening a project makes room
+for the names of its lanes. If an outer name disappears, its button still
+works. Select the center of the map to close the project and see the name again.
+
+Open a goal and select a work item. **In progress** with **No agent
+assigned** means work has started and no agent is on it now. **~3h left**
+means about three hours of work remain.
+
+The bar counts passed and waived checks. Web hides it when the results
+can’t be confirmed. Read **Checks left**, **Tracked** and **Parked** to
+see what still needs a decision. A finished item can have unverified checks.
+If Web can’t read the checks or shows only part of the list, check the
+original work item. See [how to complete an item](https://github.com/HJK6/pentacle/blob/main/docs/web_work_lanes.md).
+
+## Workspace behavior
+
 Pentacle Web opens at `/`. Both `/next` and `/next/` redirect there. Dashboard links and assets under `/next/` keep their existing addresses. Classic web has retired. After sign-in, `/legacy`, `/legacy/`, `/web.html` and classic popout URLs return 404. Open `/` instead.
 
 `renderer/next/entry.js` installs the existing web bridge and uses the shared chat store and transcript renderer. `renderer/next/layout.js` owns the pure card layout transitions, including the shared dashboard or picture slot and lanes rules. The lanes card is independent of chat cards and keeps its navigation state when hidden. `renderer/terminal_view.js` provides the xterm setup shared with the current view. The new composer's capture and delivery paths use the existing browser recorder, voice take and chat bridge.
@@ -77,25 +128,12 @@ session, and the configured assistant cannot be renamed or deleted. Full screen
 and Leave full screen have different icons: arrows pointing out, and arrows
 pointing in.
 
-An open thread shows its agent’s model and effort before the lane when known.
-The lane shortens first. The checklist opens Status. An amber dot means a
-question needs attention. Select the checklist again to return to the conversation.
-With an agent’s chat open, Copy agent ID stays beside the title and Terminal
-stays in the header. Existing linked threads keep Open source. A saved first
-message can keep its link or lose it with Remove link.
+For [Thread options](#use-thread-options), Delete is hidden while the
+daemon does not advertise `archive_protocol: "thread_archive_v1"`.
+After a lost answer, Delete repeats the same request while the thread
+is unchanged. A thread that was reopened since gets a new one.
 
-On either thread view, open the three dots for Thread options. The available
-actions appear in order as Change agent, Rename and Delete. Use the arrow keys
-to move between actions and Escape to close the menu. Rename and Delete apply
-to the thread. Delete archives it. The daemon finishes the thread, keeps its history
-and closes its agent only if the agent has no other work. A refusal names what is
-still open and leaves the thread and its draft as they were. Delete is hidden while
-the daemon does not advertise `archive_protocol: "thread_archive_v1"`. After a lost
-answer, Delete repeats the same request while the thread is unchanged. A thread that was
-reopened since gets a new one.
-
-Change agent opens Swap model. Restart on the same model or choose a different
-model, account, effort or machine, with an optional typed or spoken prompt. It sends one
+Change agent sends one
 `thread.replace.v1` request and then only shows what `thread.show` reports. While the
 change runs, the row above the composer counts from the daemon's start time, and a
 message is saved on the thread for whichever agent leads it afterwards. If the new
