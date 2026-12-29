@@ -118,6 +118,8 @@ Without an account the box still waits for the first file message to settle. It 
 In browsers with Web Locks, a second tab reads the saved draft after the sending tab finishes its last write.
 The second tab can then save its own next file message without reloading.
 
+If you reload during a file upload while the same chat is open in another tab, both tabs may restore the words, so check the chat and resend from only one tab.
+
 A chat closed anywhere else (another client, the agent itself, or the daemon)
 leaves the screen too. Its card closes when the daemon's open inventory marks the
 chat closed, or when the chat drops out between two inventories on the same
