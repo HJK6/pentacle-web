@@ -1546,30 +1546,31 @@ test('unknown first-send status and a switched account never mint a replacement 
   assert.notEqual(reads[0].request_id, reads[1].request_id);
 });
 
-test('a linked thread uses the same blank composer and leaves the source draft intact', async t => {
-  const list = {...wire.list, start_protocol: 'composite_v2'};
-  const page = await recordPanel(t, { list, reply: () => ({ state: 'saved', dispatch_id: 'linked' }) });
-  page.input.value = 'Keep this draft';
-  page.input.dispatchEvent(new page.doc.defaultView.Event('input'));
-  await flush();
-  const link = page.doc.querySelector('.card-head button[aria-label="New linked thread"]');
-  assert.ok(link?.querySelector('svg'));
-  assert.equal(link.title, 'New linked thread');
-  assert.doesNotMatch(page.doc.querySelector('.card-head').textContent, /New (linked )?thread/i);
-  link.click(); await flush();
+test('the thread header no longer offers to start a linked thread', async t => {
+  const page = await recordPanel(t, { list: { ...wire.list, start_protocol: 'composite_v2' } });
+  assert.equal(page.doc.querySelector('[aria-label="New linked thread"]'), null);
+  assert.equal(page.button('Remove link'), undefined);
+});
+
+async function savedOpening(draft) {
+  const store = storeFixture();
+  await store.transact(tx => tx.put(JSON.stringify(['public-opening-v2', 'a'.repeat(64)]), { draft, linked_from: threadId }));
+  return store;
+}
+
+test('an existing linked draft still opens and can be unlinked without losing its words', async t => {
+  const page = await recordPanel(t, { select: false, store: await savedOpening('Keep these words'),
+    list: { ...wire.list, start_protocol: 'composite_v2' }, reply: () => ({ state: 'saved', dispatch_id: 'opened' }) });
   const opening = page.doc.querySelector('[aria-label="First message"]');
-  assert.equal(opening.value, '');
-  assert.ok(page.button('Remove link'));
-  opening.value = 'Separate question';
-  opening.dispatchEvent(new page.doc.defaultView.Event('input'));
-  await flush();
+  assert.equal(opening.value, 'Keep these words');
+  assert.equal(opening.placeholder, 'First message in a public thread');
+  page.button('Remove link').click(); await flush();
+  assert.equal(page.button('Remove link'), undefined);
+  assert.equal(opening.value, 'Keep these words');
   page.button('Send').click(); await flush();
   const [sent] = page.calls(startV2);
-  assert.equal(sent.linked_from, threadId);
-  assert.equal(sent.input, 'Separate question');
-  assert.equal(page.calls(appendV2).length, 0);
-  assert.equal(await page.box.readDraft(threadId), 'Keep this draft');
-  assert.equal(page.button('Remove link'), undefined);
+  assert.equal(sent.linked_from, undefined);
+  assert.equal(sent.input, 'Keep these words');
 });
 
 test('source navigation is offered only for an accessible link in the current detail', async t => {
@@ -1787,13 +1788,13 @@ test('linked first send keeps the original source and image across a lost reply'
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const list = { ...mediaList, threads: wire.list.threads };
-  const page = await recordPanel(t, {list, show: withMedia,
+  const page = await recordPanel(t, {list, show: withMedia, select: false, store: await savedOpening(''),
     media: {chatUploadBlob: async () => uploaded},
     reply: frame => {
       if (frame.type === startV2) throw new Error('Lost response');
       if (frame.type === startStatus) return {thread_id: undefined, state: 'unknown', original_request_id: frame.original_request_id};
     }});
-  page.doc.querySelector('button[aria-label="New linked thread"]').click(); await flush();
+  assert.ok(page.button('Remove link'));
   await pickPhoto(page); page.button('Send').click(); await flush();
   const [original] = page.calls(startV2);
   assert.equal(original.linked_from, threadId);

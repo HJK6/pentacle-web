@@ -3089,8 +3089,9 @@ test('registered thread Status chip opens the single side panel without replacin
   assert.equal(card.querySelector('[data-next-message]'), input);
   assert.equal(card.querySelector('.thread-status-ask'), null);
   assert.equal(card.querySelector('nav[aria-label="Thread views"]'), null);
-  assert.equal(chip.querySelector('svg, [class*=ring]'), null);
-  assert.equal(chip.querySelector('.thread-status-chip-close').hidden, false);
+  assert.ok(chip.querySelector('svg path'));
+  assert.equal(chip.textContent, '');
+  assert.equal(card.querySelector('.card-head > [aria-label=Status]:not(.thread-status-chip)').hidden, true);
   chip.click(); assert.equal(card.querySelector('.thread-status-panel').hidden, true);
   assert.equal(input.value, 'Draft stays');
 });
@@ -3111,10 +3112,13 @@ test('Rename and Delete in a registered thread act on the thread and never on it
   await flush(); s.$('[aria-label=Threads]').click();
   (await eventually(() => s.$('.popover .threads-row'))).click();
   const card = await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]')?.closest('.chat-card'));
-  const tool = name => card.querySelector(`.card-head > [aria-label=${name}]`);
+  const tool = name => card.querySelector(`.card-head [aria-label="${name}"]`);
   await eventually(() => !tool('Delete').hidden && !tool('Delete').disabled);
   assert.equal(card.classList.contains('thread-card'), false);
-  tool('Rename').click();
+  assert.equal(card.querySelector('.card-head > [aria-label=Rename]'), null);
+  assert.equal(tool('Terminal').hidden, false);
+  assert.equal(tool('Copy agent ID').hidden, false);
+  tool('Thread options').click(); tool('Rename').click();
   const input = card.querySelector('.next-chat-edit');
   assert.equal(input.value, 'Existing');
   input.value = 'Garden plan';
@@ -3122,7 +3126,7 @@ test('Rename and Delete in a registered thread act on the thread and never on it
   assert.equal(card.querySelector('.next-chat-title').textContent, 'Garden plan', 'the new name shows at once');
   await eventually(() => !tool('Rename').disabled);
   assert.equal(card.querySelector('.next-chat-title').textContent, 'Garden plan');
-  tool('Delete').click();
+  tool('Thread options').click(); tool('Delete').click();
   assert.match(card.querySelector('.next-chat-question').textContent, /history is kept/);
   assert.equal(tool('Close').hidden, true);
   card.querySelector('.next-chat-confirm').click();
@@ -3159,7 +3163,8 @@ test('Swap model moves a registered thread to its own composer and back after a 
   const card = await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]')?.closest('.chat-card'));
   draft(s, '.chat-card:not([hidden])', 'Written before');
   const swap = await eventually(() => card.querySelector('.thread-replace-button:not([hidden]):not(:disabled)'));
-  assert.equal(swap.nextElementSibling, card.querySelector('.thread-status-chip'));
+  assert.equal(swap.parentElement.getAttribute('role'), 'menu');
+  card.querySelector('[aria-label="Thread options"]').click();
   swap.click();
   (await eventually(() => card.querySelector('dialog [data-set=provider]'))).click();
   card.querySelector('dialog [data-set=model]').click();
@@ -4912,4 +4917,32 @@ test('Home shows read only intersecting posts and follow the scroller without lo
   await flush(); await flush();
   assert.deepEqual(calls,[ids[1],ids[2]],'scrolling within the same visible set does not repeat exact reads');
   assert.deepEqual(names(),['Title 0','Title 1','Title 2']);
+});
+for (const native of [false, true]) {
+  test(`filed thread keeps model and effort before the lane on ${native ? 'registered chat' : 'ledger detail'}`, async t => {
+    const s = filingShell(t, native);
+    Object.assign(s.rows[1], { session_generation: binding.generation, effective_model: 'claude-opus-5-6', effective_effort: 'high' });
+    const show = s.window.cc.threadShow;
+    if (!native) s.window.cc.threadShow = async (...args) => ({ ...await show(...args), lead: binding, lead_qualifies: true });
+    await s.select();
+    await eventually(() => s.hue() === 'cyan');
+    const subtitle = () => s.headerMark().closest('header').querySelector('.next-chat-model');
+    assert.equal(subtitle().textContent, 'Opus 5.6 · high · Twin');
+    const title = s.headerMark().closest('header').querySelector('.next-chat-title');
+    assert.equal(title.title, title.textContent);
+    if (native) assert.equal(title.getAttribute('aria-label'), title.textContent);
+    s.setInventory({ lane_id: 'lane-one', title: 'Renamed lane' });
+    await eventually(() => subtitle().textContent.includes('Renamed lane'));
+    assert.equal(subtitle().textContent, 'Opus 5.6 · high · Renamed lane');
+  });
+}
+
+test('ledger detail leaves out the model of a lead that no longer qualifies', async t => {
+  const s = filingShell(t, false);
+  Object.assign(s.rows[1], { effective_model: 'claude-opus-5-6', effective_effort: 'high' });
+  const show = s.window.cc.threadShow;
+  s.window.cc.threadShow = async (...args) => ({ ...await show(...args), lead: binding, lead_qualifies: false });
+  await s.select();
+  await eventually(() => s.hue() === 'cyan');
+  assert.equal(s.headerMark().closest('header').querySelector('.next-chat-model').textContent, 'Twin');
 });

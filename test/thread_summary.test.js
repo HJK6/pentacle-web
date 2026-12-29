@@ -130,12 +130,13 @@ test('accepted design requires paired proof, a unique retained complete revision
 test('view preserves mounted draft, exact source return and freshness states', async () => {
   const dom = new JSDOM('<section><div class="chat"><div class="row">Exact source</div></div><div><textarea></textarea></div></section>', { pretendToBeVisual: true });
   const doc = dom.window.document, root = doc.querySelector('section'), body = doc.querySelector('.chat'), composer = root.lastElementChild;
-  const view = mountThreadStatus(root, { body, composer }); const draft = composer.querySelector('textarea'); draft.value = 'Draft';
+  const view = mountThreadStatus(root, { body, composer, icons: { status: '<svg data-checklist></svg>' } }); const draft = composer.querySelector('textarea'); draft.value = 'Draft';
   view.update({ summary: { current, freshness, events: events.slice(0, 25), decisions, moreEvents: true }, generation: 1 });
   view.show(); assert.match(view.panel.textContent, /2 messages since save/); assert.doesNotMatch(view.panel.textContent, /May be behind/);
   view.update({ summary: { current, freshness: { ...freshness, operator_messages_since_save: 3 } }, generation: 1 }); assert.match(view.panel.textContent, /May be behind/);
   view.update({ summary: { current, freshness: { ...freshness, operator_messages_since_save: null } }, generation: 1 }); assert.doesNotMatch(view.panel.textContent, /Message count unknown/);
-  assert.equal(root.querySelector('.thread-status-chip svg, .thread-status-chip [class*=ring]'), null, 'the Status button has no ring');
+  assert.ok(root.querySelector('.thread-status-chip [data-checklist]'));
+  assert.equal(root.querySelector('.thread-status-chip [class*=ring]'), null);
   const row = body.querySelector('.row'); row.getBoundingClientRect = () => ({ height: 20, top: 30, bottom: 50 }); body.getBoundingClientRect = () => ({ height: 100, top: 0, bottom: 100 });
   assert.equal(await view.jump(() => row), true); assert.ok(row.classList.contains('thread-source-highlight')); assert.equal(view.open, true);
   view.back(); assert.equal(view.open, true); assert.equal(row.classList.contains('thread-source-highlight'), false); assert.equal(draft.value, 'Draft');

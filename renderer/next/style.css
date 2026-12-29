@@ -1278,11 +1278,29 @@ html[data-theme=light] :is(.threads-row,.threads-mark-wrap[data-hue],.next-chat-
 }
 .thread-status-open>.composer-host{grid-column:1;grid-row:3;min-width:0}
 .thread-status-panel{grid-column:2;grid-row:2/4;min-width:0;min-height:0;overflow:auto;background:var(--surface);border-left:1px solid var(--line);z-index:1}
-.thread-status-chip{position:relative;display:flex;align-items:center;gap:7px;padding:8px 12px;height:34px;border-radius:9px;background:var(--raised);color:var(--text);font-size:13.5px;line-height:1;font-weight:650;white-space:nowrap;flex:none}
+.card-head.thread-heading{position:relative;min-height:48px;height:auto;flex-wrap:wrap;justify-content:flex-end;row-gap:2px;padding-block:5px;container-type:inline-size}
+.thread-heading>.card-title{min-width:min(132px,100%)}
+.thread-heading .next-chat-model:not([hidden]){display:flex;white-space:nowrap}
+.thread-heading .thread-model{flex:none;max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.thread-heading .next-chat-model>span:not(.thread-model){white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.thread-heading>.icon-button{flex:none}
+.thread-heading .threads-links{min-width:0;max-width:min(40%,calc(100% - 12px))}
+@container (max-width:350px){
+  .thread-heading>.card-title{flex-basis:calc(100% - 48px)}
+  .thread-heading .threads-links{max-width:calc(100% - 12px)}
+}
+.thread-heading .threads-links button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.thread-heading .thread-options[aria-expanded=true]{background:var(--hover);color:var(--text)}
+.thread-options-menu{position:absolute;z-index:10;right:min(104px,calc(100% - 202px));top:100%;width:min(192px,100% - 16px);padding:6px;border-radius:16px;background:var(--float);box-shadow:0 0 0 1px var(--line-strong),0 12px 32px var(--shade-pop)}
+.thread-options-menu [role=menuitem]{display:flex;align-items:center;gap:12px;width:100%;height:42px;padding:0 12px;color:var(--text);border-radius:10px;text-align:left;font:500 14px var(--font)}
+.thread-options-menu [role=menuitem] svg{color:var(--dim)}
+.thread-options-menu [aria-label=Delete],.thread-options-menu [aria-label=Delete] svg{color:var(--stop)}
+.thread-options-menu [role=menuitem]:is(:hover,:focus-visible){background:var(--hover)}
+.thread-options-menu [role=menuitem]:disabled{opacity:.45;cursor:default}
+.thread-status-chip{position:relative;display:grid;place-items:center;width:36px;height:34px;border-radius:9px;background:var(--raised);color:var(--text);font-size:13.5px;line-height:1;font-weight:650;white-space:nowrap;flex:none}
 .thread-status-chip:hover,.thread-status-chip[aria-pressed=true]{background:var(--hover)}
 .thread-status-chip[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--line-strong)}
 .thread-status-chip-attention{position:absolute;right:-2px;top:-2px;width:8px;height:8px;border-radius:50%;background:var(--amber);box-shadow:0 0 0 2px var(--surface)}
-.thread-status-chip-close{color:var(--dim);font-size:15px;line-height:1}
 .thread-status-tools{position:sticky;top:0;z-index:2;background:var(--surface);padding:10px 24px;display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--line)}
 .thread-status-tools .thread-status-notice{margin:0;color:var(--amber)}
 .thread-status-review{margin:16px 0}.thread-status-review img{display:block;max-width:100%;max-height:72vh;object-fit:contain;margin:auto;border:1px solid var(--line);border-radius:12px}.thread-status-review figcaption{color:var(--dim);font-size:13px;text-align:center;margin-top:6px}
@@ -1403,7 +1421,6 @@ summary.thread-event-head::-webkit-details-marker{display:none}
 .thread-replace-again{padding:4px 8px;color:var(--accent);font-weight:600}
 .thread-replace-dismiss{min-width:28px;padding:4px 6px;color:var(--dim);font-size:16px;line-height:1}
 .thread-replace button:disabled{opacity:.4;cursor:default}
-.thread-replace-button{color:var(--dim)}
 .thread-replace-picker{width:min(calc(100vw - 32px),524px);max-height:min(calc(100dvh - 32px),760px);margin:auto;padding:0;overflow:auto;border:0;border-radius:22px;background:var(--float);box-shadow:0 0 0 1px var(--line-strong),0 24px 80px var(--shade-pop);color:var(--text)}
 .thread-replace-picker::backdrop{background:var(--shade-pop)}
 .thread-replace-picker .page.setup{min-height:0;padding:24px 28px 28px}

@@ -40,18 +40,18 @@ async function open(t, changes = {}) {
   host.querySelector('[aria-label="Open Existing"]').click();
   for (let i = 0; i < 8; i++) await flush();
   const settle = async () => { for (let i = 0; i < 12; i++) await flush(); };
-  const tool = name => host.querySelector(`.card-head > [aria-label=${name}]`);
+  const tool = name => host.querySelector(`.card-head [aria-label="${name}"]`);
   return { host, env, service, answers, sent, settle, tool, closed: () => closed,
     notice: () => host.querySelector('.thread-notice')?.textContent ?? null,
     async rename(name, key = 'Enter') {
-      tool('Rename').click();
+      tool('Thread options').click(); tool('Rename').click();
       const input = host.querySelector('.next-chat-edit');
       input.value = name;
       input.dispatchEvent(new env.KeyboardEvent('keydown', { key, bubbles: true }));
       await settle();
     },
     async remove(button = 'confirm') {
-      tool('Delete').click();
+      tool('Thread options').click(); tool('Delete').click();
       host.querySelector('.next-chat-' + button).click();
       await settle();
     } };
@@ -97,7 +97,7 @@ test('a thread without an agent is archived without naming one', async t => {
 
 test('an agent that changed while the question was open is never closed', async t => {
   const s = await open(t);
-  s.tool('Delete').click();
+  s.tool('Thread options').click(); s.tool('Delete').click();
   s.service.lead = { ...lead, generation: 'two' };
   s.host.querySelector('.next-chat-confirm').click();
   await s.settle();
@@ -160,7 +160,7 @@ test('Delete is hidden until the daemon offers it', async t => {
 
 test('an offer withdrawn while the question is open sends nothing', async t => {
   const s = await open(t);
-  s.tool('Delete').click();
+  s.tool('Thread options').click(); s.tool('Delete').click();
   s.service.archive_protocol = undefined;
   s.host.querySelector('.next-chat-confirm').click();
   await s.settle();

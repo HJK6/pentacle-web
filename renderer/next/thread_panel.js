@@ -1,4 +1,5 @@
 'use strict';
+const { modelAndEffort } = require('./chat_status');
 const { threadRecordAppend } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const { createImageAttachments } = require('./image_attachments');
@@ -846,11 +847,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
     const markHue = state.selected ? onFiling?.(state.selected, hue) ?? hue : 'neutral';
     view.update(rows.map(row => row.id !== state.selected ? row : {
       ...row, ...(state.context || {}),
-      ...(state.error && !state.context ? { subtitle: '', lane: '' } : {}),
+      subtitle: state.context && !state.denied && selectedAuthorized(state.selected) && lastShow.lead_qualifies === true
+        ? modelAndEffort(replaceView?.agent?.(shownLead(lastShow))) : '',
       ...summaryModel(state), hue: markHue, combined,
       title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error ? 'Thread unavailable' : row.title),
       linkedFrom: state.context && lastShow?.linked_from,
-      canLink: state.context && selectionRecord && opening.canLink(),
       history: native ? state.history.filter(row => !homeEntry(row, lastShow?.stream_id)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
       historyError: !!state.error && !combined, stale: state.stale,
@@ -1025,7 +1026,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
         return Promise.resolve(view.destroy()).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).finally(() => store.close());
       } };
   }
-  view = mountThreads(host, { summaryActions, replaceView: replaceView && { ...replaceView, media, recorderOptions }, questionController, browseState: browseStateFor?.(initial), icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose, opening: opening.node, onLink: opening.setSource, conversation: {
+  view = mountThreads(host, { summaryActions, replaceView: replaceView && { ...replaceView, media, recorderOptions }, questionController, browseState: browseStateFor?.(initial), icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose, opening: opening.node, conversation: {
       actions: { historyRendered(node) { activeComposer?.historyRendered(node); } },
       extras: { paintMedia(node, entries) {
         hydrateDesignPreviews(node, fetchBlob);

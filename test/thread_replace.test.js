@@ -68,7 +68,8 @@ async function open(t, changes = {}) {
   const $ = selector => host.querySelector(selector);
   return { env, host, $, service, sent, appended, answers, prompts, run, settle,
     row: () => $('.thread-replace').hidden ? null : [...$('.thread-replace').querySelectorAll('span')].filter(el => !el.hidden).map(el => el.textContent).join(' '),
-    swap: () => $('[aria-label="Swap model"]'),
+    swap: () => $('[aria-label="Change agent"]'),
+    options: () => $('[aria-label="Thread options"]'),
     delays: () => [...timers.values()].map(item => item.ms),
     async poll(ms) {
       clock += ms;
@@ -78,7 +79,7 @@ async function open(t, changes = {}) {
       await settle();
     },
     async choose() {
-      this.swap().click(); await settle();
+      this.options().click(); this.swap().click(); await settle();
       $('[data-testid="set-provider-codex"]').click();
       $('[data-testid="set-model-gpt-6.3-astra"]').click();
       await settle();
@@ -97,7 +98,7 @@ test('names and states come from the daemon and an unknown state never claims pr
 
 test('Swap model offers the picker, keeps the prompt across a dismissal and sends one complete request', async t => {
   const s = await open(t);
-  assert.equal(s.swap().nextElementSibling.classList.contains('thread-status-chip'), true, 'beside Status');
+  assert.equal(s.swap().parentElement.getAttribute('role'), 'menu');
   await s.choose();
   const dialog = s.$('dialog');
   assert.match(dialog.textContent, /Swap model/); assert.match(dialog.textContent, /From Fable 5 · High/);
@@ -108,6 +109,7 @@ test('Swap model offers the picker, keeps the prompt across a dismissal and send
   assert.equal(s.$('dialog textarea'), field, 'a choice keeps the prompt box');
   s.$('dialog [aria-label=Close]').click();
   assert.equal(s.$('dialog'), null); assert.deepEqual(s.sent, []);
+  assert.equal(s.env.document.activeElement, s.options());
   await s.choose();
   assert.equal(s.$('dialog textarea').value, 'Keep it short');
   s.$('dialog .start').click(); await s.settle();
@@ -126,6 +128,14 @@ test('a refused choice stays in the picker with its reason, and another choice i
   s.$('[data-testid="set-effort-max"]').click();
   s.$('dialog .start').click(); await s.settle();
   assert.equal(s.sent.length, 2); assert.notEqual(s.sent[0].request_id, s.sent[1].request_id); assert.equal(s.sent[1].target.effort, 'max');
+});
+
+test('a stale catalog names the menu entry that opens the picker again', async t => {
+  const s = await open(t);
+  s.answers.push('spawn_catalog_version_conflict');
+  await s.choose();
+  s.$('dialog .start').click(); await s.settle();
+  assert.match(s.$('dialog [role=alert]').textContent, /Change agent/);
 });
 
 test('after a lost answer the same choice repeats the same request', async t => {
@@ -215,4 +225,16 @@ test('the Web change route checks a replacement before it is sent', async () => 
   for (const bad of [{ expected_lead: null }, { prompt: ' '.repeat(0) }, { target: { ...target, effort: '' } }, { target: { ...target, force: 'yes' } }, { target: undefined }])
     await assert.rejects(rpc.change({ sender }, namespace, { ...frame, ...bad }));
   assert.equal(calls.length, 3);
+});
+
+test('Change agent can restart the current model in one request', async t => {
+  const s = await open(t);
+  s.options().click(); s.swap().click(); await s.settle();
+  s.$('[data-testid="set-provider-claude"]').click();
+  s.$('[data-testid="set-model-claude-fable-5"]').click();
+  await s.settle();
+  s.$('dialog .start').click(); await s.settle();
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0].target.model, 'claude-fable-5');
+  assert.equal(s.sent[0].target.effort, 'high');
 });

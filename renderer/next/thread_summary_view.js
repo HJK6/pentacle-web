@@ -4,7 +4,7 @@ const { renderThreadStatusContent, statusDate } = require('./thread_status_conte
 
 // Status is an extra on the mounted Chat. Its scroll area remains independent
 // of the conversation, and a source tap remembers both reading positions.
-function mountThreadStatus(root, { head, body, onOpen = () => {}, onFilter = () => {}, onMore = () => {},
+function mountThreadStatus(root, { head, body, icons, onOpen = () => {}, onFilter = () => {}, onMore = () => {},
   onOlder = () => {}, onRetry = () => {}, onSource = () => {}, onQuestion = () => {},
   onDesign = () => {}, onBack = () => {} } = {}) {
   const doc = root.ownerDocument, env = doc.defaultView;
@@ -17,8 +17,8 @@ function mountThreadStatus(root, { head, body, onOpen = () => {}, onFilter = () 
   const chip = button('thread-status-chip', '', () => open ? close() : show());
   chip.setAttribute('aria-label', 'Status');
   const attention = node('span', 'thread-status-chip-attention'); attention.setAttribute('aria-hidden', 'true');
-  const cross = node('span', 'thread-status-chip-close', '×'); cross.setAttribute('aria-hidden', 'true');
-  chip.append(attention, node('span', '', 'Status'), cross);
+  chip.innerHTML = icons?.status || '';
+  chip.append(attention);
   const header = head || root.querySelector('header') || root;
   header.insertBefore(chip, header.querySelector(':scope > button[aria-label="Close"]'));
   const panel = node('aside', 'thread-status-panel'); panel.setAttribute('aria-label', 'Thread status');
@@ -54,7 +54,8 @@ function mountThreadStatus(root, { head, body, onOpen = () => {}, onFilter = () 
     attention.hidden = model.waiting !== true;
     chip.title = 'Status' + (model.waiting ? ' · Needs you' : '');
     chip.hidden = !enabled; chip.setAttribute('aria-pressed', String(open)); chip.setAttribute('aria-expanded', String(open));
-    cross.hidden = !open;
+    if (model.waiting === true) chip.setAttribute('aria-description', 'Needs you');
+    else chip.removeAttribute('aria-description');
     if (!enabled || !open) { delete content.dataset.reviewKey; content.replaceChildren(); tools.hidden = true; panel.hidden = true; root.classList.remove('thread-status-open'); return; }
     panel.hidden = false; root.classList.add('thread-status-open');
     backButton.hidden = !returnPlace; banner.textContent = notice; banner.hidden = !notice;

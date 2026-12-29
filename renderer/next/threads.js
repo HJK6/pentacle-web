@@ -1,5 +1,6 @@
 'use strict';
 
+const { mountThreadOptions, showThreadSubtitle } = require('./thread_options');
 const { mountChat, threadMarkSvg } = require('./chat');
 const { mountHeadActions } = require('./head_actions');
 const { mountReplaceView } = require('./replace_view');
@@ -13,7 +14,7 @@ const setLaneHue = typeof module !== 'undefined' ? require('./thread_filing').se
 
 // This view consumes already-authorized thread data supplied by its owner. It
 // deliberately has no transport: list/show do not establish a writable route.
-function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, composerNote, opening, onLink, summaryActions = {}, browseState = {}, onHistoryPosition, replaceView } = {}) {
+function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, composerNote, opening, summaryActions = {}, browseState = {}, onHistoryPosition, replaceView } = {}) {
   const doc = root.ownerDocument;
   const hostClass = root.className || '';
   const rowIds = new WeakMap(), groupKeys = new WeakMap();
@@ -213,7 +214,13 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     host.append(row);
     if (thread.id === focusedId) row.focus?.({ preventScroll: true });
   }
-  let links, manage;
+  let links, manage, options;
+  function showTitle(title) {
+    detailTitle.textContent = title || '';
+    const switcher = detailTitle.parentElement;
+    switcher.title = title || 'Switch thread';
+    switcher.setAttribute('aria-description', title || '');
+  }
   function showLinks(thread) {
     links.replaceChildren();
     if (thread.combined) {
@@ -222,15 +229,6 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     }
     if (thread.linkedFrom && threads.some(row => row.id === thread.linkedFrom))
       links.append(button('', 'Open source', () => select(thread.linkedFrom)));
-    if (thread.canLink && onLink) {
-      const link = button('icon-button', '', async () => {
-        if (await onLink(thread.id) && selected === thread.id) select(null);
-      });
-      link.title = 'New linked thread';
-      link.setAttribute('aria-label', link.title);
-      link.innerHTML = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10m0-2c0-7 12 0 12-7m-3-3h6m-3-3v6"/></svg>';
-      links.append(link);
-    }
     links.hidden = !links.childElementCount || !!headActions?.asking;
   }
   function paintThread(thread) {
@@ -249,23 +247,25 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       onFullScreen: onFullScreen || (() => { maximized = !maximized; paint(); }) });
     frame.title.className += ' threads-back';
     detailTitle = frame.titleName;
-    detailTitle.textContent = thread.title;
+    showTitle(thread.title);
     detailSubtitle = frame.subtitle;
-    detailSubtitle.textContent = thread.subtitle || thread.lane || '';
-    detailSubtitle.hidden = !detailSubtitle.textContent;
+    showThreadSubtitle(detailSubtitle, thread.subtitle, thread.lane);
     if (!icons) {
       frame.fullButton.textContent = '⛶';
       frame.closeButton.textContent = '×';
       frame.fullButton.setAttribute('aria-label', maximized ? 'Restore thread' : 'Maximize thread');
     }
+    options = mountThreadOptions(frame.head, renameButton, deleteButton, frame.fullButton);
+    options.setThread(true);
     manage = thread.manage;
     headActions = mountHeadActions({ card: root, head: frame.head, heading: frame.heading, title: frame.title, renameButton, deleteButton,
-      controls: [links, renameButton, deleteButton, frame.fullButton, frame.closeButton], target: () => manage || null,
+      controls: [links, options.trigger, renameButton, deleteButton, frame.fullButton, frame.closeButton], target: () => manage || null,
       onAsk() {
         const current = threads.find(item => item.id === selected);
         if (current) showLinks(current);
         frame.fullButton.hidden = frame.closeButton.hidden = false;
         headActions?.update();
+        options.update();
       } });
     headActions.update();
     historyThreadId = thread.id;
@@ -282,13 +282,14 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     staleNote = el('p', 'threads-stale', 'Connection is slow. Trying again…'); staleNote.setAttribute('role', 'status');
     staleNote.hidden = !thread.stale; frame.composerMount.before(staleNote);
     const compose = composerHost = frame.composerMount; compose.className += ' threads-compose';
-    summaryView = mountThreadStatus(root, { head: frame.head, body: historyHost, ...summaryActions, onOlder: () => onOlder(thread.id) });
+    summaryView = mountThreadStatus(root, { head: frame.head, icons, body: historyHost, ...summaryActions, onOlder: () => onOlder(thread.id) });
     summaryView.update(thread);
     summaryView.setEnabled(!thread.historyRevoked);
     if (replaceView) {
       replacement = mountReplaceView({ ...replaceView, card: root, head: frame.head, composer: compose });
       replacement.update(thread.replace);
     }
+    options.update();
     if (thread.historyRevoked) { compose.hidden = true; return; }
     if (typeof mountDraftComposer === 'function') {
       composer = mountDraftComposer(compose, thread, composerDrafts, historyChat);
@@ -306,6 +307,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     void composer?.dispose?.(); composer = null; composerHost = null; historyHost = null;
     historyChat?.destroy(); historyChat = null; historyThreadId = null;
     detailMark = null; detailTitle = null; detailSubtitle = null; summaryView?.destroy(); summaryView = null;
+    options?.close(); options = null;
     headActions?.reset(); headActions?.destroy(); headActions = null; manage = null;
     replacement?.destroy(); replacement = null;
     root.replaceChildren();
@@ -329,7 +331,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       if (pending) pending.update(decisions(), notice);
       else if (listBody) paintList();
     },
-    updateSummary(model) { manage = model.manage; headActions?.update(); replacement?.update(model.replace); summaryView?.update(model); historyChat?.updateSummary(model.summary, model.hue); historyChat?.setQuestions(questionController?.(), { threadId: selected, questions: model.questions, review: model.review, verify: summaryActions.verifyQuestion }); },
+    updateSummary(model) { manage = model.manage; headActions?.update(); replacement?.update(model.replace); options?.update(); summaryView?.update(model); historyChat?.updateSummary(model.summary, model.hue); historyChat?.setQuestions(questionController?.(), { threadId: selected, questions: model.questions, review: model.review, verify: summaryActions.verifyQuestion }); },
     jumpSource(source, control, valid) { const id = selected; if (valid()) historyChat?.prepare(); return control.jump(() => historyChat?.findSource(source), () => !!id && selected === id && valid()); },
     jumpQuestion(id, control, valid) {
       if (!historyChat?.openQuestion(id)) return false;
@@ -356,16 +358,13 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       if (current && historyHost) {
         detailMark?.replaceChildren(...mark(current).childNodes);
         setLaneHue(detailMark, current.hue);
-        if (detailTitle) detailTitle.textContent = current.title || '';
+        if (detailTitle) showTitle(current.title);
         if (current.title) composer?.setPlaceholder?.(`Message ${current.title}`);
-        if (detailSubtitle) {
-          detailSubtitle.textContent = current.subtitle || current.lane || '';
-          detailSubtitle.hidden = !detailSubtitle.textContent;
-        }
+        if (detailSubtitle) showThreadSubtitle(detailSubtitle, current.subtitle, current.lane);
         if (filingOnly) return;
         staleNote.hidden = !current.stale;
-        manage = current.manage; headActions?.update();
         manage = current.manage; headActions?.update(); replacement?.update(current.replace);
+        options?.update();
         summaryView?.setEnabled(!current.historyRevoked);
         summaryView?.update(current);
         showLinks(current);
@@ -383,6 +382,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       rememberScroll(); rememberHistoryPosition();
       pending?.destroy();
       summaryView?.destroy();
+      options?.close();
       headActions?.destroy();
       replacement?.destroy();
       historyChat?.destroy();

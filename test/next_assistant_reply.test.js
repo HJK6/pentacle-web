@@ -1675,11 +1675,16 @@ for (const first of [false, true]) {
     const written = () => [...s.window.document.querySelectorAll('textarea')].map(node => node.value).filter(Boolean);
     s.window.cc.threadList = async (...args) => ({ ...await list(...args), start_protocol: 'composite_v2', media_protocol: 'thread_media_v1' });
     s.state.fast = true;
-    s.$(`[data-assistant-thread-open="${THREAD}"]`).click();
-    let box = await eventually(() => s.$('.threads-detail [data-next-message]'), 'thread box');
+    let box;
     if (first) {
-      (await eventually(() => s.$('[aria-label="New linked thread"]'), 'link')).click();
+      s.$('[aria-label="Threads"]').click();
+      const create = await eventually(() => [...s.window.document.querySelectorAll('.popover button')]
+        .find(button => !button.closest('[hidden]') && button.textContent === 'New thread'), 'new thread');
+      create.click();
       box = await eventually(() => s.$('[aria-label="First message"]'), 'first message');
+    } else {
+      s.$(`[data-assistant-thread-open="${THREAD}"]`).click();
+      box = await eventually(() => s.$('.threads-detail [data-next-message]'), 'thread box');
     }
     box.value = 'Private words'; box.dispatchEvent(new s.window.Event('input', { bubbles: true })); await settle();
     assert.deepEqual(written(), ['Private words']);
