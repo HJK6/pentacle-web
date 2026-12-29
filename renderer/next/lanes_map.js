@@ -74,7 +74,7 @@ function mapFrame(states, from, to, t, { reduced = false } = {}) {
     const small = 9 / size, shown = still ? (back ? 1 - t : t) : null;
     const opacity = still ? shown : isProject ? (!a ? clamp((t - 0.45) / 0.55) : !b ? clamp(1 - t / 0.45) : 1) : !b ? clamp((1 - t) / 0.12) : 1;
     const scale = still ? 1 : !a ? mix(isProject ? 0.55 : small, 1, t) : !b ? mix(1, isProject ? 0.55 : small, isProject ? clamp(t / 0.45) : t) : 1;
-    const label = still ? 1 : !a ? clamp((t - (isProject ? 0.7 : 0.5)) / (isProject ? 0.3 : 0.5)) : !b ? clamp(1 - t / 0.3) : 1;
+    const label = current.hideLabel ? 0 : still ? 1 : !a ? clamp((t - (isProject ? 0.7 : 0.5)) / (isProject ? 0.3 : 0.5)) : !b ? clamp(1 - t / 0.3) : 1;
     if (opacity <= 0) continue;
     positions.set(id, point);
     nodes.push({
@@ -288,6 +288,36 @@ function createLanesMap({ doc = globalThis.document, mark, reduced = () => false
     if (word) el(doc, 'span', `age${entry.cls === 'working' ? ' working' : ''}`, label).textContent = word;
   }
 
+  // Measure one settled frame, in the actual theme and font, before moving.
+  // Inline spans give one rectangle per rendered line, including its padding.
+  function fit(next) {
+    if (!next || width < MAP_WIDTH || states.at[''][next]?.ring !== 'in' || !root.offsetWidth) return;
+    const frame = mapFrame(states, next, next, 1, { reduced: true });
+    const layer = el(doc, 'div', '', root);
+    layer.style.cssText = 'position:absolute;inset:0;visibility:hidden;pointer-events:none';
+    try {
+      for (const node of frame.nodes) drawNode(node, frame.plan, layer);
+      const name = el(doc, 'span', 'next-lanes-arc', layer);
+      name.textContent = states.at[''][next].node.title;
+      const heading = name.getBoundingClientRect().height;
+      const boxes = Object.create(null);
+      for (const button of layer.querySelectorAll('button')) {
+        const ring = button.querySelector('.next-lanes-ring').getBoundingClientRect();
+        const x = ring.left + ring.width/2, y = ring.top + ring.height/2;
+        boxes[button.dataset.lane || button.dataset.proj] = [...button.querySelectorAll('strong span,.age')]
+          .flatMap(line => [...line.getClientRects()].map(r => [r.left-x, r.top-y, r.right-x, r.bottom-y]));
+      }
+      states = lanesMapStates(entries, width, { project: next, boxes, heading });
+    } finally {
+      layer.remove();
+    }
+  }
+
+  function fontsReady() {
+    if (open && states) { fit(open); draw(); }
+  }
+  doc.fonts?.addEventListener('loadingdone', fontsReady);
+
   function settle() {
     token += 1;
     from = to;
@@ -300,6 +330,7 @@ function createLanesMap({ doc = globalThis.document, mark, reduced = () => false
     if (!states || next === open || (next && !states.plans[next])) return;
     if (finish !== null) { timers.clearTimeout(finish); finish = null; }
     token += 1;
+    fit(next);
     const mine = token;
     from = to; to = next; open = next; t = 0;
     if (reduced()) { settle(); draw(); return; }
@@ -346,6 +377,8 @@ function createLanesMap({ doc = globalThis.document, mark, reduced = () => false
       width = nextWidth;
       states = lanesMapStates(entries, width);
       if (open && !states.plans[open]) open = '';
+      fit(open);
+      if (open && !root.isConnected) queueMicrotask(() => { if (root.isConnected) fontsReady(); });
       settle();
       to = open; from = open;
       draw();
@@ -354,7 +387,7 @@ function createLanesMap({ doc = globalThis.document, mark, reduced = () => false
     close() { move(''); },
     reset() { open = ''; from = ''; to = ''; settle(); draw(); },
     entries() { return entries; },
-    destroy() { settle(); root.replaceChildren(); },
+    destroy() { doc.fonts?.removeEventListener('loadingdone', fontsReady); settle(); root.replaceChildren(); },
   };
 }
 

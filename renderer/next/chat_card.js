@@ -1,5 +1,6 @@
 'use strict';
 
+const { mountThreadOptions, showThreadSubtitle } = require('./thread_options');
 const { mountChatFrame, setChatFullScreen } = require('./chat_frame');
 const { mountHeadActions } = require('./head_actions');
 const { mountReplaceView } = require('./replace_view');
@@ -56,7 +57,8 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     copyButton.setAttribute('aria-label', ok ? 'Copied' : 'Copy failed'); copyButton.title = copyButton.getAttribute('aria-label');
     copyTimer = setTimeout(resetCopy, 1200);
   };
-  const controls = [statusButton, terminalButton, renameButton, deleteButton, fullButton, closeButton];
+  const options = mountThreadOptions(head, renameButton, deleteButton, fullButton);
+  const controls = [options.trigger, statusButton, terminalButton, renameButton, deleteButton, fullButton, closeButton];
   let wasSolo = false, wasCovered = false;
   const actions = mountHeadActions({ card, head, heading, title, renameButton, deleteButton, controls, target,
     onEdit: () => render(), onAsk: () => renderMode() });
@@ -71,7 +73,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
 
   let selected = null, admitted = null, mode = 'thread', composer = null;
   let summaryModel = {}, summaryActions = {};
-  const summaryView = mountThreadStatus(card, { head, body,
+  const summaryView = mountThreadStatus(card, { head, body, icons,
     onOpen: (...args) => summaryActions.onOpen?.(...args), onFilter: (...args) => summaryActions.onFilter?.(...args),
     onRetry: (...args) => summaryActions.onRetry?.(...args), onMore: (...args) => summaryActions.onMore?.(...args),
     onBack: () => summaryActions.onBack?.(), onOlder: () => summaryActions.onOlder?.(), onSource: (...args) => summaryActions.onSource?.(...args),
@@ -188,16 +190,21 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     }
     if (mode !== 'new' && s) {
       titleName.textContent = thread?.id && summaryModel.title ? summaryModel.title : getSessionName(s);
-      title.setAttribute('aria-label', getSessionName(s));
-      title.title = getSessionName(s);
-      model.textContent = thread?.id && summaryModel.lane ? summaryModel.lane : modelAndEffort(s);
-      model.hidden = !model.textContent;
+      title.setAttribute('aria-label', titleName.textContent);
+      title.title = titleName.textContent;
+      if (thread?.id) showThreadSubtitle(model, modelAndEffort(s), summaryModel.lane);
+      else {
+        model.textContent = modelAndEffort(s);
+        model.hidden = !model.textContent;
+        model.removeAttribute('title');
+      }
       if (!actions.asking) statusButton.hidden = !!thread?.id || !s.status_card;
       actions.update();
       const place = !card.hidden && mode === 'thread' ? restoredScroll : null;
       if (paintTranscript(inner, s.stream_id, place)) restoredScroll = null;
       if (mode === 'status') renderStatus(s);
     } else actions.update(); // A chat whose row is gone offers nothing the list would refuse.
+    options.update();
   }
 
   // What Rename and Delete act on: the thread this card shows, otherwise its chat.
@@ -226,6 +233,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     statusButton.classList.toggle('active', mode === 'status');
     if (actions.asking) for (const control of controls) control.hidden = true;
     replacement?.paint();
+    options.update();
   }
 
   function startTerminal() {
@@ -253,6 +261,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     if (!s) return;
     const previous = mode;
     if (previous === 'thread') history.set(selected, { scroll: transcriptPlace(inner) });
+    options.close();
     mode = nextMode(mode, requested);
     if (mode === 'terminal') void composer?.cancelRecording();
     if (previous === 'terminal' && mode !== 'terminal') disposeTerminal();
@@ -292,6 +301,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     summaryView.setEnabled(false); summaryModel = context?.summaryModel || {}; summaryActions = context?.summaryActions || {}; summaryView.update(summaryModel);
     replacement?.update(context?.id ? summaryModel.replace : null);
     thread = context;
+    options.setThread(!!thread?.id);
     machine.removeAttribute('data-hue');
     machine.style.removeProperty('--thread-lane-color');
     ++selection;
@@ -337,6 +347,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     }
     // A pending Delete question never outlives a change of what the card shows,
     // including the Assistant overlay coming over it or going away.
+    if (!visible || solo !== wasSolo || covered !== wasCovered) options.close();
     if (actions.asking && (!visible || !wasVisible || solo !== wasSolo || covered !== wasCovered)) actions.endAsk(false);
     wasSolo = solo;
     wasCovered = covered;

@@ -21,7 +21,7 @@ for (const theme of ['dark', 'light']) {
     let closed = 0;
     const frame = mountChatFrame(root, { subject: 'thread', onClose: () => closed++,
       onSwitch() {}, onFullScreen() {} });
-    const status = mountThreadStatus(root, frame);
+    const status = mountThreadStatus(root, { ...frame, icons: { status: '<svg data-checklist></svg>' } });
     t.after(() => { status.destroy(); window.close(); });
     status.update({ waiting: true });
     const chip = frame.head.querySelector('[aria-label="Status"]');
@@ -32,11 +32,13 @@ for (const theme of ['dark', 'light']) {
     };
     const normal = measure();
     assert.equal(chip.querySelector('.thread-status-chip-attention').hidden, false);
-    assert.equal(chip.querySelector('svg, [class*=ring]'), null);
+    assert.ok(chip.querySelector('[data-checklist]'));
+    assert.equal(chip.textContent, '');
     chip.click();
     const pressed = measure();
     assert.equal(chip.getAttribute('aria-pressed'), 'true');
-    assert.equal(chip.querySelector('.thread-status-chip-close').hidden, false);
+    assert.equal(chip.textContent, '');
+    assert.ok(chip.querySelector('[data-checklist]'));
     chip.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     assert.equal(document.activeElement, chip);
     assert.equal(chip.getAttribute('aria-pressed'), 'false');

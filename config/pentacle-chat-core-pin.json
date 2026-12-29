@@ -2,10 +2,10 @@
   "schema": 2,
   "representation": "vendored_tree",
   "path": "pentacle-chat-core",
-  "tree": "c4b1029a5a27b19f4a00279307a155cc31bc9eb4",
+  "tree": "3dedeaf953f8f9ca9d5fe67bb054b891a2383bc5",
   "repository": "HJK6/pentacle",
-  "commit": "f26a8a64a2ca90be60abbd04ee13f073dc52f3f6",
-  "upstream_tree": "a0b31abe8f2f7010004a43c55068e6b18ac0554a",
+  "commit": "8081d211e29ed038828db70b230dd94a556c2c70",
+  "upstream_tree": "0c3debee19b99dc205fafc46421ca5b5dda7fdfb",
   "test_fixtures": [
     "acceptance-cases.json",
     "chat_video_attachment_v1.json",

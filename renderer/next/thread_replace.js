@@ -10,7 +10,7 @@ const REASONS = {
   thread_replacement_pending: 'This thread is already changing its agent.',
   thread_replacement_unavailable: 'The agent of this thread cannot be changed here.',
   thread_revision_conflict: 'The agent of this thread just changed. Close this and check the thread.',
-  spawn_catalog_version_conflict: 'The models changed. Reopen Swap model to see the current ones.',
+  spawn_catalog_version_conflict: 'The models changed. Open Thread options and choose Change agent again to see the current models.',
 };
 const text = value => typeof value === 'string' && !!value.trim();
 

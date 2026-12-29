@@ -62,7 +62,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
     host.hidden = !expanded || !enabled;
     if (!host.hidden) editFirst();
     if (editor) host.querySelector('[data-next-send]').disabled = busy || !!pending || !enabled;
-    box.placeholder = source ? 'First message in a linked thread' : 'First message in a public thread';
+    box.placeholder = 'First message in a public thread';
     open.hidden = !picker && (!enabled || expanded || !!pending);
     action.hidden = !pending;
     action.textContent = pending?.state === 'failed' ? 'Retry' : 'Check status';
@@ -124,17 +124,17 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
     }
     return committed;
   }
-  async function setSource(id) {
-    if (!enabled || !ready || busy || pending || disposed) return false;
+  // An opening saved by an earlier client can still carry its original link.
+  unlink.onclick = async () => {
+    if (!enabled || !ready || busy || pending || disposed) return;
     try {
-      const saved = await service.setSource(id);
-      source = saved.linked_from; expanded = true; render();
-      return true;
-    } catch { return false; }
-  }
-  unlink.onclick = () => setSource();
+      const saved = await service.setSource();
+      source = saved.linked_from;
+      render();
+    } catch { failed(); }
+  };
   action.onclick = () => run(true);
-  return { node, setSource, canLink: () => ready && enabled && !busy && !pending && !box.value && !source && !editor?.snapshot().attachmentCount,
+  return { node,
     dispose() { disposed = true; env.clearTimeout(timer); chat.destroy(); },
     enable(value, supported, chatSpawn) {
       const nextPicker = !!onNew && chatSpawn === true;

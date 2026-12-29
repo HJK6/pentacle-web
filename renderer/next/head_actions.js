@@ -55,7 +55,7 @@ function mountHeadActions({ card, head, heading, title, renameButton, deleteButt
     asking = null;
     head.classList.remove('head-asking');
     onAsk();
-    if (restore) deleteButton.focus();
+    if (restore) (deleteButton.closest('[role="menu"]') ? head.querySelector('.thread-options') : deleteButton).focus();
   }
   function startDelete() {
     const item = ready();

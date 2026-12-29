@@ -30,6 +30,8 @@ test('the side-by-side journey reaches every pictured screen on the shared fixtu
     onPtyData() {},
   };
   window.HTMLElement.prototype.scrollIntoView = () => {};
+  // jsdom draws no line boxes. The journey still needs one box for each drawn name.
+  window.Element.prototype.getClientRects = function () { return [this.getBoundingClientRect()]; };
   const shots = [];
   const checks = [];
   const session = {

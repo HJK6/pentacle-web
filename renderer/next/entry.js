@@ -571,7 +571,6 @@ function navigateThread(control, id, picker, browseChoice = false, pending = fal
   } else if ((id || pending) && control === activeThread) {
     syncLayout();
   } else if (!id && control === activeThread) {
-    // Keep the same draft and source when starting a linked thread.
     closePopover();
     threadsControl = control;
     activeThread = null;

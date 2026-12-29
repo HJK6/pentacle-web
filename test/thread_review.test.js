@@ -291,3 +291,110 @@ test('finished chat rechecks the exact open question before delivery', async t =
     list.remove();
   }
 });
+
+const utc = '2026-12-29T17:00:00.000000Z';
+function localTime(t) {
+  const saved = process.env.TZ;
+  process.env.TZ = 'America/Chicago';
+  t.after(() => { if (saved === undefined) delete process.env.TZ; else process.env.TZ = saved; });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-29T14:00:00Z') });
+}
+
+test('thread local time on a hold with a deadline', async t => {
+  localTime(t);
+  const { state, get, click } = await panel(t);
+  state.threads.find(thread => thread.thread_id === 'hold').rolling.hold.until = utc;
+  await click('[data-thread-id="hold"]');
+  assert.equal(get('.threads-review-hold span').textContent, 'On hold until 11:00 AM CST');
+});
+
+test('thread local time on a return proposal', async t => {
+  localTime(t);
+  const { state, get, click } = await panel(t);
+  state.threads.find(thread => thread.thread_id === 'return').rolling.proposal.due_at = utc;
+  await click('[data-thread-id="return"]');
+  assert.equal(get('.threads-review-date').textContent, 'Return 11:00 AM CST');
+});
+
+for (const [field, selector, expected] of [
+  ['summary', 'strong', 'Meet at 11:00 AM CST'],
+  ['next', 'span:last-child', 'Next · Meet at 11:00 AM CST'],
+]) {
+  test('thread local time in recap ' + field, async t => {
+    localTime(t);
+    const { state, get, click } = await panel(t);
+    state.threads.find(thread => thread.thread_id === 'ordinary').rolling.recap = {
+      revision: 'one', summary: 'Ready', owner: '', next: '', sources: [{ ...wire.timeline.entries[0], happened_at: utc }],
+      [field]: 'Meet at 17:00 UTC',
+    };
+    await click('[data-thread-id="ordinary"]');
+    assert.equal(get('.thread-recap ' + selector).textContent, expected);
+  });
+}
+
+test('thread local time in the pending list title', async t => {
+  localTime(t);
+  const { state, get, click } = await panel(t);
+  const suggestion = state.threads.find(thread => thread.thread_id === 'return').rolling.proposal;
+  suggestion.question.created_at = utc;
+  suggestion.reason = 'Meet at ' + utc;
+  await state.panel.refreshReview();
+  await click(pending);
+  assert.equal(get(select('q-return') + ' .threads-preview').textContent, 'Meet at 11:00 AM CST');
+});
+
+test('a hold without a deadline stays undated', async t => {
+  const { get, click } = await panel(t);
+  await click('[data-thread-id="hold"]');
+  assert.equal(get('.threads-review-hold span').textContent, 'On hold');
+});
+
+for (const day of [29, 30]) {
+  test('older recap and pending clocks keep their source dates when viewed on Dec ' + day, async t => {
+    localTime(t);
+    t.mock.timers.setTime(Date.UTC(2026, 11, day, 14));
+    const { state, get, click } = await panel(t);
+    const rolling = id => state.threads.find(thread => thread.thread_id === id).rolling;
+    rolling('ordinary').recap = {
+      revision: 'older', summary: 'Call at 02:00 UTC', owner: '', next: 'Review at 03:00 UTC',
+      sources: [wire.timeline.entries[0], { ...wire.timeline.entries[1], happened_at: '2026-12-26T14:00:00Z' }],
+    };
+    rolling('return').proposal.reason = 'Check at 04:00 UTC';
+    rolling('return').proposal.question.created_at = '2026-12-24T14:00:00Z';
+    rolling('close').proposal.reason = 'Check at 04:00 UTC';
+    delete rolling('close').proposal.question.created_at;
+    await click('[data-thread-id="ordinary"]');
+    const summary = get('.thread-recap strong').textContent, next = get('.thread-recap span:last-child').textContent;
+    await click('.threads-back');
+    await state.panel.refreshReview();
+    await click(pending);
+    assert.equal(get(select('q-close') + ' .threads-preview').textContent, 'Check at 04:00 UTC');
+    assert.deepEqual([summary, next, get(select('q-return') + ' .threads-preview').textContent], [
+      'Call at Dec 25, 8:00 PM CST', 'Next · Review at Dec 25, 9:00 PM CST', 'Check at Dec 23, 10:00 PM CST',
+    ]);
+  });
+}
+
+for (const day of [26, 29]) {
+  test('recap and pending deadlines from Dec 26 keep the date when viewed on Dec ' + day, async t => {
+    localTime(t);
+    t.mock.timers.setTime(Date.UTC(2026, 11, day, 14));
+    const { state, get, click } = await panel(t);
+    const rolling = id => state.threads.find(thread => thread.thread_id === id).rolling;
+    const created = '2026-12-26T14:00:00Z', deadline = 'Decide by 2026-12-26T23:00Z';
+    const expected = day === 26 ? 'Decide by 5:00 PM CST' : 'Decide by Dec 26, 5:00 PM CST';
+    rolling('ordinary').recap = {
+      revision: 'old', summary: deadline, next: 'Call at 02:00 UTC', owner: '',
+      sources: [{ ...wire.timeline.entries[0], happened_at: created }],
+    };
+    rolling('return').proposal.reason = deadline;
+    rolling('return').proposal.question.created_at = created;
+    await click('[data-thread-id="ordinary"]');
+    const summary = get('.thread-recap strong').textContent;
+    assert.equal(get('.thread-recap span:last-child').textContent, 'Next · Call at Dec 25, 8:00 PM CST');
+    await click('.threads-back');
+    await state.panel.refreshReview();
+    await click(pending);
+    assert.deepEqual([summary, get(select('q-return') + ' .threads-preview').textContent], [expected, expected]);
+  });
+}

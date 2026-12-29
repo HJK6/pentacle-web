@@ -77,16 +77,25 @@ session, and the configured assistant cannot be renamed or deleted. Full screen
 and Leave full screen have different icons: arrows pointing out, and arrows
 pointing in.
 
-An open thread shows the same Rename and Delete in its header, and there they act on
-the thread. Delete archives it: the daemon finishes the thread, keeps its history
+An open thread shows its agent’s model and effort before the lane when known.
+The lane shortens first. The checklist opens Status. An amber dot means a
+question needs attention. Select the checklist again to return to the conversation.
+With an agent’s chat open, Copy agent ID stays beside the title and Terminal
+stays in the header. Existing linked threads keep Open source. A saved first
+message can keep its link or lose it with Remove link.
+
+On either thread view, open the three dots for Thread options. The available
+actions appear in order as Change agent, Rename and Delete. Use the arrow keys
+to move between actions and Escape to close the menu. Rename and Delete apply
+to the thread. Delete archives it. The daemon finishes the thread, keeps its history
 and closes its agent only if the agent has no other work. A refusal names what is
 still open and leaves the thread and its draft as they were. Delete is hidden while
 the daemon does not advertise `archive_protocol: "thread_archive_v1"`. After a lost
 answer, Delete repeats the same request while the thread is unchanged. A thread that was
 reopened since gets a new one.
 
-Swap model, beside Status, gives an open thread another agent: another model,
-account, effort or machine, with an optional typed or spoken prompt. It sends one
+Change agent opens Swap model. Restart on the same model or choose a different
+model, account, effort or machine, with an optional typed or spoken prompt. It sends one
 `thread.replace.v1` request and then only shows what `thread.show` reports. While the
 change runs, the row above the composer counts from the daemon's start time, and a
 message is saved on the thread for whichever agent leads it afterwards. If the new
@@ -126,8 +135,8 @@ that was just started, and is not listed yet, stays open.
 
 An open Delete question closes if the card is covered (including by the
 Assistant overlay), hidden or changes full screen, and Escape answers it before
-anything else. Rename and Delete show only
-for a listed chat that the list could also rename or delete.
+anything else. On ordinary chats the inline Rename and Delete buttons appear
+only for a listed chat that the list could also rename or delete.
 
 An unread chat has a latest non-operator message different from the one last
 displayed while the page and the card were visible. The Assistant has the same

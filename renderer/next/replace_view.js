@@ -12,7 +12,7 @@ function clock(ms) {
   return parts.map(part => String(part).padStart(2, '0')).join(':');
 }
 
-// Swap model beside Status, its picker, and the one row above the composer that says how the change stands.
+// Change agent in Thread options, its picker, and the one row above the composer that says how the change stands.
 // `choices` loads what New thread offers, `agent` describes a lead: { model, effort, host, alive }.
 function mountReplaceView({ card, head, composer, choices, agent = () => null, media, recorderOptions, prompts = new Map(), visible = () => true }) {
   const doc = card.ownerDocument, env = doc.defaultView;
@@ -21,9 +21,13 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
     if (tag === 'button') { el.type = 'button'; if (label) { el.title = label; el.setAttribute('aria-label', label); } }
     return el;
   };
-  const button = make('button', 'icon-button thread-replace-button', 'Swap model');
-  button.innerHTML = SWAP; button.hidden = true;
-  head.insertBefore(button, head.querySelector(':scope > .thread-status-chip'));
+  const button = make('button', 'thread-replace-button', 'Change agent');
+  button.innerHTML = SWAP;
+  button.append('Change agent');
+  button.setAttribute('role', 'menuitem');
+  button.tabIndex = -1;
+  button.hidden = true;
+  head.querySelector('.thread-options-menu').prepend(button);
   const row = make('div', 'next-working thread-replace'); row.hidden = true;
   const ring = make('i', 'next-ring'); ring.setAttribute('aria-hidden', 'true');
   const label = make('span', 'thread-replace-label'); label.setAttribute('role', 'status');
@@ -64,17 +68,17 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
     modal = null;
     form?.destroy();
     dialog.close?.(); dialog.remove();
-    if (restore && button.isConnected && !button.hidden) button.focus();
+    if (restore && button.isConnected && !button.hidden) head.querySelector('.thread-options').focus();
   }
   async function open() {
-    if (modal || !model?.canStart) return;
+    if (modal || !model?.canStart || !visible()) return;
     const source = model, dialog = make('dialog', 'thread-replace-picker');
     dialog.setAttribute('aria-label', 'Swap model');
     const x = make('button', 'icon-button thread-replace-close', 'Close'); x.textContent = '×'; x.onclick = () => close();
     const body = make('div', 'thread-replace-body'); body.textContent = 'Loading…';
     dialog.append(x, body);
     card.append(dialog);
-    const own = modal = { dialog, id: source.id };
+    const own = modal = { dialog, id: source.id, lead: source.lead };
     dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
     dialog.addEventListener('click', event => {
       event.stopPropagation();
@@ -105,7 +109,8 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
   return { close, paint,
     update(next) {
       model = next || null;
-      if (modal && (modal.id !== model?.id || !model.canStart && !model.busy)) close(false);
+      if (modal && (!model || modal.id !== model.id || modal.lead?.stream_id !== model.lead?.stream_id
+        || modal.lead?.generation !== model.lead?.generation || !model.canStart && !model.busy)) close(false);
       paint();
     },
     destroy() { env.clearTimeout(timer); close(false); row.remove(); button.remove(); card.classList.remove('thread-replacing'); } };
