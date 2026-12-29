@@ -106,9 +106,9 @@ test('the menu lists Design and appends hosted entries in catalog order', () => 
   assert.deepEqual(dashboardChoices(1440, null, { hosted: null }).map(row => row.name), ['Design']);
 });
 
-test('a failed catalog read adds one explicit Retry row after the entries it still has', () => {
+test('a failed catalog read adds one Try again row after the entries it still has', () => {
   const rows = dashboardChoices(1440, null, { hosted: { entries: hostedEntries(catalog).slice(0, 1), failed: true } });
-  assert.deepEqual(rows.map(row => row.name), ['Design', 'Example A', 'Hosted dashboards unavailable. Retry']);
+  assert.deepEqual(rows.map(row => row.name), ['Design', 'Example A', 'Try again']);
   assert.equal(rows.filter(row => row.retry).length, 1);
   assert.equal(rows.at(-1).active, false);
 });

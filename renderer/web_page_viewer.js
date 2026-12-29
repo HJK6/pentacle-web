@@ -1,5 +1,7 @@
 'use strict';
 
+const { loadingRing } = require('./next/chat_status');
+
 // A page keeps its own DOM and drafts. A different viewer starts at the root,
 // without inheriting this page's URL, opener, queued actions or thread state.
 function coverPage(doc) {
@@ -14,7 +16,7 @@ function coverPage(doc) {
   lock.className = 'web-page-lock';
   lock.style.cssText = 'padding:32px;text-align:center';
   link.style.color = 'inherit';
-  lock.append(style, 'This page is waiting for its original login. ', link);
+  lock.append(style, loadingRing(doc, 'Loading…'), link);
   // A hidden modal still makes the rest of the document inert. Put the
   // lock above it so the new-page link works even over an open picture.
   lock.addEventListener('cancel', event => event.preventDefault());

@@ -59,21 +59,14 @@ function startBoardData(board, mounted, mount, timers = globalThis) {
   return () => { stopped = true; timers.clearInterval(timer); };
 }
 
-function unavailable(container) {
-  container.textContent = 'Dashboard unavailable';
-  container.dataset.boardState = 'unavailable';
-  return null;
-}
-
 const ANSWER_LIMIT_MS = 60_000;
-// Only a short reason in words is shown, never a code or a service's long text.
-const notUpdated = reason => /^(?=.{1,60}$)[a-z',]+( [a-z',]+)+\.?$/i.test(reason) ? `Board not updated: ${reason}` : 'Board not updated.';
 
 // The Web panel's loop: asks a mounted board, each turn counted from the end of the last; one nobody could see
 // waits for `resume`. The board keeps what it shows when a request fails, so unlike `startBoardData` it asks for
 // no error card. Only a board that did not load, or broke in `update`, shows one: its next turn mounts it again.
-function pollBoard(board, mounted, mount, { canAsk, onNotice, timers }) {
-  let timer = null, limit = null, waiting = false, stopped = false, failures = 0;
+// `onFailed` hears of the second failure in a row, and `again` asks at once.
+function pollBoard(board, mounted, mount, { canAsk, onFailed, timers }) {
+  let timer = null, limit = null, waiting = false, asking = false, stopped = false, failures = 0;
   const broken = () => mounted.refs.container?.dataset?.boardState === 'error';
   const next = () => { timer = timers.setInterval(ask, board.pollInterval); };
   const start = () => { void Promise.resolve(mounted.refs.ready).then(() => { if (!stopped) broken() ? next() : void ask(); }); };
@@ -85,26 +78,29 @@ function pollBoard(board, mounted, mount, { canAsk, onNotice, timers }) {
       board.unmount(mounted.refs); mounted.refs.container.replaceChildren(); mounted.refs = mount();
       start(); return;
     }
-    const late = new Promise(resolve => { limit = setTimeout(resolve, ANSWER_LIMIT_MS, { error: 'no answer' }); });
-    const reply = await Promise.race([board.pollFn(mounted.refs, { card: false }), late]).catch(error => ({ error: error?.message || 'failed' }));
+    const late = new Promise(resolve => { limit = setTimeout(resolve, ANSWER_LIMIT_MS, null); });
+    asking = true;
+    const reply = await Promise.race([board.pollFn(mounted.refs, { card: false }), late]).catch(() => null);
+    asking = false;
     clearTimeout(limit);
     if (stopped) return;
     failures = reply && !reply.error ? 0 : failures + 1;
     if (!failures) board.update(mounted.refs, reply);
-    onNotice(failures > 1 ? notUpdated(reply?.error) : '');
+    onFailed(failures > 1);
     next();
   }
   start();
-  return { resume() { if (waiting) void ask(); }, stop() { stopped = true; clearTimeout(limit); timers.clearInterval(timer); onNotice(''); } };
+  return { resume() { if (waiting) void ask(); }, again() { if (!asking) void ask(); },
+    stop() { stopped = true; clearTimeout(limit); timers.clearInterval(timer); onFailed(false); } };
 }
 
 // `state` is null when no catalog is configured. Entries mirror the loader's
 // answer: it keeps its cached catalog through an outage and drops it when the host
 // says the catalog is gone. A read that is not `ready` sets `failed`, so the menu
-// can offer Retry; a read that throws keeps the current entries.
+// can offer Try again; a read that throws keeps the current entries.
 // Web-adapter boards mount through this one loader, which checks SRI, serves the
 // versioned `/dashboards/private/<v>/` files and admits only the entry's own id.
-function createHostedDashboards({ specId, loader = catalogLoader.createLoader(), onChange = () => {}, canAsk = () => true, onNotice = () => {}, timers = globalThis }) {
+function createHostedDashboards({ specId, loader = catalogLoader.createLoader(), onChange = () => {}, canAsk = () => true, onFailed = () => {}, timers = globalThis }) {
   let entries = [], adapters = new Map(), failed = false, reading = null, again = false, polling = null;
   function read() {
     if (!specId) return Promise.resolve();
@@ -134,15 +130,17 @@ function createHostedDashboards({ specId, loader = catalogLoader.createLoader(),
         && frame.asset_id === 'dashboard-catalog' && frame.spec_id === specId) changed();
     },
     resume: () => polling?.resume(),
+    again: () => polling?.again(),
     get state() { return specId ? { entries, failed } : null; },
     find: id => entries.find(entry => entry.id === id) || null,
     // `ctx` is { mode, width, target, onClose, onFullScreen }; the board also gets its private API base.
+    // Null when the loader has no such board, which the menu then does not list either.
     mountAdapter(id, container, ctx = {}) {
       const board = adapters.get(id);
-      if (!board) return unavailable(container);
+      if (!board) { container.dataset.boardState = 'unavailable'; return null; }
       const mount = () => board.mount(container, { ...ctx, apiBase: API_ROOT + id + '/' });
       const mounted = { board, refs: mount() };
-      polling = board.pollFn ? pollBoard(board, mounted, mount, { canAsk, onNotice, timers }) : null;
+      polling = board.pollFn ? pollBoard(board, mounted, mount, { canAsk, onFailed, timers }) : null;
       return mounted;
     },
     unmountAdapter(mounted) { polling?.stop(); if (mounted) mounted.board.unmount(mounted.refs); },

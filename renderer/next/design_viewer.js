@@ -4,6 +4,7 @@ const { getDesignTarget } = require('./design_board');
 const { designThumbnailUrl, mountDesignCanvas, pointerIcon } = require('./design_canvas');
 const { boardScreens, isSectioned, reviewOf, sectionByTitle, sectionDesign, sectionGroups, setDesign } = require('./design_scope');
 const { dashboardHome, drawDashboardTile, drawProjectChoices } = require('./dashboard_home');
+const { loadingRing } = require('./chat_status');
 
 const catalogInterval = 10_000;
 const seenKey = 'pentacle.next.design.seen';
@@ -41,6 +42,7 @@ function createDesignViewer(root, options = {}) {
   const reviews = options.embedded ? null : options.reviews ?? null;
   let lifetime, request, timer, observer, unsubscribeReviews;
   let catalog, homeData, etag, failed, notice, requestedTarget, active, canvas, answerBar, answerSet, reviewRow = '';
+  // `pinnedFailure` is 'gone' for a saved version or screen that is not there, 'failed' for a read that can be repeated.
   let pinnedTarget = null, pinnedFailure = '';
   // The review that owns what Design shows: { id, origin: card | tile | address, project_id, design_id, ids }.
   // Only an explicit open makes one (the Questions card, a tile on Home, or an address whose set is exactly one
@@ -325,8 +327,10 @@ function createDesignViewer(root, options = {}) {
     homeContents.replaceChildren();
     if (pinnedTarget && !active) {
       const message = add(homeContents, 'div', 'design-empty');
-      add(message, 'p', '', pinnedFailure || 'Loading saved design revision…').setAttribute('role', 'status');
-      if (pinnedFailure) {
+      if (!pinnedFailure) message.append(loadingRing(document, 'Loading design…'));
+      else {
+        if (pinnedFailure === 'gone') add(message, 'p', '', 'Not available any more').setAttribute('role', 'status');
+        else control(message, 'Try again', '', 'Try again', () => { pinnedFailure = ''; renderHome(); void refresh(); });
         const current = getDesignTarget(catalog?.projects ?? [], pinnedTarget);
         if (current.design) {
           const label = 'Open current board: ' + current.design.title;
@@ -337,7 +341,6 @@ function createDesignViewer(root, options = {}) {
             openDesign(current.project, current.design, null);
           });
         }
-        control(message, 'Try again', '', 'Try again', () => { pinnedFailure = ''; renderHome(); void refresh(); });
         control(message, 'Back to designs', '', 'Back to designs', () => goHome());
       }
       return;
@@ -345,8 +348,8 @@ function createDesignViewer(root, options = {}) {
     if (notice) add(homeContents, 'p', 'design-notice', notice).setAttribute('role', 'status');
     if (!catalog) {
       const message = add(homeContents, 'div', 'design-empty');
-      add(message, 'p', '', failed ? 'Design did not load' : 'Loading…').setAttribute('role', 'status');
-      if (failed) control(message, 'Try again', '', 'Try again', () => { failed = false; renderHome(); void refresh(); });
+      if (!failed) message.append(loadingRing(document, 'Loading designs…'));
+      else control(message, 'Try again', '', 'Try again', () => { failed = false; renderHome(); void refresh(); });
       return;
     }
     const state = homeData.content(projectFilter, query);
@@ -744,8 +747,7 @@ function createDesignViewer(root, options = {}) {
 
   async function loadPinned(signal) {
     const target = pinnedTarget;
-    const missing = 'This design revision is no longer available.';
-    let failure = missing;
+    let failure = 'gone';
     try {
       const response = await fetch(`/api/designs/${target.project_id}/${target.revision_id}`, { signal });
       if (signal.aborted || target !== pinnedTarget) return;
@@ -763,11 +765,10 @@ function createDesignViewer(root, options = {}) {
             openDesign(project, design, screen, null, true, ids.length ? { set: { ids } } : {});
             return;
           }
-          failure = 'The requested board or screen is unavailable in this design revision.';
         }
-      } else if (response.status !== 404) failure = 'Saved design revision did not load.';
+      } else if (response.status !== 404) failure = 'failed';
     } catch (error) {
-      failure = 'Saved design revision did not load.';
+      failure = 'failed';
     }
     if (!signal.aborted && target === pinnedTarget) {
       pinnedFailure = failure;

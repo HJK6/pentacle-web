@@ -90,7 +90,8 @@ test('a missing pinned revision keeps its address and offers the current board b
   ui.response(sample(3), 3);
   await ui.viewer.open(pinned);
   assert.deepEqual(ui.handled.at(-1), pinned);
-  assert.match(ui.root.querySelector('.design-home-contents').textContent, /revision is no longer available/i);
+  assert.match(ui.root.querySelector('.design-home-contents').textContent, /^Not available any more/);
+  assert.ok(![...ui.root.querySelectorAll('button')].some(b => b.textContent === 'Try again'), 'nothing to try again');
   assert.equal(ui.root.querySelector('.design-grid'), null);
   const button = [...ui.root.querySelectorAll('button')].find(b => b.textContent === 'Open current board: Delivery board');
   assert.ok(button);
@@ -151,7 +152,31 @@ test('a pinned revision with a missing requested screen stays unavailable instea
   await ui.viewer.open(pinned);
   assert.deepEqual(ui.handled.at(-1), pinned);
   assert.equal(ui.root.querySelector('.design-board').hidden, true);
-  assert.match(ui.root.querySelector('.design-home-contents').textContent, /requested board or screen is unavailable/);
+  assert.match(ui.root.querySelector('.design-home-contents').textContent, /^Not available any more/);
+});
+
+test('a saved revision that did not load shows a ring, then one Try again that reads it again', async t => {
+  const ui = setup(t);
+  const pinned = { ...target, revision_id: oldRevision };
+  const contents = () => ui.root.querySelector('.design-home-contents');
+  let answer;
+  ui.revision(oldRevision, () => new Promise(resolve => { answer = resolve; }));
+  ui.response(sample(2), 2);
+  const opened = ui.viewer.open(pinned);
+  assert.ok(contents().querySelector('.next-ring'));
+  assert.equal(contents().textContent, '');
+  answer(new Response(null, { status: 503 }));
+  await opened;
+  assert.equal(contents().querySelector('p'), null, 'no words about the failure');
+  const again = [...contents().querySelectorAll('button')].filter(b => b.textContent === 'Try again');
+  assert.equal(again.length, 1);
+  ui.revision(oldRevision, () => Response.json(retainedRevision()));
+  ui.status(304);
+  again[0].click();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.deepEqual(ui.handled.at(-1), pinned);
+  assert.equal(ui.root.querySelector('.design-board-title').textContent, 'Delivery board');
 });
 
 test('Design refresh updates Home conditionally and keeps its scroll and opened indicator', async t => {
@@ -214,7 +239,7 @@ test('Design retries a failed first load and resolves deleted targets at their s
   const ui = setup(t, { embedded: true });
   ui.status(503);
   await ui.viewer.open({ ...target, view_id: 'deleted' });
-  assert.match(ui.root.textContent, /Design did not load/);
+  assert.match(ui.root.textContent, /Try again/);
   ui.response(sample(1), 1);
   ui.root.querySelector('button[title="Try again"]').click();
   await new Promise(setImmediate);

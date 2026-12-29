@@ -363,7 +363,13 @@ function applyDashboardVisibility(frame) {
 const hostedDashboards = createHostedDashboards({
   specId: config.dashboards?.catalogSpecId || null,
   canAsk: () => pageVisible() && cc.webConnectionState?.()?.open !== false,
-  onNotice: text => { if (hostedNotice.textContent !== text) hostedNotice.textContent = text; },
+  onFailed: failed => {
+    if (!failed) { hostedNotice.replaceChildren(); return; }
+    if (hostedNotice.querySelector('button')) return;
+    const again = button('Try again', 'Try again', 'hosted-again');
+    again.onclick = () => { hostedNotice.replaceChildren(loadingRing(document, 'Loading…')); hostedDashboards.again(); };
+    hostedNotice.replaceChildren(again);
+  },
   onChange: () => {
     if (state.popover === 'dashboards') renderPopover();
     followCatalog();
