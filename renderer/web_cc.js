@@ -624,8 +624,6 @@ function buildHost(config) {
     platform: config.platform || 'linux',
     isClient: config.isClient !== undefined ? !!config.isClient : !!config.remote,
     hasRemote: !!config.remote,
-    hasDashboardHub: !!(config.dashboardHub && config.dashboardHub.url),
-    dashboardHubConfig: (config.dashboardHub && config.dashboardHub.url) ? config.dashboardHub : null,
   };
 }
 

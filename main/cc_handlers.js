@@ -234,7 +234,7 @@ function createCcHandlers({
     const stream = CONFIG.chatStream || {};
     const hosts = Array.isArray(stream.hosts) ? stream.hosts.filter(id => typeof id === 'string') : ['local'];
     const features = { assistantRole: text(CONFIG.features?.assistantRole) };
-    for (const key of ['chatUi', 'dashboards', 'mic', 'usage']) {
+    for (const key of ['chatUi', 'mic', 'usage']) {
       if (typeof CONFIG.features?.[key] === 'boolean') features[key] = CONFIG.features[key];
     }
     return {

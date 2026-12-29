@@ -207,20 +207,16 @@ test('the browser clipboard falls back to an empty read rather than throwing', a
 
 test('window.HOST supplies synchronous host metadata', () => {
   assert.deepEqual(
-    buildHost({ hostname: 'host-a.example', platform: 'linux', isClient: false, dashboardHub: { url: 'http://h' } }),
+    buildHost({ hostname: 'host-a.example', platform: 'linux', isClient: false }),
     {
       isWeb: true,
       hostname: 'host-a.example',
       platform: 'linux',
       isClient: false,
       hasRemote: false,
-      hasDashboardHub: true,
-      dashboardHubConfig: { url: 'http://h' },
     },
   );
   assert.equal(buildHost({ remote: { host: 'x' } }).isClient, true, 'a remote block means client mode');
-  assert.equal(buildHost({}).hasDashboardHub, false);
-  assert.equal(buildHost({ dashboardHub: {} }).dashboardHubConfig, null, 'a hub without a url is not configured');
 });
 
 test('the chat popout context comes from the query string', () => {

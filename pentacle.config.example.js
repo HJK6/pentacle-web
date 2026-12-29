@@ -25,7 +25,6 @@
 //   // default hosts: {}; port 22, user local OS username, tmux top-level tmux
 // remote: { host: 'host.example', user: 'operator', port: 22, tmux: 'tmux' },
 //   // default absent; legacy single remote transport and client-mode marker
-// dashboardHub: { url: 'http://127.0.0.1:7777' }, // default absent; optional external adapter
 // dashboards: { catalogSpecId: 'example__dashboard_catalog', catalogRoot: '/path/to/dashboard-catalogs' },
 //   // default absent; runtime dashboard catalog (spec id of your catalog asset; web host file root)
 // Legacy hosts.js helper inputs (public main uses hosts/tmux instead):
@@ -87,7 +86,6 @@ module.exports = {
     "brightWhite": "#d6e8da"
   },
   "features": {
-    "dashboards": false, // default false; optional dashboard adapters
     "mic": false, // default false; requires an independently installed, running mic endpoint
     "showTurnDuration": false // default false; timing annotations in Chat
   },

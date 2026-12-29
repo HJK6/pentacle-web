@@ -21,7 +21,7 @@ test('HTTP, HTML and /cc share only the browser presentation fields', async t =>
     privateSettings: { secret: marker },
     agents: { test: { command: marker } }, hosts: { local: { user: marker } },
     dashboardHub: { url: marker }, mic: { startCommand: marker, key: marker },
-    features: { assistantRole: 'example-role', mic: true, secret: marker },
+    features: { assistantRole: 'example-role', mic: true, dashboards: false, secret: marker },
     repoRoots: [root], artifactDirs: [root], remote: { user: marker },
     chatStream: { hosts: ['local'], localHost: 'home', hostMap: { local: 'home' },
       token: marker, tokenPath: file, secret: marker, accountLabels: { example: { primary: 'Main' } } },
@@ -42,6 +42,7 @@ test('HTTP, HTML and /cc share only the browser presentation fields', async t =>
     assert.equal(api.chatStream.accountLabels.example.primary, 'Main');
     assert.equal(api.chatStream.hostMap.local, 'home');
     assert.equal(api.dashboards.catalogSpecId, 'public-example');
+    assert.equal(Object.hasOwn(api.features, 'dashboards'), false);
     assert.equal(api.hostedDashboardAuthMode, 'identity');
     const socket = new WebSocket(`ws://127.0.0.1:${port}/cc`, { headers: proxy() });
     try {

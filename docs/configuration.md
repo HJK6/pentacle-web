@@ -86,14 +86,10 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | `features` | Object; example flags below | Defaults before saved Settings overrides. |
 | `features.chatUi` | Legacy, ignored | Web always requests the configured assistant. The daemon decides whether to include it. |
 | `features.usage` | Legacy, ignored | Web always subscribes to available usage updates. The daemon needs a configured limits collector to supply fresh data. |
-| `features.dashboards` | Boolean; false | Dashboard/widgets controls; actual backends require external adapters. |
-| `dashboards` | Object; absent | Dashboard view settings below. A host's `publicConfig` never sends `catalogRoot` to the renderer. |
+| `dashboards` | Object; absent | The catalog and viewer preferences determine which boards appear. A host's `publicConfig` never sends `catalogRoot` to the renderer. |
 | `dashboards.catalogSpecId` | String; absent | Spec id under which the operator published the `dashboard-catalog` asset (`asset_id` `dashboard-catalog`). Unset = no catalog: the dashboards view shows only built-ins and makes no catalog call. Not secret; keep your own value in local configuration. See [Dashboards view](https://github.com/HJK6/pentacle/blob/main/docs/dashboards_view.md#runtime-catalog). |
 | `dashboards.catalogRoot` | Required directory | Absolute, readable root of the private catalog. |
 | `dashboards.designLibraryRoot` | Required directory | Absolute, readable Design library root. Neither root may contain host configuration or credentials. |
-| `dashboards.hidden` | String array; `[]` | Hide exact dashboard IDs, taking precedence over `showRetired`. |
-| `dashboards.showRetired` | Boolean; `false` | List registered retired boards after active boards. |
-| `dashboards.modeler3d.url` | String; absent | Absolute HTTP(S) viewer URL without embedded credentials. No default host; keep it in private local configuration. See [Dashboards view](https://github.com/HJK6/pentacle/blob/main/docs/dashboards_view.md) for states, sandbox limits and compatibility checks. |
 | `features.mic` | Boolean; false | Allow the host to contact the configured microphone service. Browser recording uses device permissions. |
 | `features.showTurnDuration` | Boolean; false | Timing annotations in Chat; changes live. |
 | `features.assistantRole` | String; absent or empty | Private opt-in for a daemon session with exactly this existing `role`. That row pins first and cannot be deleted in the browser. Public examples leave it off; do not commit a private role value. |
@@ -138,7 +134,6 @@ characters. See [limits health contract](https://github.com/HJK6/pentacle/blob/m
 | `terminal` | Xterm theme object; bundled example | Terminal colours. Recognized fields: background, foreground, cursor, cursorAccent, selectionBackground; black/red/green/yellow/blue/magenta/cyan/white and their bright-prefixed counterparts. Exact bundled hex defaults are in the example. Missing objects are backfilled; partial objects are not deep-merged. |
 | `artifactDirs` | String array; absent | Accepted compatibility key; no artifact-directory scanner is wired into the web host. |
 | `repoRoots` | String array; absent | Accepted compatibility key; no repository artifact scanner is wired into the web host. |
-| `dashboardHub` | Object; absent | The browser bridge exposes it to optional dashboard adapters when `url` (string) is set. No bundled hub is started. Additional adapter-owned fields pass through. |
 
 The Web host uses `hosts`, `remote`, `peers`, `tmux` and `localWsl` through
 `main/execution_host.js`. Set host routing in the private profile. The host

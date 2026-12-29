@@ -314,7 +314,7 @@ const FIXTURE_BOARD_MODULE = `module.exports.create = ({ options }) => (req, res
 };
 `;
 
-function writeProfile(scratch, daemonPort, modelerFixtureUrl = null, catalog = null, singleHost = false) {
+function writeProfile(scratch, daemonPort, catalog = null, singleHost = false) {
   const dashboards = {
     // Library changes reach the listing within a second, not the production 5 s.
     ...(fs.existsSync(path.join(scratch, 'design-library')) ? { designLibraryRoot: path.join(scratch, 'design-library'), designLibraryPollMs: 1000 } : {}),
@@ -325,8 +325,7 @@ function writeProfile(scratch, daemonPort, modelerFixtureUrl = null, catalog = n
   };
   const config = {
     appName: 'Pentacle',
-    features: { mic: false, chatUi: true, dashboards: true, assistantRole: 'web-gate-chat-tools-protected' },
-    ...(modelerFixtureUrl ? { dashboardHub: { url: modelerFixtureUrl } } : {}),
+    features: { mic: false, chatUi: true, assistantRole: 'web-gate-chat-tools-protected' },
     ...(Object.keys(dashboards).length ? { dashboards } : {}),
     tmux: 'tmux',
     // Contrast scenarios exercise real machine glyphs, which require multiple hosts.
@@ -617,7 +616,7 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
     daemon = await startDaemon(args, scratch, runtime);
     fs.mkdirSync(path.join(scratch, 'design-library'), { recursive: true });
     runtime.fixtureDaemonPort = daemon.port;
-    const profile = writeProfile(scratch, daemon.port, runtime.modelerFixture.url);
+    const profile = writeProfile(scratch, daemon.port);
     report.note(`scratch daemon startup: listening ${daemon.listenMs}ms, ready ${daemon.readyMs}ms, bound ${daemon.startupBound}ms`);
     // Simulate a host restart. Tear the host
     // down and bring a FRESH host PROCESS up on the SAME port. The browser keeps
@@ -721,7 +720,7 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
         catalogFixture.serverModules = [{ id: 'fixture-board', path: fixtureModule, options: { reply: 'pong' } }];
         catalogFixtures.publishBody(catalogFixture, catalogEnv, JSON.stringify(modelerCatalog));
       }
-      writeProfile(scratch, daemon.port, runtime.modelerFixture.url, configured === null ? null : catalogFixture);
+      writeProfile(scratch, daemon.port, configured === null ? null : catalogFixture);
       hostAuthArgs = configured === true ? ['--auth', 'tailscale', '--allow-login', 'tester@example.test', '--operator-login', 'tester@example.test', '--origin', runtime.modelerFixture.origin] : [];
       await restartHost();
       await session.send('Page.navigate', { url: configured === true ? runtime.modelerFixture.origin + page : url });
@@ -729,7 +728,7 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
     const catalog = catalogFixture ? {
       fixture: catalogFixture,
       configure: async (enabled) => {
-        writeProfile(scratch, daemon.port, runtime.modelerFixture.url, enabled ? catalogFixture : null);
+        writeProfile(scratch, daemon.port, enabled ? catalogFixture : null);
         await restartHost();
       },
       install: (index) => catalogFixtures.installVersion(catalogFixture, index),
@@ -748,7 +747,7 @@ async function runIsolated(args, runtimeDir, cleanupRuntime) {
       // Retire only that scratch row while the fixture daemon is stopped.
       execFileSync(args.python, ['-c', "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute(\"UPDATE sessions SET status='closed' WHERE host='local2' AND session_name='web-gate-second-host'\"); c.commit()", path.join(scratch, 'sessions.db')]);
       await startDaemonSamePort();
-      writeProfile(scratch, daemon.port, runtime.modelerFixture.url, null, true);
+      writeProfile(scratch, daemon.port, null, true);
       await startHostSamePort();
       await session.send('Page.navigate', {url});
     } : null;
