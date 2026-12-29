@@ -89,7 +89,6 @@ module.exports = {
   "features": {
     "dashboards": false, // default false; optional dashboard adapters
     "mic": false, // default false; requires an independently installed, running mic endpoint
-    "sourceTags": false, // default false; session host tags
     "showTurnDuration": false // default false; timing annotations in Chat
   },
   "chatStream": {

@@ -28,7 +28,7 @@ const base = require(${JSON.stringify(baseConfig)});
 module.exports = {
   ...base,
   features: { ...base.features, chatUi: true, chatHarnessTelemetry: true,
-    usage: false, mic: false, dashboards: false, sourceTags: true },
+    usage: false, mic: false, dashboards: false },
   chatStream: { ...(base.chatStream || {}), url: ${JSON.stringify(wsUrl)},
     tokenPath: ${JSON.stringify(fs.realpathSync(tokenPath))}, autoStart: false,
     hosts: ['mock-host'], machinesFile: '', recentLimit: 5000,
