@@ -1,5 +1,7 @@
 'use strict';
 
+const { NOT_SENT } = require('./draft_claim');
+
 // Operator documents in the Web composer (docs/workspace.md § Documents from the composer).
 // The daemon lists `operator_documents_v1` in the opening snapshot of a
 // connection that accepts them. The composer offers documents only while the
@@ -16,7 +18,8 @@ const DOCUMENT_TYPES = Object.freeze({
 });
 const DOCUMENT_ACCEPT = Object.keys(DOCUMENT_TYPES).map(extension => `.${extension}`).join(',');
 const UNSUPPORTED_TYPE = 'This file type cannot be attached.';
-const UNAVAILABLE = 'Files cannot be sent right now. Remove the file to send the rest.';
+const UNAVAILABLE = 'Remove the file to send';
+const NOT_ATTACHED = 'Can’t attach this file';
 const FILE_ICON = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
 
 // The ability belongs to one daemon connection. Any connection change forgets
@@ -88,12 +91,12 @@ function documentChip(document, item, remove) {
 // A document goes up only as a managed upload. A reply without the managed
 // upload id is a failure: nothing is ever sent by the plain upload.
 async function uploadDocument(cc, item) {
-  if (typeof cc?.chatUploadBlob !== 'function') throw new Error('File upload is unavailable.');
+  if (typeof cc?.chatUploadBlob !== 'function') throw new Error(NOT_ATTACHED);
   const result = await cc.chatUploadBlob({ dataBase64: item.dataBase64, sizeHintBytes: item.bytes,
-    purpose: DOCUMENT_PURPOSE, filename: item.name });
+    purpose: DOCUMENT_PURPOSE, filename: item.name }).catch(() => { throw new Error(NOT_SENT); });
   const key = String(result?.blob_sha || '').toLowerCase();
   if (!result?.ok || !/^[0-9a-f]{64}$/.test(key) || typeof result.upload_id !== 'string' || !result.upload_id) {
-    throw new Error((result?.ok === false && result.error) || 'File upload failed.');
+    throw new Error((result?.ok === false && result.error) || NOT_ATTACHED);
   }
   return { key, upload_id: result.upload_id, mime: String(result.media_type || item.mime),
     filename: String(result.filename || item.name), size: Number(result.bytes ?? result.size_bytes ?? item.bytes) };

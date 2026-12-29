@@ -259,14 +259,14 @@ test('a mixed send uploads the image as today and the document with its purpose 
 
 test('a failed document upload keeps the draft, and sending again uploads it again with its purpose', async t => {
   const u = fixture(t, { upload: (payload, count) => count === 1
-    ? { ok: false, code: 'type_mismatch', error: 'This file’s contents do not match its type.' }
+    ? { ok: false, code: 'type_mismatch', error: 'Can’t attach this file' }
     : { ok: true, blob_sha: 'c'.repeat(64), upload_id: 'upload-fixture-retry', bytes: payload.sizeHintBytes,
       size_bytes: payload.sizeHintBytes, media_type: 'text/plain', filename: 'notes.txt' } });
   await u.select(u.file(['made-up notes\n'], 'notes.txt'));
   await waitFor(() => u.chips().length === 1, 'the chip');
   u.send.click();
   await waitFor(() => u.error, 'the upload error');
-  assert.equal(u.error, 'This file’s contents do not match its type.');
+  assert.equal(u.error, 'Can’t attach this file');
   assert.equal(u.chips().length, 1);
   assert.equal(u.calls.some(call => call.type === 'sendTurn'), false);
   u.send.click();
@@ -284,7 +284,7 @@ test('an upload reply without a managed upload id is a failure, never a plain se
   await waitFor(() => u.chips().length === 1, 'the chip');
   u.send.click();
   await waitFor(() => u.error, 'the upload error');
-  assert.equal(u.error, 'File upload failed.');
+  assert.equal(u.error, 'Can’t attach this file');
   assert.equal(u.calls.some(call => call.type === 'sendTurn'), false);
   assert.ok(u.calls.filter(call => call.type === 'chatUploadBlob').every(call => call.payload.purpose === 'chat_attachment'));
 });
@@ -297,7 +297,7 @@ test('a staged document is not sent after the ability goes away', async t => {
   tracker.disconnected();
   u.send.click();
   await waitFor(() => u.error, 'the refusal');
-  assert.equal(u.error, 'Files cannot be sent right now. Remove the file to send the rest.');
+  assert.equal(u.error, 'Remove the file to send');
   assert.equal(u.calls.length, 0);
   assert.equal(u.chips().length, 1);
 });
@@ -414,7 +414,7 @@ test('a reply to a thread from the assistant’s composer takes no document', as
   await u.select(u.file(['made-up notes\n'], 'notes.txt'));
   assert.equal(u.error, 'Only JPEG and PNG image attachments are supported.');
   u.send.click();
-  assert.equal(u.error, 'Files cannot be sent right now. Remove the file to send the rest.');
+  assert.equal(u.error, 'Remove the file to send');
   assert.deepEqual([u.chips().length, u.calls.length], [1, 0]);
   reply = null; u.send.click();
   await waitFor(() => u.calls.some(call => call.type === 'sendTurn'), 'the message to the assistant itself');
