@@ -3783,6 +3783,14 @@ for (const heldReader of [false,true]) test(heldReader ? 'QA held reader revocat
       requestStreamEvents:async args=>{
         historyCalls.push(args);
         if(args.streamId!==stream) return {ok:true,complete:true,received:0,stream_id:args.streamId,exhausted:true};
+        // A label refresh reads the requested evidence only. It never inserts
+        // older ordinary rows into the held reading window.
+        if (args.originsOnly) {
+          const rows = changed ? correction.events : [...older.events,...latestEvents];
+          const originEvents = rows.filter(row => row.daemon_seq < args.beforeDaemonSeq).slice(-args.limit);
+          return {ok:true,complete:true,stream_id:stream,exhausted:originEvents.length<args.limit,
+            nextBeforeDaemonSeq:originEvents[0]?.daemon_seq, originEvents};
+        }
         const events=args.beforeDaemonSeq?older.events:changed?correction.events:latestEvents;
         model=core.applyFetchedStreamEvents(model,events.map(strip),{requestedStreamId:stream});
         return {ok:true,complete:true,received:events.length,stream_id:stream,exhausted:events.length<64,
@@ -4685,7 +4693,7 @@ for (const bound of [true, false]) {
   });
 }
 
-for (const path of ['live', 'history', 'reconnect', 'incomplete refresh', 'origin timeout', 'socket recovery', 'scoped withdrawal']) {
+for (const path of ['live', 'history', 'reconnect', 'incomplete refresh', 'origin timeout', 'socket recovery', 'scoped withdrawal', 'visible label changes']) {
   test('Home publication label on every mounted paint during ' + path, async t => {
     const bundle = require('esbuild').buildSync({
       entryPoints:[require.resolve('../renderer/src/chat_store_controller.ts')],
@@ -4786,6 +4794,41 @@ for (const path of ['live', 'history', 'reconnect', 'incomplete refresh', 'origi
       await eventually(() => !inner.querySelector('[data-assistant-thread-open]'));
       assert.equal(store.selectSessionDetail(stream).transcriptItems.some(item => item.threadOrigin), false);
     }
+    if (path === 'visible label changes') {
+      const { setHidden } = require('./helpers/fake_microphone');
+      const labelReads = [], start = requests.length;
+      const notify = detail => shell.frame({type:'assistant.thread_origins.changed',stream_id:stream,...detail});
+      let canReply = true, name = 'Updated plan';
+      client._capabilities = {thread_labels_v1:true};
+      client.sendCommand = async frame => {
+        labelReads.push(frame.rows);
+        return {type:'thread_ledger.labels.read.ok',threads:{[id]:{title:name,can_reply:canReply,state:'open'}},
+          rows:{11:{message_id:event.message_id,thread_origin:{direction:'from',thread_id:id,handover:true}}}};
+      };
+      browse.resolve(threadWire.list);
+      shell.window.cc.threadShow = async () => ({...threadWire.show,append_target:null,append_protocol:undefined,
+        read_reply_route:canReply ? {kind:'record'} : null});
+      notify({refresh_only:true,list_only:true});
+      await flush();
+      assert.deepEqual(labelReads, []);
+      setHidden(inner.ownerDocument, true);
+      notify({affected_seqs:[11]});
+      assert.equal(inner.querySelector('[data-assistant-thread-open]'), null);
+      await flush();
+      assert.deepEqual(labelReads, []);
+      setHidden(inner.ownerDocument, false);
+      await eventually(() => inner.querySelector('[data-assistant-thread-open]')?.title === name);
+      await eventually(() => inner.querySelector('[data-assistant-thread-reply]'));
+      canReply = false;
+      name = 'Read only plan';
+      notify({refresh_only:true});
+      assert.equal(inner.querySelector('[data-assistant-thread-reply]'), null);
+      await eventually(() => inner.querySelector('[data-assistant-thread-open]')?.title === name);
+      await flush();
+      assert.equal(inner.querySelector('[data-assistant-thread-reply]'), null);
+      assert.deepEqual(labelReads.map(rows => [...rows]), [[11],[11]]);
+      assert.equal(requests.length, start);
+    }
     if (path === 'scoped withdrawal') {
       const other = 'thr-' + 'd'.repeat(32);
       for (const [seq, key] of [[12,id],[13,other]]) {
@@ -4829,7 +4872,7 @@ test('Home publication stays named during refresh and renames once before a real
       threadList:()=>browse.promise,
       threadShow:()=>show.promise,
       requestStreamEvents:async args=>({ok:true,complete:true,stream_id:args.streamId,received:1,exhausted:true,
-        originEvents:allowed?[{threadOrigin:{direction:'from',threadId:id,title}}]:[]}),
+        originEvents:allowed?[{daemon_seq:11,threadOrigin:{direction:'from',threadId:id,title}}]:[]}),
     });
   });
   const button = () => s.$('[data-assistant-thread-open]');

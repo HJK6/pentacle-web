@@ -1160,13 +1160,56 @@ try {
     return composites.length === 1 ? composites[0].stream_id : null;
   }
 
+  // This path returns just the label evidence. It never enters the ordinary
+  // event cache or a broadcast. The bridge rechecks the tab before delivery.
+  async _readThreadLabels(stream_id, rows, sessionGeneration) {
+    const socket = this._ws, generation = this._socketGeneration;
+    const type = 'thread_ledger.labels.read';
+    const denied = { ok:false, threadOriginsDenied:true };
+    if (!Array.isArray(rows) || !rows.length || rows.length > 500 || new Set(rows).size !== rows.length
+      || !rows.every(seq => Number.isSafeInteger(seq) && seq > 0)) return { ok:false };
+    let reply;
+    try {
+      reply = await this.sendCommand({ type, stream_id, rows }, type, { rawResponse:true, timeoutMs:10000 });
+    } catch (error) {
+      if (['thread_labels_unauthorized', 'unknown_session', 'thread_ledger_unauthorized'].includes(error?.error_code)) return denied;
+      // The first row cannot fit. Leave its proof alone and continue past it.
+      if (error?.error_code === 'thread_labels_too_large') return { ok:true, complete:true, stream_id,
+        sessionGeneration, originEvents:[], labelCount:1 };
+      return { ok:false };
+    }
+    if (socket !== this._ws || generation !== this._socketGeneration || this._primaryHistoryStream() !== stream_id
+      || this._sessions.find(item => item.stream_id === stream_id)?.session_generation !== sessionGeneration) return { ok:false };
+    const count = Object.hasOwn(reply || {}, 'next_row') ? rows.indexOf(reply.next_row) : rows.length;
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    if (reply?.type !== type + '.ok' || !record(reply.rows) || !record(reply.threads) || count < 1) return { ok:false };
+    const originEvents = [];
+    for (const daemon_seq of rows.slice(0, count)) {
+      const label = reply.rows[daemon_seq];
+      // Absence is authoritative only for the answered part of the request.
+      if (label === undefined) { originEvents.push({ stream_id, daemon_seq }); continue; }
+      const origin = label?.thread_origin;
+      if (!record(origin) || typeof label.message_id !== 'string' || !label.message_id) return { ok:false };
+      const name = origin.direction === 'from' && reply.threads[origin.thread_id];
+      const thread_origin = name ? { ...origin, title:name.title, color_key:name.color_key } : origin;
+      originEvents.push({ stream_id, daemon_seq, message_id:label.message_id, raw:{ thread_origin } });
+    }
+    return { ok:true, complete:true, stream_id, sessionGeneration, originEvents, labelCount:count };
+  }
+
   // `deliver` receives the page for the renderer that asked; without it every renderer gets the page.
-  async requestStreamEvents({ streamId, generation, limit, beforeDaemonSeq, chunkLimit, includeThreadOrigins, originsOnly, atomicThreadOrigins } = {}, deliver = undefined) {
+  async requestStreamEvents({ streamId, generation, limit, beforeDaemonSeq, chunkLimit, includeThreadOrigins, originsOnly, atomicThreadOrigins, originRows } = {}, deliver = undefined) {
     const stream_id = String(streamId || '');
     const effectiveLimit = Number.isFinite(limit) ? Math.min(Number(limit), HISTORY_REQUEST_MAX_EVENTS) : HISTORY_REQUEST_MAX_EVENTS;
     const origins = includeThreadOrigins === true && !generation && this._primaryHistoryStream() === stream_id;
     const socketGeneration = this._socketGeneration;
     const originSessionGeneration = this._sessions.find(session => session.stream_id === stream_id)?.session_generation;
+    if (originRows !== undefined) {
+      if (!origins || originsOnly !== true || atomicThreadOrigins === false) return { ok:false, threadOriginsDenied:true };
+      if (this._capabilities.thread_labels_v1 === true)
+        return this._readThreadLabels(stream_id, originRows, originSessionGeneration);
+      // Older services use the bounded history window supplied by the view.
+    }
     try {
       const reply = await this.requestStreamEventsRaw({ streamId, generation, limit, beforeDaemonSeq, chunkLimit, includeThreadOrigins: origins });
       if (reply?.ok === false) return { ok: false, error: reply.error };

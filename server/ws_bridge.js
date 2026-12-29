@@ -57,6 +57,9 @@ function createWsBridge({ table, logger = console, authorizeScopedResponse, auth
     return shared;
   }
   const connections = new Map();
+  // Share only identical pending label reads. An invalidation starts a new
+  // read even when the previous answer has not yet arrived.
+  const labelReads = new Map();
   const authorizedSenders = new WeakSet();
   const encodeSessionList = createSessionListEncoder();
   let nextSenderId = 1;
@@ -187,7 +190,19 @@ function createWsBridge({ table, logger = console, authorizeScopedResponse, auth
         const paired = wantsOrigins && args[0].atomicThreadOrigins === true;
         const originsCurrent = wantsOrigins ? originReader(connection) : null;
         if (wantsOrigins) args[0] = { ...args[0], includeThreadOrigins: !!originsCurrent, atomicThreadOrigins: paired };
-        let result = await entry.handler(connection.event, ...args);
+        const query = args[0];
+        const share = paired && originsCurrent?.namespace && query.originsOnly === true
+          && Array.isArray(query.originRows) && !query.generation && originsCurrent() === true;
+        const key = share && JSON.stringify([originsCurrent.namespace, query.streamId, query.originRows,
+          query.beforeDaemonSeq, query.limit]);
+        let pending = share && labelReads.get(key);
+        if (!pending) {
+          pending = entry.handler(connection.event, ...args);
+          if (share) labelReads.set(key, pending);
+        }
+        let result;
+        try { result = await pending; }
+        finally { if (share && labelReads.get(key) === pending) labelReads.delete(key); }
         if (history && result && (paired || Object.hasOwn(result, 'originEvents'))) {
           if (connections.get(socket) !== connection || !authorizedSenders.has(connection.sender)) return undefined;
           if (!originsCurrent || originsCurrent() !== true) {
@@ -244,6 +259,8 @@ function createWsBridge({ table, logger = console, authorizeScopedResponse, auth
       const list = event === 'chat-stream:frame' && args[0]?.type === 'session.inventory'
         && [...connections.values()].some(connection => connection.sessionListChanges) ? encodeSessionList(outward[0]) : null;
       const type = event === 'chat-stream:frame' ? args[0]?.type : undefined;
+      if (['assistant.thread_origins.changed', '__reconnect', 'snapshot', 'session.inventory'].includes(type)
+        || args[0]?.connected === false) labelReads.clear();
       const live = type === 'chat.event' && args[0];
       let plain;
       if (live?.event && (live.thread_origins_v1 || Object.hasOwn(live.event.raw || {}, 'thread_origin')

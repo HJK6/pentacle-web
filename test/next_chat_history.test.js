@@ -333,10 +333,13 @@ test('Assistant reads opt in only on the unique primary and replace loaded evide
   retained = Array.from({length:100}, (_, index) => ({daemon_seq:index + 1}));
   history.invalidateOrigins(stream);
   assert.deepEqual(updates.at(-1), [stream,null]);
-  assert.deepEqual(calls.at(-1), {streamId:stream, limit:64, includeThreadOrigins:true, originsOnly:true});
+  await flush();
+  assert.deepEqual(calls.at(-1), {streamId:stream, limit:64, includeThreadOrigins:true, originsOnly:true,
+    beforeDaemonSeq:101, originRows:retained.slice(-64).map(row=>row.daemon_seq)});
   requests[2]({ ok:true, complete:true, stream_id:stream, nextBeforeDaemonSeq:37, originEvents:evidence });
   await flush();
-  assert.deepEqual(calls.at(-1), {streamId:stream, limit:64, beforeDaemonSeq:37, includeThreadOrigins:true, originsOnly:true});
+  assert.deepEqual(calls.at(-1), {streamId:stream, limit:36, beforeDaemonSeq:37, includeThreadOrigins:true,
+    originsOnly:true, originRows:retained.slice(0,36).map(row=>row.daemon_seq)});
   const older = [{daemon_seq:1}];
   requests[3]({ ok:true, complete:true, stream_id:stream, exhausted:true, originEvents:older });
   await flush();
@@ -344,11 +347,8 @@ test('Assistant reads opt in only on the unique primary and replace loaded evide
   for (let change = 0; change < 5; change++) history.invalidateOrigins(stream);
   assert.deepEqual(updates.at(-1), [stream,null], 'old labels go at once');
   assert.equal(calls.length, 4, 'a burst of changes waits for one shared refresh');
-  assert.equal(timers.length, 1);
-  assert.ok(timers[0].ms > 0 && timers[0].ms <= 5000);
-  const now = Date.now;
-  Date.now = () => now() + 5000;
-  try { timers[0].fn(); } finally { Date.now = now; }
+  assert.equal(timers.length, 0);
+  await flush();
   assert.equal(calls.length, 5);
   history.setConnected(false);
   requests[4]({ ok:true, complete:true, stream_id:stream, exhausted:true, originEvents:evidence });
@@ -362,7 +362,7 @@ test('a denied thread read fences a pending advisory history page', async () => 
     cc: { requestStreamEvents() { return new Promise(resolve => requests.push(resolve)); } },
     store: {
       getState: () => ({eventBucketsByStream:{}}),
-      selectSessionDetail: () => ({transcriptItems:[{id:'held'}]}),
+      selectSessionDetail: () => ({transcriptItems:[{id:'held',daemonSeq:12}]}),
       replaceThreadOrigins: (_, page) => updates.push(page),
     },
     primary: () => ({stream_id:stream,session_generation:'exact'}), onChange() {},
@@ -373,6 +373,7 @@ test('a denied thread read fences a pending advisory history page', async () => 
   requests[0](page);
   await flush();
   history.invalidateOrigins(stream, true);
+  await flush();
   assert.deepEqual(updates,[page.originEvents]);
   const threadId = 'thr-' + 'a'.repeat(32);
   history.denyThread(threadId);
@@ -401,7 +402,8 @@ test('scoped corrections and merges fence late proof, cover dependent quotes and
     history.focus([id]); history.setConnected(true);
     history.invalidateOrigins(id, false, notice);
     assert.deepEqual(accepted, [{page:null,scope:expected}]);
-    assert.equal(calls[1].beforeDaemonSeq, expected ? 5 : undefined);
+    await flush();
+    assert.deepEqual(calls[1].originRows, expected ? [3,4] : [3,4,20]);
     pending[0]({ok:true,complete:true,stream_id:id,originEvents:[{daemon_seq:4,raw:{thread_origin:{
       direction:'from',thread_id:threadId,parent:{daemon_seq:3}}}}]});
     await flush();
@@ -489,3 +491,76 @@ for (const [count, switchReader] of [[1,false], [3,false], [3,true]]) {
     assert.deepEqual(applied, switchReader ? [] : Array.from({length:count}, (_, i) => ['Post '+(i+1), undefined]));
   });
 }
+
+test('visible link changes share one read, hidden rows wait for display and list writes cost nothing', async () => {
+  const stream = 'fixture:assistant', calls = [], timers = [], changes = [];
+  const items = [3, 4, 5].map(daemonSeq => ({ id: String(daemonSeq), daemonSeq, messageId: 'm' + daemonSeq }));
+  let visible = [3, 3, 4];
+  const history = createChatHistory({
+    primary: () => ({stream_id:stream}), onChange() {}, visibleOriginSequences: () => visible,
+    setTimer: (fn, ms) => timers.push(ms),
+    store: { selectSessionDetail: () => ({transcriptItems:items}),
+      getState: () => ({ eventBucketsByStream:{ [stream]: { events:items.map(item=>({daemon_seq:item.daemonSeq})) } } }),
+      replaceThreadOrigins: (_, page, scope) => changes.push({page,scope}) },
+    cc: { async requestStreamEvents(args) {
+      if (args.originsOnly) calls.push(args.originRows);
+      return {ok:true,complete:true,stream_id:stream,received:3,exhausted:true,originEvents:[]};
+    } },
+  });
+  history.focus([stream, stream]); history.setConnected(true); await flush();
+  history.invalidateOrigins(stream, true, {refresh_only:true, list_only:true});
+  history.invalidateOrigins(stream, false, {affected_seqs:[5]});
+  await flush();
+  assert.deepEqual(calls, [], 'list or off-screen change must not refresh history');
+  assert.deepEqual(changes.at(-1).scope.sequences, new Set([5]), 'withdrawal is immediate');
+  for (const seq of [3,4,3]) history.invalidateOrigins(stream, false, {affected_seqs:[seq]});
+  await flush();
+  assert.deepEqual(calls, [[3,4]]);
+  visible = [];
+  history.invalidateOrigins(stream, true, {});
+  await flush();
+  assert.equal(calls.length, 1);
+  visible = [5]; history.viewportChanged(); await flush(); history.viewportChanged(); await flush();
+  assert.deepEqual(calls, [[3,4],[5]]);
+  assert.deepEqual(timers, []);
+});
+
+test('label pages keep proven duty and quotes, accept changed landings and remove missing evidence', async () => {
+  const client = new (require('../main/chat_stream_client').constructor)();
+  const stream = 'fixture:assistant', thread = 'thr-' + 'c'.repeat(32), calls = [], accepted = [];
+  const duty = {state:'working', revision:2};
+  const events = [1,2,3].map(daemon_seq => ({stream_id:stream, daemon_seq, message_id:'m'+daemon_seq,
+    kind:daemon_seq === 1 ? 'USER' : 'ASSIST_TEXT', raw:{assistant_composite:true}}));
+  const items = events.map(row => ({daemonSeq:row.daemon_seq, messageId:row.message_id, id:row.message_id,
+    threadOrigin:row.daemon_seq === 1 ? {direction:'for',threadIds:[thread],duty} :
+      {direction:'from',threadId:thread,parent:{streamId:stream,messageId:'m1',daemonSeq:1,preview:'Original'}}}));
+  client._sessions = [{stream_id:stream,session_kind:'assistant_composite'}];
+  client._capabilities = {thread_labels_v1:true};
+  const threads = {[thread]:{title:'Plan'}};
+  client.sendCommand = async ({type,rows}) => {
+    calls.push(rows);
+    if (calls.length === 1) return {type:type+'.ok',threads,next_row:2,rows:{
+      1:{message_id:'m1',thread_origin:{direction:'for',thread_ids:[thread],sent_thread_ids:[thread]}}}};
+    return {type:type+'.ok',threads,rows:{
+      2:{message_id:'m2',thread_origin:{direction:'from',thread_id:thread,handover:true,
+        parent:{stream_id:stream,message_id:'m1',daemon_seq:1}}}}};
+  };
+  const history = createChatHistory({primary:()=>({stream_id:stream}), onChange(){}, visibleOriginSequences:()=>[1,2,3],
+    store:{selectSessionDetail:()=>({transcriptItems:items}),getState:()=>({eventBucketsByStream:{[stream]:{events}}}),
+      replaceThreadOrigins:(_,page)=>accepted.push(...(page || []))},
+    cc:{requestStreamEvents:args=>args.originsOnly ? client.requestStreamEvents(args) :
+      {ok:true,complete:true,stream_id:stream,received:3,exhausted:true,originEvents:[]}}});
+  try {
+    history.focus([stream]); history.setConnected(true); await flush();
+    history.invalidateOrigins(stream,true);
+    await flush();
+    assert.deepEqual(calls, [[1,2,3],[2,3]]);
+    const labels = accepted.map(row=>row.raw.thread_origin);
+    assert.deepEqual(labels[0].sent_thread_ids,[thread]);
+    assert.deepEqual(labels[0].duty,duty);
+    assert.equal(labels[1].handover,true);
+    assert.equal(labels[1].parent.preview,'Original');
+    assert.equal(labels[2].direction,undefined);
+    assert.equal(events[0].raw.thread_origin,undefined);
+  } finally { client.destroy(); }
+});

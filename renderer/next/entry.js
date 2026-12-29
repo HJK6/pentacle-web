@@ -240,6 +240,7 @@ const assistantLabels = createAssistantThreadLabels({ cc,
 });
 let refreshAssistantBrowse = false;
 const historyReads = createChatHistory({ cc, store, primary: assistantSession,
+  visibleOriginSequences: id => visibleAssistantItems(id, assistantItems(id)).map(item => item.daemonSeq),
   inUse: () => state.layout.last === 'assistant' ? assistantSession()?.stream_id : state.layout[state.layout.last],
   readerCurrent: assistantLabels.readerCurrent,
   onRefresh: () => { assistantLabels.suspend(); refreshAssistantBrowse = true; },
@@ -1237,6 +1238,7 @@ function scheduleVisibleLabels() {
   labelFrame = true;
   window.requestAnimationFrame(() => {
     labelFrame = false;
+    historyReads.viewportChanged();
     assistantLabels.viewportChanged();
   });
 }
