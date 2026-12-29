@@ -39,6 +39,7 @@ const { createMicrophonePreference } = require('./microphone');
 const { mountSettingsFields } = require('./settings_fields');
 const { trackScroll } = require('./scroll_activity');
 const { createShellBridge } = require('./shell_bridge');
+const { promiseMarkers } = require('./promise_markers');
 const { createThreadPopover } = require('./thread_popover');
 const { retryPause } = require('./thread_read_session');
 const { rememberBoundary } = require('./history_boundary');
@@ -1369,6 +1370,7 @@ function syncLayout(admitted = null) {
     threadContext.summaryActions?.clearExchanges?.('withdrawn');
     activeThread?.invalidateFiling(threadContext.id);
   }
+  if (!stream || stream === NEW_CHAT || cards[seat].id !== stream) chatWindow.clearBoundMarkers();
   if (stream && stream !== NEW_CHAT) {
     const other = seat === 'chat' ? 'chat2' : 'chat';
     if (state.layout[other] === stream) state.layout = layout.shut(state.layout, other, innerWidth);
@@ -1647,6 +1649,7 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
   older.hidden = true;
   const transcript = node('div', 'thread-inner', body);
   const entries = new Map();
+  const markers = promiseMarkers(cc, window);
   let boundary = null, loading = false, checkingScope = false, rendered;
   function accept(page) {
     boundary = rememberBoundary(boundary, page);
@@ -1686,11 +1689,13 @@ function openEarlierAssistantHistory(streamId, sourceId, scope, place, anchorKey
     // A pictured link whose board is not in the catalog is an ordinary picture.
     images.hydrate(transcript);
     markLinks(transcript);
+    markers.showHistory(transcript, 'home', streamId, rows);
     if (!rows.length && (anchorKey === null || boundary?.state === 'finished')) chatFor(transcript).clear('Earlier history unavailable');
   }
   const reader = { streamId, transcript, refresh, checkScope, close: () => { entries.clear(); if (dialog.open) dialog.close(); } };
   earlierAssistantReader = reader;
   dialog.addEventListener('close', () => {
+    markers.clear();
     chatFor(transcript).destroy();
     dialog.remove();
     if (earlierAssistantReader !== reader) return;
@@ -2114,6 +2119,7 @@ cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
   operatorDocuments.disconnected();
   // A browser can miss the daemon reconnect. Revisions belong to the old connection.
   applyDashboardVisibility({ connected: false });
+  chatWindow.clearMarkers();
   if (revoked) historyReads.loseOrigins();
   else assistantLabels.suspend();
   if (localNamespace) disconnectLocalThreads(localNamespace, revoked);

@@ -2377,7 +2377,7 @@ test('losing access to the selected conversation removes its open picture', asyn
   assert.equal(s.$('.picture-image').hasAttribute('src'), false);
 });
 
-test('a missed promise is not marked in the bound Chat', async t => {
+test('only the bound Chat decorates the original publication and drops it on replacement', async t => {
   const s = boundShell(t);
   const reads = [];
   s.window.cc.webConnectionState = () => ({open:true, epoch:1});
@@ -2402,16 +2402,18 @@ test('a missed promise is not marked in the bound Chat', async t => {
   (await eventually(() => s.$('.popover .threads-row'))).click();
   const row = await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]')
     ?.closest('.chat-card').querySelector('[data-transcript-key]'));
-  await flush(); await flush();
-  assert.equal(row.textContent, 'Update');
-  assert.deepEqual(reads, []);
+  await eventually(() => row.querySelector('[data-check-in]'));
+  assert.equal(row.textContent, 'OverdueUpdate');
+  assert.equal(row.querySelectorAll('[data-check-in]').length, 1);
+  assert.deepEqual(reads, [['a'.repeat(64), 'thread', threadWire.show.thread_id]]);
   s.rows[1].session_generation = 'replacement';
   s.update();
   await eventually(() => s.$('.thread-card:not([hidden]) .threads-history'));
+  assert.equal(s.$('[data-check-in]'), null);
   assert.equal(s.calls.some(([name]) => name === 'send'), false);
 });
 
-test('a returned Chat shows each successor receipt only in its thread', async t => {
+test('a returned Chat shows each successor receipt only in its thread with the current overdue marker', async t => {
   const s = boundShell(t);
   const id = threadWire.show.thread_id;
   let refresh;
@@ -2427,6 +2429,8 @@ test('a returned Chat shows each successor receipt only in its thread', async t 
   s.window.cc.threadShow = async (...args) => ({...await show(...args),
     promise_receipts:[receipt, receipt, {...receipt, thread_id:'other', publication_key:'wrong', text:'Other thread'}]});
   s.window.cc.webConnectionState = () => ({open:true, epoch:1});
+  s.window.cc.promiseCheckins = async () => ({type:'assistant.owed.checkins.ok', as_of:'2030-01-01T11:00:00Z',
+    checkins:[{publication_key:receipt.publication_key, overdue:true, due_at:'2030-01-01T10:00:00Z'}]});
   const select = s.window.PentacleChatStore.selectSessionDetail;
   const render = s.window.PentacleChatView.renderTranscriptTimelineHtml;
   s.window.PentacleChatStore.selectSessionDetail = (stream, ...args) => stream === binding.stream_id
@@ -2441,15 +2445,17 @@ test('a returned Chat shows each successor receipt only in its thread', async t 
   const card = await eventually(() => s.$('.chat-card:not([hidden]) .next-chat-machine[aria-label=Thread]')?.closest('.chat-card'));
   const texts = () => Array.from(card.querySelectorAll('[data-transcript-key]'), row => row.textContent);
   await eventually(() => texts().includes('Native opening'));
-  assert.deepEqual(texts(), ['Native opening','Successor delay']);
+  assert.deepEqual(texts().map(x => x.replace(/^Overdue/,'')), ['Native opening','Successor delay']);
+  await eventually(() => texts().includes('OverdueSuccessor delay'));
   s.window.cc.threadShow = async (...args) => ({...await show(...args), promise_receipts:[receipt,done]});
+  s.window.cc.promiseCheckins = async () => ({type:'assistant.owed.checkins.ok', as_of:'2030-01-01T12:00:00Z', checkins:[]});
   await refresh();
-  await eventually(() => texts().includes('Successor result'));
+  await eventually(() => texts().includes('Successor result') && !card.querySelector('[data-check-in]'));
   assert.deepEqual(texts(), ['Native opening','Successor delay','Successor result']);
   s.rows[1].session_generation = 'replacement';
   s.update();
   await eventually(() => s.$('.thread-card:not([hidden]) .threads-history'));
-  assert.equal(s.$('.chat-card:not([hidden]) [data-transcript-key]'), null);
+  assert.equal(s.$('.chat-card:not([hidden]) [data-check-in]'), null);
 });
 
 async function manualChange(t) {
