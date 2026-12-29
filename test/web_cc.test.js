@@ -358,9 +358,9 @@ test('an error response rejects with the code the host sent', async (t) => {
   socket.open();
 
   const pending = transport.call('meeting:open');
-  socket.deliver({ id: socket.sent[0].id, ok: false, error: { code: 'web_unsupported', message: 'native BrowserWindow' } });
+  socket.deliver({ id: socket.sent[0].id, ok: false, error: { code: 'web_unsupported', message: 'unsupported browser action' } });
 
-  await assert.rejects(pending, (e) => e.code === 'web_unsupported' && /native BrowserWindow/.test(e.message));
+  await assert.rejects(pending, (e) => e.code === 'web_unsupported' && /unsupported browser action/.test(e.message));
 });
 
 test('push frames reach the registered listener and unknown ones are ignored', (t) => {
