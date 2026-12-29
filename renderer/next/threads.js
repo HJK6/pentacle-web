@@ -24,7 +24,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   const composerDrafts = new Map();
   let threads = [], selected = null, order = switchFrom ? 'recent' : (browseState.order || 'recent'), maximized = false;
   let pending = null, pendingButton = null, pendingQuestion = null, notice = '';
-  let listBody = null, listWaiting = false, tabButtons = new Map();
+  let listBody = null, listWaiting = false, listDenied = false, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
   let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, headActions = null, replacement = null;
@@ -99,9 +99,10 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     if (historyChat && historyThreadId && onHistoryPosition)
       onHistoryPosition(historyThreadId, historyChat.position());
   }
+  const emptyList = () => listDenied ? 'Threads unavailable' : 'No threads yet.';
   function paintList() {
     if (switchFrom) {
-      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: listWaiting ? '' : 'No threads yet.' });
+      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: listWaiting ? '' : emptyList() });
       if (listWaiting) root.append(loadingRing(doc, 'Loading threads…'));
       list.update(recentRows(threads).map(item => ({ id: item.id, name: item.title, selected: item.id === switchFrom,
         working: item.state === 'working', protectedRow: true })));
@@ -132,7 +133,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     const enabled = !!questionController?.() && items.some(thread => thread.rolling);
     pendingButton.hidden = !enabled;
     pendingButton.textContent = 'All pending · ' + (needs.length + review.length) + ' ›';
-    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', 'No threads yet.'));
+    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', emptyList()));
     else if (order === 'recent') {
       const recent = recentRows(items);
       const questions = new Map();
@@ -346,8 +347,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     open(id) {
       if (threads.some(row => row.id === id)) select(id);
     },
-    update(value, { filingOnly = false, waiting = false } = {}) {
-      listWaiting = waiting;
+    update(value, { filingOnly = false, waiting = false, denied = false } = {}) {
+      listWaiting = waiting; listDenied = denied;
       threads = Array.isArray(value) ? value.slice() : [];
       if (pending) { pending.update(decisions(), notice); return; }
       const current = threads.find(item => item.id === selected);

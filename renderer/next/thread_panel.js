@@ -894,7 +894,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
       historyError: !!state.error && !!state.context, historyWaiting: !state.started && !state.error && !state.denied,
       historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
-    }), { filingOnly, waiting: state.listWaiting });
+    }), { filingOnly, waiting: state.listWaiting, denied: state.listDenied });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
   }
   const browseCache = cacheFor?.(initial);
