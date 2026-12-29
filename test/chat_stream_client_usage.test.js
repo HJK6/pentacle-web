@@ -81,13 +81,13 @@ function makeFakeWebSocketClass() {
   return FakeWebSocket;
 }
 
-function openClient() {
+function openClient(features, chatStream = {}) {
   const frames = [];
   const FakeWebSocket = makeFakeWebSocketClass();
   const client = loadClientWithFakeWebSocket(FakeWebSocket);
   client._readToken = () => '';
   client.init(
-    { chatStream: { heartbeatMs: 30000 } },
+    { features, chatStream: { heartbeatMs: 30000, ...chatStream } },
     (frame) => frames.push(frame),
   );
   const ws = FakeWebSocket.instances[0];
@@ -95,6 +95,29 @@ function openClient() {
   sendFrame(ws, { type: 'welcome' });
   return { client, emitted: frames, frames, ws, FakeWebSocket };
 }
+
+test('an old profile receives usage changes without granting an assistant session', (t) => {
+  const { client, ws } = openClient({ chatUi: false, usage: false });
+  t.after(() => client.destroy());
+  const hello = ws.sent.find(frame => frame.type === 'hello');
+  assert.equal(hello.subscribe.exclude_event_types, undefined);
+  assert.equal(hello.capabilities.assistant_composite_v1, true);
+  sendFrame(ws, { type: 'snapshot', sessions: [], events: [], ...providerFailure.failed });
+  assert.deepEqual(client.snapshot().sessions, []);
+  assert.equal(client.snapshot().capabilities.assistant_composite_v1, undefined);
+  sendFrame(ws, { type: 'limits.update', ...providerFailure.healthy });
+  assert.deepEqual(client.snapshot().limits_health, providerFailure.healthy.limits_health);
+});
+
+test('usage updates preserve the subscription host and snapshot restrictions', (t) => {
+  const { client, ws } = openClient({ usage: false }, {
+    openedByLocal: true, hostMap: { local: 'workstation' }, snapshot: false,
+  });
+  t.after(() => client.destroy());
+  assert.deepEqual(ws.sent.find(frame => frame.type === 'hello').subscribe, {
+    include_subagents: true, events_mode: 'summary', opened_by_host_ids: ['workstation'], snapshot: false,
+  });
+});
 
 function sendFrame(ws, frame) {
   ws.emit('message', Buffer.from(JSON.stringify(frame)));

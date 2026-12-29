@@ -69,16 +69,21 @@ test('cached desktop snapshots preserve the negotiated capability for reloads', 
   server.on('connection', socket => {
     socket.send(JSON.stringify({ type: 'welcome' }));
     socket.on('message', data => {
-      if (JSON.parse(data.toString()).type === 'hello') socket.send(JSON.stringify({
-        type: 'snapshot', sessions: [composite], events: [], capabilities: { assistant_composite_v1: true },
+      const hello = JSON.parse(data.toString());
+      if (hello.type !== 'hello') return;
+      const supported = hello.capabilities?.assistant_composite_v1 === true;
+      socket.send(JSON.stringify({
+        type: 'snapshot', sessions: supported ? [composite] : [], events: [],
+        capabilities: { assistant_composite_v1: supported },
       }));
     });
   });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('fixture handshake timed out')), 3000);
-    client.init({ features: { chatUi: true }, chatStream: {
+    client.init({ chatStream: {
       url: `ws://127.0.0.1:${server.address().port}`, token: 'test-only',
     } }, frame => { if (frame.type === 'snapshot') { clearTimeout(timer); resolve(); } });
   });
   assert.equal(client.snapshot().capabilities?.assistant_composite_v1, true);
+  assert.equal(client.snapshot().sessions[0]?.stream_id, composite.stream_id);
 });
