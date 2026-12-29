@@ -519,7 +519,7 @@ function renderAttachmentHtml(attachment: RenderAttachment, index: number, pictu
   if (fileTypes.includes(mime) && /^[0-9a-f]{64}$/.test(key) && Number.isSafeInteger(fileSize) && fileSize > 0 && fileSize <= 25 * 1024 * 1024) {
     const name = String(attachment.filename || attachment.name || 'Attachment').split(/[\\/]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, '') || 'Attachment';
     const size = fileSize;
-    return `<div class="slot-chat-file-attachment"><a class="slot-chat-file-download" data-attachment-key="${escapeHtml(key)}" data-attachment-mime="${escapeHtml(mime)}"${Number.isSafeInteger(size) && size >= 0 ? ` data-attachment-size="${size}"` : ''} download="${escapeHtml(name)}" aria-disabled="true" tabindex="0">${escapeHtml(name)}</a> <span class="slot-chat-file-type">${escapeHtml(mime)}</span><span class="slot-chat-file-status" role="status">Loading file</span></div>`;
+    return `<div class="slot-chat-file-attachment"><a class="slot-chat-file-download" data-attachment-key="${escapeHtml(key)}" data-attachment-mime="${escapeHtml(mime)}"${Number.isSafeInteger(size) && size >= 0 ? ` data-attachment-size="${size}"` : ''} download="${escapeHtml(name)}" aria-disabled="true" tabindex="0">${escapeHtml(name)}</a> <span class="slot-chat-file-type">${escapeHtml(mime)}</span><span class="slot-chat-file-status" role="status"><i class="next-ring" role="img" aria-label="Loading file"></i></span></div>`;
   }
   if (mime !== 'image/jpeg' && mime !== 'image/png') {
     return `<span class="slot-chat-media-unsupported" data-attachment-mime="${escapeHtml(mime)}">${escapeHtml(attachment.name || 'Unsupported attachment')} · unavailable preview</span>`;
@@ -531,7 +531,7 @@ function renderAttachmentHtml(attachment: RenderAttachment, index: number, pictu
     : '';
   return `<button type="button" class="slot-chat-media-button"${pictureId ? ` data-next-picture="${escapeHtml(pictureId)}" aria-pressed="false"` : ''}${src ? ` data-viewer-src="${escapeHtml(src)}"` : ''}${key ? ` data-attachment-key="${escapeHtml(key)}"` : ''} data-attachment-mime="${escapeHtml(attachment.mime || '')}" aria-label="${escapeHtml(alt)}"${ratioStyle}>
     <img class="slot-chat-media-img"${src ? ` src="${escapeHtml(src)}"` : ' data-needs-blob="1"'} alt="${escapeHtml(alt)}" loading="lazy">
-    ${!src && key ? '<span class="slot-chat-media-loading">Loading image</span>' : ''}
+    ${!src && key ? '<span class="slot-chat-media-loading"><i class="next-ring" role="img" aria-label="Loading image"></i></span>' : ''}
   </button>`;
 }
 

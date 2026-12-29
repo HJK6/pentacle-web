@@ -9,7 +9,6 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const MEDIA_ERR_DECODE = 3;
 const MEDIA_ERR_SRC_NOT_SUPPORTED = 4;
 const STATUS_TEXT = {
-  loading: 'Loading video',
   unavailable: 'Not available',
   gone: 'No longer stored',
   unsupported: 'This browser cannot play this video. Save it to watch it.',
@@ -27,7 +26,8 @@ function createChatVideos({ fetchBlob, fetchImpl = (...args) => globalThis.fetch
   function setState(card, state) {
     if (state) card.dataset.videoState = state; else delete card.dataset.videoState;
     const status = card.querySelector('.slot-chat-video-status');
-    if (status) status.textContent = STATUS_TEXT[state] || '';
+    if (status && state === 'loading') status.innerHTML = '<i class="next-ring" role="img" aria-label="Loading video"></i>';
+    else if (status) status.textContent = STATUS_TEXT[state] || '';
   }
 
   function dropPlayer(card) {

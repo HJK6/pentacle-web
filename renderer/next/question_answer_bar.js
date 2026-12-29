@@ -1,6 +1,7 @@
 'use strict';
 
 const { icon, make } = require('./question_blocks');
+const { loadingRing } = require('./chat_status');
 const model = require('./question_card_model');
 const voice = require('./question_voice');
 const { mountFeedbackChoice } = require('./question_review');
@@ -12,7 +13,7 @@ const { mountFeedbackChoice } = require('./question_review');
 // drawn from the latest facts each time, and nothing read earlier is kept: the question as the page now has it
 // (`latest`, the mounted one once it has left the list), its source (`source`) and the board's date in the
 // latest listing (`changedAt`).
-const BUSY = { sending: 'Sending answer…', checking: 'Checking answer status…' };
+const BUSY = { sending: 'Sending answer', checking: 'Checking answer status' };
 
 function mountAnswerBar(api, host, item, { source = () => '', origin = 'address', changedAt, approvalReady = () => true, latest = () => item, openQuestion, done } = {}) {
   const { doc } = api;
@@ -174,7 +175,8 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     status.hidden = view !== 'status';
     receipt.hidden = view !== 'receipt';
     receiptWord.textContent = sent === 'feedback' ? 'Feedback sent' : 'Approved';
-    statusText.textContent = BUSY[phase] || 'Answer status could not be checked.';
+    if (BUSY[phase]) statusText.replaceChildren(loadingRing(doc, BUSY[phase]));
+    else statusText.textContent = 'Answer status could not be checked.';
     check.hidden = phase !== 'check_failed';
     notSent.hidden = phase !== 'not_sent';
     const changed = boardChanged();

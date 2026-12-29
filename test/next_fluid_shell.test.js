@@ -557,7 +557,7 @@ test('an earlier-messages request from before a chat switch cannot move the pane
   pending[0]({ ok: true, received: 500, nextBeforeDaemonSeq: 400 });
   await flush(); await flush();
   assert.equal(shown, 120, 'the old request does not reveal rows in the new pane');
-  assert.match(s.$('[data-pane=chat] .thread-inner').textContent, /Loading earlier messages/, 'the new request still shows its loading line');
+  assert.ok(s.$('[data-pane=chat] .thread-inner [aria-label="Loading earlier messages"] .next-ring'), 'the new request still shows its ring');
   pending[1]({ ok: true, received: 500, nextBeforeDaemonSeq: 400 });
   await flush(); await flush();
   assert.equal(shown, 168, 'the request the reader is waiting on reveals 48 more');

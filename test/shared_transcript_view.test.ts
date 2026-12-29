@@ -1032,7 +1032,7 @@ test('G1: server-keyed image attachments render a lazy blob placeholder', () => 
   assert.equal(media.dataset.attachmentKey, 'b'.repeat(64));
   assert.equal(media.dataset.attachmentMime, 'image/jpeg');
   assert.equal(img.getAttribute('data-needs-blob'), '1');
-  assert.ok(container.textContent?.includes('Loading image'), 'placeholder label rendered before fetch');
+  assert.ok(container.querySelector('.slot-chat-media-loading .next-ring[aria-label="Loading image"]'), 'the ring is there before the fetch');
 });
 
 function assistantItem(over: Record<string, unknown> = {}) {

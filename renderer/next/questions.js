@@ -1470,9 +1470,10 @@ function createQuestions(options = {}) {
       check.type = 'button';
       check.addEventListener('click', () => { void reconcileAfterUncertain(item); });
     }
-    if (current.phase === 'sending' && current.skipping) parent.appendChild(loadingRing(doc, 'Skipping…'));
-    else if (current.phase === 'sending' || current.phase === 'checking') {
-      element('div', 'next-question-pending', parent, current.phase === 'checking' ? 'Checking answer status…' : 'Sending answer…');
+    if (current.phase === 'sending' || current.phase === 'checking') {
+      const ring = loadingRing(doc, current.phase === 'checking' ? 'Checking answer status' : current.skipping ? 'Skipping' : 'Sending answer');
+      ring.classList.add('next-question-pending');
+      parent.appendChild(ring);
     }
     return current.phase === 'sent' || current.phase === 'answered' || current.phase === 'closed' || (inCard && ['sending', 'checking'].includes(current.phase));
   }

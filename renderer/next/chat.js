@@ -89,7 +89,7 @@ function withThreadSends(history, sends, latestAccepted = 0, waitingFor) {
   return rows.concat(confirmed);
 }
 
-const { decorateSendLines, decorateAgentRows } = require('./chat_status');
+const { decorateSendLines, decorateAgentRows, loadingRing } = require('./chat_status');
 const { linkAssistantNames } = require('./lane_links');
 const { promiseMarkers, withPromiseReceipts } = require('./promise_markers');
 const { FIRST_ROWS, PAGE_ROWS, PENTACLE_PER_STREAM_MAX_EVENTS, newTailRows, rowsFrom } = require('./chat_history');
@@ -419,7 +419,7 @@ function mountChat(host, conversation = {}) {
     composeLedger: (host, options) => mountLedgerComposer(host, { ...options, compose }),
     clear(message = '') {
       pending = null; paintedHistory = []; paintedSummary = null; paintedHue = null; paintedThread = null; clearQuestions();
-      host.textContent = message;
+      host.replaceChildren(message);
     },
     setScroll(control) { scroll = control; },
     ledger(thread, preservePlace = true, position = null) {
@@ -547,7 +547,7 @@ function createChatWindow({ source, actions, extras, env }) {
       return thread?.retryHistory && !thread.loadingOlder
         ? '<button type="button" class="next-history-earlier">Try again</button>' : '';
     }
-    return historyReads.loadingOlder(id) || thread?.loadingOlder ? '<div class="next-history-note" role="status">Loading earlier messages…</div>'
+    return historyReads.loadingOlder(id) || thread?.loadingOlder ? '<div class="next-history-note" role="status" aria-label="Loading earlier messages"><i class="next-ring" aria-hidden="true"></i></div>'
       : '<button type="button" class="next-history-earlier">Show earlier messages</button>';
   }
   // Measure real rows, not the thread's synthetic minimum height or its status line.
@@ -660,7 +660,7 @@ function createChatWindow({ source, actions, extras, env }) {
     }
     if (!id) {
       if (context.home) homeMarkers.clear();
-      chatFor(element).clear('Loading chat…');
+      chatFor(element).clear(loadingRing(element.ownerDocument, 'Loading chat'));
       return;
     }
     // Repainting would drop a selection the reader is still making.

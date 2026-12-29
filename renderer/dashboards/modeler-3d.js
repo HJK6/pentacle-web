@@ -26,7 +26,9 @@
     function setState(state, message) {
       shell.dataset.modelerState = state;
       container.dataset.boardState = state === 'loaded' ? 'ready' : state === 'loading' ? 'loading' : state === 'unavailable' ? 'unavailable' : 'error';
-      status.textContent = message; reload.textContent = state === 'blocked' ? 'Retry' : 'Reload';
+      if (state === 'loading') status.innerHTML = '<i class="next-ring" role="img" aria-label="Loading dashboard"></i>';
+      else status.textContent = message;
+      reload.textContent = state === 'blocked' ? 'Retry' : 'Reload';
       root.PentacleHarness?.emit?.('dashboard:state', { subsystem: 'dashboards', bug_ref: 'hosted_dashboards_registry', data: { state } });
     }
     function clearFrame() {
@@ -56,7 +58,7 @@
     }
     async function load() {
       if (refs.disposed) return;
-      clearFrame(); openError.hidden = true; setState('loading', 'Loading dashboard…');
+      clearFrame(); openError.hidden = true; setState('loading');
       const generation = refs.generation;
       const url = await admission(generation); if (!url) return;
       const frame = doc.createElement('iframe'); frame.title = `${name} viewer`;

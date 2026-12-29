@@ -738,7 +738,7 @@ test('the bar leaves when its question is answered elsewhere, and the set stays'
   assert.equal(w.ui.$('.design-board-title').textContent, 'Big board');
 });
 
-test('Not sent, Checking answer status and Check answer status show in the bar with the card\'s words', async t => {
+test('Not sent, the ring and Check answer status show in the bar as on the card', async t => {
   let release;
   const w = workspace(t, [reviewNotice('q1', ['s1', 's2'])], {
     cc: {
@@ -751,7 +751,8 @@ test('Not sent, Checking answer status and Check answer status show in the bar w
   w.bar('.design-answer-approve').click();
   await flush();
   assert.equal(w.bar('.design-answer-bar').dataset.view, 'status');
-  assert.equal(w.bar('.design-answer-status span').textContent, 'Checking answer status…');
+  assert.equal(w.bar('.design-answer-status').textContent, 'Check answer status', 'only the hidden button has words');
+  assert.ok(w.bar('.design-answer-status button').hidden); assert.ok(w.bar('.design-answer-status [aria-label="Checking answer status"] .next-ring'));
   release({ ok: true, questions: [{ question_id: 'q1', state: 'open' }] });
   await flush();
   assert.equal(w.bar('.design-answer-bar').dataset.view, 'rest');
