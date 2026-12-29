@@ -56,3 +56,36 @@ test('a summarized bubble keeps its top, its icon beside it and in view', { skip
     }
   }
 });
+
+test('short and scrolling transcripts share both composer edges without a reserved scrollbar',
+  { skip: !process.env.PENTACLE_TEST_REAL_CHROME }, async t => {
+    const { chromium } = require('playwright');
+    const { headlessChromeArgs } = require('./e2e/lib/chrome_launch.cjs');
+    const browser = await chromium.launch({ headless: true, args: headlessChromeArgs([], { playwright: true }) });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const chat = '<div class="thread"><div class="thread-inner">Message</div></div>'
+      + '<div class="composer-host"><div class="next-composer">Reply</div></div>';
+    await page.setContent('<style>' + css + '</style><div class="pane">' + chat + '</div>'
+      + '<section class="card chat-card thread-card"><div class="threads-detail">' + chat + '</div></section>');
+    for (const width of [768, 600, 599, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      for (const overflow of [false, true]) {
+        const edges = await page.evaluate(overflow => [...document.querySelectorAll('.thread')].map(thread => {
+          thread.style.cssText = 'flex:none;height:140px;scrollbar-width:none';
+          const inner = thread.querySelector('.thread-inner');
+          inner.style.height = overflow ? '500px' : '';
+          const box = inner.getBoundingClientRect();
+          const composer = thread.parentElement.querySelector('.next-composer').getBoundingClientRect();
+          thread.scrollTop = 40;
+          return { pane: thread.parentElement.className, left: box.left - composer.left, right: box.right - composer.right,
+            scroll: thread.scrollTop, width: box.width };
+        }), overflow);
+        for (const edge of edges) {
+          const where = width + 'px ' + JSON.stringify(edge);
+          assert.ok(edge.width > 0 && Math.abs(edge.left) <= 1 && Math.abs(edge.right) <= 1, where);
+          assert.equal(edge.scroll, overflow ? 40 : 0, where);
+        }
+      }
+    }
+  });

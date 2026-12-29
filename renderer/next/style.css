@@ -1258,8 +1258,11 @@ html[data-theme=light] :is(.threads-row,.threads-mark-wrap[data-hue],.next-chat-
 
 /* Align transcript and composer independently of the platform scrollbar gutter. */
 :is(.threads-list,.threads-switch) .threads-compose .next-composer {width:100%;margin:0}
+.pane, .thread-card > .threads-detail {container-type:inline-size}
+@media (max-width:599px) {
+  :is(.pane,.thread-card > .threads-detail):not(.thread-status-open) > .thread > .thread-inner {width:calc(100cqi - 32px)}
+}
 @media (min-width:600px) {
-  .pane, .thread-card > .threads-detail {container-type:inline-size}
   :is(.pane,.thread-card) .thread {padding-inline:0}
   :is(.pane,.thread-card) .thread-inner,
   .pane > .thread > .voice-host {width:calc(100cqi - 48px)}
