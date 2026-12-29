@@ -16,7 +16,7 @@ const SHOW = 'thread_ledger.thread.show', LIST = 'thread_ledger.thread.list', TI
 const flush = async () => { for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve)); };
 const refusal = (type, error_code) => ({ type: type + '.error', error_code, error: 'Private detail' });
 
-async function open(t, { fail = {}, select = true, show = wire.show, threads, slow = false } = {}) {
+async function open(t, { fail = {}, select = true, show = wire.show, threads, slow = false, initialList = wire.list } = {}) {
   const dom = new JSDOM('<div id="host"></div>', { pretendToBeVisual: true }), env = dom.window, doc = env.document;
   installSharedChatView(env);
   env.indexedDB = fakeIndexedDB();
@@ -24,7 +24,7 @@ async function open(t, { fail = {}, select = true, show = wire.show, threads, sl
   env.setTimeout = (fn, ms) => { timers.set(++timerId, { fn, ms }); return timerId; };
   env.clearTimeout = key => timers.delete(key);
   const reads = [], connectionState = { open: true, epoch: 1 };
-  let scope = { namespace }, list = wire.list;
+  let scope = { namespace }, list = initialList;
   let held = null;
   if (threads) list = { ...list, threads };
   const client = { _ws: {}, _socketGeneration: 1, async sendCommand(frame, prefix, options) {
@@ -38,7 +38,7 @@ async function open(t, { fail = {}, select = true, show = wire.show, threads, sl
   const rpc = createThreadRpc({ client, authority: { isCurrent: (_sender, value) => value === scope?.namespace } });
   const table = { 'thread-scope:get': { mode: 'invoke', handler: () => scope } };
   for (const method of Object.keys(rpc)) table['thread-ledger:' + method] = { mode: 'invoke', handler: rpc[method] };
-  const bridge = createWsBridge({ table, logger: { warn() {} }, authorizeScopedResponse: (_sender, method, args) => method === 'thread-scope:get' || args[0] === scope?.namespace });
+  const bridge = createWsBridge({ table, authorizeThreadOrigins: () => () => !!scope, logger: { warn() {} }, authorizeScopedResponse: (_sender, method, args) => method === 'thread-scope:get' || args[0] === scope?.namespace });
   const waiting = new Map(); let sequence = 0;
   const socket = { send(raw) { const { id, ok, result, error } = JSON.parse(raw); const entry = waiting.get(id); waiting.delete(id);
     if (ok) entry.resolve(result); else entry.reject(Object.assign(new Error(error.message), { code: error.code })); } };
@@ -57,12 +57,19 @@ async function open(t, { fail = {}, select = true, show = wire.show, threads, sl
   t.after(() => { control.destroy(); env.close(); });
   await flush();
   if (select) { host.querySelector('[aria-label="Open Existing"]').click(); await flush(); }
-  return { host, env, fail, reads, lost, revoked, bound, timedOut, mount, connection: connectionState,
+  return { host, env, fail, control, reads, lost, revoked, bound, timedOut, mount, connection: connectionState,
     hold(method) { held = { method, reads: [] }; }, release() { const { reads } = held; held = null; for (const fail of reads) fail(); },
     setShow(value) { show = value; },    setList(value) { list = value; }, setScope(value) { scope = value; },
     text: () => host.textContent, note: () => host.querySelector('.threads-stale:not([hidden])')?.textContent ?? null,
     title: () => host.querySelector('.next-chat-title')?.textContent,
     pauses: () => [...timers.values()].map(item => item.ms).filter(ms => ms >= 1000 && ms !== 30000), // Promise markers have their own 30 seconds.
+    async pass(ms) {
+      for (const [key, item] of [...timers]) {
+        item.ms -= ms;
+        if (item.ms <= 0 && timers.delete(key)) void item.fn();
+      }
+      await flush();
+    },
     async poll() { for (const [key, item] of [...timers]) if (timers.delete(key)) await item.fn(); await flush(); } };
 }
 const visible = s => {
@@ -264,3 +271,109 @@ test('a thread opened while the account check is slow opens when the answer come
   visible(s);
   assert.equal(s.lost.length, 0);
 });
+
+const supported = { ...wire.list, view: 'open_attention', thread_list_changes_v1: true };
+
+test('browse updates use the last accepted answer and retry a failed safety read promptly', async t => {
+  const s = await open(t, { select: false, initialList: supported });
+  await s.pass(59999);
+  assert.deepEqual(s.reads, [LIST]);
+  const renamed = { ...supported, threads: [{ ...supported.threads[0], title: 'Missed change' }] };
+  s.setList(renamed);
+  await s.pass(1);
+  assert.deepEqual(s.reads, [LIST, LIST]);
+  assert.match(s.text(), /Missed change/);
+  s.fail[LIST] = refusal(LIST, 'server_overloaded');
+  await s.pass(60000);
+  assert.match(s.text(), /Missed change/);
+  delete s.fail[LIST];
+  for (const support of [false, 'true', 1, undefined]) {
+    s.setList({ ...supported, thread_list_changes_v1: support });
+    const count = s.reads.length;
+    await s.pass(4999);
+    assert.equal(s.reads.length, count);
+    await s.pass(1);
+    assert.equal(s.reads.length, count + 1);
+  }
+  s.fail[LIST] = refusal(LIST, 'thread_ledger_unauthorized');
+  await s.pass(5000);
+  assert.doesNotMatch(s.text(), /Existing/);
+});
+
+test('browse updates pause while hidden, refresh on return and stop on disposal', async t => {
+  const { setHidden } = require('./helpers/fake_microphone');
+  const s = await open(t, { select: false, initialList: supported });
+  setHidden(s.env.document, true);
+  await s.pass(70000);
+  assert.deepEqual(s.reads, [LIST]);
+  setHidden(s.env.document, false);
+  s.env.dispatchEvent(new s.env.Event('focus'));
+  await s.pass(1000);
+  assert.deepEqual(s.reads, [LIST, LIST]);
+  s.control.destroy();
+  await s.pass(70000);
+  assert.deepEqual(s.reads, [LIST, LIST]);
+});
+
+test('browse updates downgrade immediately on a reconnect to an older service', async t => {
+  const s = await open(t, { select: false, initialList: supported });
+  assert.deepEqual(s.pauses(), [60000]);
+  s.setList({ ...wire.list, view: 'open_attention' });
+  s.control.listChanged();
+  await flush();
+  assert.deepEqual(s.pauses(), [5000]);
+  await s.pass(4999);
+  assert.deepEqual(s.reads, [LIST, LIST]);
+  await s.pass(1);
+  assert.deepEqual(s.reads, [LIST, LIST, LIST]);
+});
+
+test('browse updates cannot restore a retired scope from an outstanding answer', async t => {
+  const s = await open(t, { select: false, initialList: supported });
+  const gate = require('./helpers/fake_microphone').deferred();
+  s.setList(gate.promise);
+  s.control.listChanged();
+  await flush();
+  assert.deepEqual(s.reads, [LIST, LIST]);
+  s.control.listChanged();
+  s.mount.retireScope();
+  assert.doesNotMatch(s.text(), /Existing/);
+  gate.resolve(supported);
+  await s.pass(70000);
+  assert.doesNotMatch(s.text(), /Existing/);
+  assert.deepEqual(s.reads, [LIST, LIST]);
+});
+
+test('browse updates stop on selection and read once on Back', async t => {
+  const s = await open(t, { select: false, initialList: supported });
+  s.host.querySelector('[aria-label="Open Existing"]').click();
+  await flush();
+  s.control.listChanged();
+  await s.pass(60000);
+  assert.equal(s.reads.filter(type => type === LIST).length, 1);
+  s.host.querySelector('.threads-back').click();
+  await flush();
+  assert.equal(s.reads.filter(type => type === LIST).length, 2);
+  assert.deepEqual(s.pauses(), [60000]);
+});
+
+for (const hidden of [false, true]) {
+  test('browse updates honor an outstanding refusal while ' + (hidden ? 'hidden' : 'visible'), async t => {
+    const { deferred, setHidden } = require('./helpers/fake_microphone');
+    const s = await open(t, { select: false, initialList: supported });
+    const gate = deferred();
+    s.setList(gate.promise);
+    s.control.listChanged();
+    await flush();
+    assert.deepEqual(s.reads, [LIST, LIST]);
+    if (hidden) setHidden(s.env.document, true);
+    gate.reject(Object.assign(new Error('Thread scope unavailable'), { code: 'thread_unavailable' }));
+    await flush();
+    assert.doesNotMatch(s.text(), /Existing/);
+    s.timedOut.add('thread-ledger:list');
+    if (hidden) setHidden(s.env.document, false);
+    else s.control.listChanged();
+    await flush();
+    assert.doesNotMatch(s.text(), /Existing/);
+  });
+}

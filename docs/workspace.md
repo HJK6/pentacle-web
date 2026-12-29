@@ -183,6 +183,10 @@ daemon's restart grace hid the disconnect. A complete read with no events shows
 messages…** or **Reconnecting…**; when the retries are spent it offers
 **Retry**.
 
+The visible thread list refreshes on a change notice, when you return
+to the list and when Web reconnects. Web also checks once a minute for
+missed changes. With an older service, it checks every five seconds.
+
 Home displays a verified thread name and link with its publication, including
 on older pages and when filling a reconnect gap. An interrupted read or
 temporary disconnect leaves an existing name visible for the same reader.

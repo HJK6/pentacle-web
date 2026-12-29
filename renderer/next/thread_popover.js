@@ -69,10 +69,15 @@ function createThreadPopover(cc) {
     const { env, onReady, onClose } = options;
     const doc = popover.ownerDocument;
     const root = doc.createElement('div');
-    let disposed = false, control, mountCache;
+    let disposed = false, control, mountCache, listChangedWhileOpening = false;
     let host = popover;
     const current = () => !disposed && root.parentNode === host;
-    const handle = { destroy, refreshReview: () => control?.refreshReview?.(), moveTo(destination) {
+    function listChanged() {
+      if (!current() || !mountCache || mountCache !== cache) return;
+      if (control) control.listChanged();
+      else listChangedWhileOpening = true;
+    }
+    const handle = { destroy, listChanged, refreshReview: () => control?.refreshReview?.(), moveTo(destination) {
       host = destination;
       host.replaceChildren(root);
     }, recording() { return control?.recording?.(); }, cancelRecording() { return control?.cancelRecording?.(); }, invalidateFiling(id) { control?.invalidateFiling(id); }, getNamespace: () => boundary.current().scope };
@@ -141,6 +146,7 @@ function createThreadPopover(cc) {
     }).then(panel => {
       if (!current()) { panel.destroy(); return; }
       control = panel;
+      if (listChangedWhileOpening) control.listChanged();
       onReady?.();
     }).catch(unavailable);
     return handle;

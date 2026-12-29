@@ -4951,3 +4951,42 @@ test('ledger detail leaves out the model of a lead that no longer qualifies', as
   await eventually(() => s.hue() === 'cyan');
   assert.equal(s.headerMark().closest('header').querySelector('.next-chat-model').textContent, 'Twin');
 });
+
+test('browse updates combine bursts, follow a busy read and reset on daemon reconnect', async t => {
+  const { deferred, setHidden } = require('./helpers/fake_microphone');
+  const gate = deferred(), calls = [];
+  let supported = true;
+  const s = openShell(t, 1080, null, false, window => {
+    window.indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB();
+    Object.assign(window.cc, {
+      async threadScopeGet() { return { namespace: 'a'.repeat(64), connectionGeneration: '1' }; },
+      async threadList(scope, view, mode) {
+        const number = calls.push(mode);
+        if (number === 2) await gate.promise;
+        return { ...threadWire.list, view, thread_list_changes_v1: supported,
+          threads: [{ ...threadWire.list.threads[0], title: 'Revision ' + number }] };
+      },
+    });
+  });
+  const row = () => s.$('.popover .threads-row')?.textContent;
+  s.$('[aria-label=Threads]').click();
+  await eventually(() => row()?.includes('Revision 1'));
+  const announce = () => s.frame({ type: 'assistant.thread_origins.changed', stream_id: 'fixture:assistant', refresh_only: true });
+  for (let i = 0; i < 10; i++) announce();
+  await eventually(() => calls.length === 2);
+  for (let i = 0; i < 10; i++) announce();
+  await flush();
+  assert.equal(calls.length, 2);
+  gate.resolve();
+  await eventually(() => row()?.includes('Revision 3'));
+  assert.deepEqual(calls, [undefined, 'refresh', 'refresh']);
+  supported = false;
+  s.frame({ type: '__reconnect' });
+  await eventually(() => row()?.includes('Revision 4'));
+  setHidden(s.$('.popover').ownerDocument, true);
+  announce();
+  await flush();
+  assert.equal(calls.length, 4);
+  s.frame({ threadOriginsDenied: true });
+  assert.equal(s.$('.popover .threads-row'), null);
+});
