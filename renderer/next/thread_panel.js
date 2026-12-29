@@ -953,7 +953,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
         } });
       const selectedState = session.snapshot();
       const composerThread = selectedState.error && !selectedState.context ? { ...thread, title: 'Thread unavailable' } : thread;
-      if (lastShow && leadsByThread(lastShow)) await placeDraft(threadId, 'thread', shownLead(lastShow)?.stream_id);
+      const finished = lastShow?.state === 'finished' && selectionRecord && !selectionLocked && boundary.current().verified;
+      if (lastShow && (finished || leadsByThread(lastShow))) await placeDraft(threadId, 'thread', shownLead(lastShow)?.stream_id);
       const mounted = await conversation.composeLedger(hostNode, { thread: composerThread, outbox, draftQueue, actions, env, pictures: pagePictures(env, namespace, threadId), recorderOptions, confirmationReads, latestRead,
         leadChange: change ? currentChange : null, transcriptHost: addressedVoice,
         recordEnabled: selectionRecord, cc: media, mediaEnabled: selectionRecord && lastShow?.media_protocol === 'thread_media_v1',

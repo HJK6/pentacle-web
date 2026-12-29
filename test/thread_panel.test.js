@@ -2386,6 +2386,34 @@ test('a replaced check-in read cannot resurrect a delayed, closed or revoked rec
 
 const originalChat = { stream_id: 'fixture:alex', generation: 'first' };
 const newRecordLead = { ...wire.show, append_protocol: 'composite_v2', pending_protocol: 'composite_v2', append_target: null };
+test('a draft in a registered Chat finished elsewhere reopens that thread exactly once', async t => {
+  const { threadDraftKey, draftRecord, createAccountDrafts } = require('../renderer/next/draft_records');
+  const store = storeFixture(), words = 'Half written';
+  const service = lifecycleService({ ...wire.show, lead: originalChat, chat: originalChat, append_target: null });
+  let draft;
+  const mount = (host, options) => mountThreadPanel(host, { ...options, threadDrafts: {
+    take: () => [], sending: () => null, unsent: () => [],
+    open(namespace, id, kept) {
+      draft = Object.assign(draftRecord(createAccountDrafts(), threadDraftKey(id), options.env), kept);
+      return draft;
+    },
+  } });
+  const first = await recordPanel(t, { ...service, store, mount });
+  draft.text = words; draft.version++; draft.save(); await flush();
+  assert.equal(await first.box.readDraft(threadDraftKey(threadId)), words);
+  await first.close();
+  service.state = finished('elsewhere');
+  const page = await recordPanel(t, { ...service, store, mount });
+  assert.equal(page.input.value, words);
+  assert.equal(page.calls(appendV2).length, 0);
+  page.button('Send').click(); await flush(); await flush();
+  assert.equal(page.calls(appendV2).length, 1);
+  assert.equal(service.saved.length, 1);
+  assert.equal(service.saved[0].input, words);
+  assert.equal(service.saved[0].thread_id, threadId);
+  assert.deepEqual(service.saved[0].closed_decision, reopens('elsewhere'));
+});
+
 async function priorChatStore(t) {
   const page = await recordPanel(t, { show: () => ({ ...wire.show, lead: originalChat, chat: originalChat, append_target: null }) });
   assert.equal(page.input, null);
