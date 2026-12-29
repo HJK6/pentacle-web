@@ -18,9 +18,6 @@
 //   // mic.useStreamHost derives http://<chatStream URL hostname>:7780.
 //   // autoSpawn is compatibility-only; public main probes, never starts a server.
 // wakeWord: 'Computer', // no built-in default; optional mic display text
-// machineStats: {}, // accepted compatibility key, ignored; daemon hosts.stats frames (hosts payload) supply cards
-// artifactDirs: ['/path/to/artifacts'], // default: <working directory>/test/artifacts
-// repoRoots: [], // default: no additional artifact repository roots
 // hosts: { workstation: { host: 'host.example', user: 'operator', port: 22, tmux: 'tmux' } },
 //   // default hosts: {}; port 22, user local OS username, tmux top-level tmux
 // remote: { host: 'host.example', user: 'operator', port: 22, tmux: 'tmux' },
@@ -34,57 +31,8 @@
 // peers: [{ id: 'workstation', host: 'host.example', user: 'operator', port: 22, tmux: 'tmux' }], // default []
 // Runtime-only get-config fields: hostIds, isClient, hostname, platform,
 // configError and configWarnings are derived by main; do not set them here.
-// agents.<provider>: label defaults to provider label; startupMessage is absent;
-// startupDelayMs defaults to 1500. Optional startupMessage sends text after spawn.
-// appId and dark are retained compatibility inputs; public main does not apply them.
 module.exports = {
   "appName": "Pentacle",
-  "appId": "com.pentacle.app",
-  "agents": {
-    "claude": {
-      "label": "Claude"
-    },
-    "codex": {
-      "label": "Codex"
-    }
-  },
-  "dark": {
-    "bg": "#0c1310",
-    "bg2": "#121e18",
-    "bg3": "#1a2b22",
-    "fg": "#b5ccba",
-    "fgDim": "#4d6e56",
-    "blue": "#3fb950",
-    "green": "#56d364",
-    "red": "#f47067",
-    "yellow": "#d4a72c",
-    "purple": "#a78bfa",
-    "cyan": "#2dd4bf",
-    "border": "#1e3928"
-  },
-  "terminal": {
-    "background": "#0c1310",
-    "foreground": "#b5ccba",
-    "cursor": "#3fb950",
-    "cursorAccent": "#0c1310",
-    "selectionBackground": "#1e4d2b",
-    "black": "#0c1310",
-    "red": "#f47067",
-    "green": "#3fb950",
-    "yellow": "#d4a72c",
-    "blue": "#58a6ff",
-    "magenta": "#a78bfa",
-    "cyan": "#2dd4bf",
-    "white": "#b5ccba",
-    "brightBlack": "#4d6e56",
-    "brightRed": "#f47067",
-    "brightGreen": "#56d364",
-    "brightYellow": "#e0af68",
-    "brightBlue": "#79c0ff",
-    "brightMagenta": "#b8a0fa",
-    "brightCyan": "#56d4c4",
-    "brightWhite": "#d6e8da"
-  },
   "features": {
     "mic": false, // default false; requires an independently installed, running mic endpoint
     "showTurnDuration": false // default false; timing annotations in Chat

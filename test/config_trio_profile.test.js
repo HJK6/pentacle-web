@@ -21,7 +21,7 @@ function writeGenericProfile(t) {
   const file = path.join(dir, 'web.profile.js');
   fs.writeFileSync(file, `'use strict';
 module.exports = {
-  appName: 'Pentacle', appId: 'com.pentacle.web',
+  appName: 'Pentacle',
   features: { mic: false, usage: true, chatUi: true },
   hosts: { builder: { host: 'builder.example', user: 'op', port: 22 }, desk: { host: 'desk.example', user: 'op', port: 22 } },
   chatStream: {

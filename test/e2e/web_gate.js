@@ -330,7 +330,6 @@ function writeProfile(scratch, daemonPort, catalog = null, singleHost = false) {
     tmux: 'tmux',
     // Contrast scenarios exercise real machine glyphs, which require multiple hosts.
     hosts: singleHost ? { local: { kind: 'local' } } : { local: { kind: 'local' }, local2: { kind: 'local' } },
-    agents: {},
     chatStream: {
       url: `ws://127.0.0.1:${daemonPort}`,
       localHost: 'local',

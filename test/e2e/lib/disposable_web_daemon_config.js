@@ -35,8 +35,6 @@ module.exports = {
     hostMap: { local: 'mock-host' } },
   hostNames: { 'mock-host': 'Mock Host' },
   hostColors: { 'mock-host': 'green' },
-  machineStats: { ...(base.machineStats || {}), hostIds: ['mock-host'],
-    currentHostId: 'mock-host', hosts: { 'mock-host': {} } },
 };
 `;
   fs.writeFileSync(configFile, body, { encoding: 'utf8', mode: 0o600 });

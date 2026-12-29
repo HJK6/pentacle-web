@@ -100,7 +100,6 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | `mic.autoSpawn` | Boolean; legacy compatibility input | Does not configure the web host's explicit microphone recovery action. |
 | `mic.startCommand` | Object; absent | Optional host-owned recovery command: absolute `file` path and string-array `args`. Requires `features.mic` and local mic mode (`useStreamHost` false). The host runs it only on a recovery request, with a 75-second timeout and readiness proof; it is stripped from browser configuration. |
 | `wakeWord` | String; absent | Display hint for compatible clients. The service owns wake detection. |
-| `machineStats` | Object; absent, ignored | Accepted compatibility key for old overlays. No fields in this object configure web stats. |
 
 The [optional microphone service](https://github.com/HJK6/pentacle/blob/main/mic-server/README.md) runs separately.
 Keep `features.mic: false` until the intended service is ready.
@@ -128,12 +127,6 @@ characters. See [limits health contract](https://github.com/HJK6/pentacle/blob/m
 | Key | Type and default | Effect |
 | --- | --- | --- |
 | `appName` | String; example `Pentacle` | Browser document title. Keep it present in a custom overlay. |
-| `appId` | String; example `com.pentacle.app` | Accepted compatibility metadata; no web runtime effect. |
-| `agents` | Object keyed by provider; example claude/codex labels | Provider menu labels and optional initial text. Each entry accepts `label` (provider label), `startupMessage` (absent), `startupDelayMs` (1500). A configured startupMessage is sent after a new session attaches. |
-| `dark` | Theme object; bundled example | Retained theme input, backfilled as an object when missing. Public renderer appearance is controlled by Settings/CSS; this object does not override its palette. |
-| `terminal` | Xterm theme object; bundled example | Terminal colours. Recognized fields: background, foreground, cursor, cursorAccent, selectionBackground; black/red/green/yellow/blue/magenta/cyan/white and their bright-prefixed counterparts. Exact bundled hex defaults are in the example. Missing objects are backfilled; partial objects are not deep-merged. |
-| `artifactDirs` | String array; absent | Accepted compatibility key; no artifact-directory scanner is wired into the web host. |
-| `repoRoots` | String array; absent | Accepted compatibility key; no repository artifact scanner is wired into the web host. |
 
 The Web host uses `hosts`, `remote`, `peers`, `tmux` and `localWsl` through
 `main/execution_host.js`. Set host routing in the private profile. The host
