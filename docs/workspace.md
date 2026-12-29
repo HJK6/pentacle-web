@@ -160,6 +160,11 @@ The shared transcript and ordinary Web send behavior are unchanged.
 
 ### Chat history and message formatting
 
+After a merge, the surviving chat shows earlier messages from the other chat
+in time order, including those reached by loading older history. These rows
+are read-only. They appear only while the thread supplies their full text.
+The composer continues to send to the live chat.
+
 The Assistant and the chats in the cards actually on screen are the store's
 focused streams, so traffic in other chats cannot evict their messages. A pane
 that is closed, covered by a full-screen card or squeezed off the stage is

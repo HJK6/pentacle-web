@@ -129,7 +129,7 @@ function withHomeExchanges(detail, entries) {
   const receipts = new Set(native.filter(item => String(item.id).startsWith('thread-receipt:')).map(item => item.messageId));
   const bySource = new Map();
   for (const row of entries) {
-    if (row.kind === 'reply' && receipts.has('publication:' + row.subjectId)) continue;
+    if (row.subjectKind === 'publication' && receipts.has('publication:' + row.subjectId)) continue;
     bySource.set(threadChatEntryKey(row), row);
   }
   const rows = [...bySource.values()];
