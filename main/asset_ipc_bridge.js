@@ -16,7 +16,7 @@ function errorReply(error, normalizeError) {
   return reply;
 }
 
-function registerAssetIpcHandlers(ipcMain, chatStreamClient, normalizeError = defaultNormalizeError, assetPopouts = null) {
+function registerAssetIpcHandlers(ipcMain, chatStreamClient, normalizeError = defaultNormalizeError) {
   ipcMain.handle('chat-stream:asset-list', async (_, args) => {
     try {
       const reply = await chatStreamClient.assetList(args || null);
@@ -54,26 +54,6 @@ function registerAssetIpcHandlers(ipcMain, chatStreamClient, normalizeError = de
       }
     });
   }
-  ipcMain.handle('chat-stream:asset-pop-out', async (_, args) => {
-    try {
-      if (!assetPopouts || typeof assetPopouts.open !== 'function') {
-        return { ok: false, error: 'asset pop-out unavailable' };
-      }
-      return assetPopouts.open(args || {});
-    } catch (error) {
-      return { ok: false, error: normalizeError(error) };
-    }
-  });
-  ipcMain.handle('chat-stream:asset-dock', async (_, args) => {
-    try {
-      if (!assetPopouts || typeof assetPopouts.dock !== 'function') {
-        return { ok: false, error: 'asset dock unavailable' };
-      }
-      return assetPopouts.dock(args || {});
-    } catch (error) {
-      return { ok: false, error: normalizeError(error) };
-    }
-  });
 }
 
 module.exports = {

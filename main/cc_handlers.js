@@ -53,15 +53,7 @@ const PUSH_EVENTS = [
   'assign-slot',
   'action',
   'chat-stream:frame',
-  'asset-popout:init',
-  'asset:dock',
-  'chat:popout-dock',
 ];
-
-const UNIMPLEMENTED = {
-  'chat-stream:chat-pop-out': 'no handler on either transport; web popout (window.open) deferred to the web-mode popout follow-up spec',
-  'chat-stream:chat-dock': 'no handler on either transport; paired with chat-pop-out, deferred to the web-mode popout follow-up spec',
-};
 
 // Handlers with no `window.cc` caller. `dashboard:list` is the board-discovery
 // channel the renderer does not consume yet.
@@ -142,7 +134,6 @@ function classifyLaneShowError(error) {
 function createCcHandlers({
   CONFIG,
   chatStreamClient,
-  assetPopouts = null,
   harness = process.env.PENTACLE_HARNESS === '1',
   terminalOptions = undefined,
   startMicServer = null,
@@ -459,7 +450,7 @@ function createCcHandlers({
     }
     target.handle('chat-stream:fetch-blob', (_event, blobSha) => fetchBlobReply(chatStreamClient, blobSha));
 
-    registerAssetIpcHandlers(target, chatStreamClient, normalizeChatStreamError, assetPopouts);
+    registerAssetIpcHandlers(target, chatStreamClient, normalizeChatStreamError);
     registerScheduleIpcHandlers(target, chatStreamClient, normalizeChatStreamError);
     registerNotificationIpcHandlers(target, chatStreamClient, normalizeChatStreamError);
 
@@ -528,7 +519,6 @@ module.exports = {
   createCollector,
   WEB_LOCAL,
   WEB_UNSUPPORTED,
-  UNIMPLEMENTED,
   UNCALLED,
   PUSH_EVENTS,
   safeString,

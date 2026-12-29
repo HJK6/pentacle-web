@@ -55,7 +55,7 @@ function journey(reply) {
     },
     fire() {}, on() {},
   };
-  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, chatPopoutContext: null, reload() {} });
+  const cc = buildCc(transport, { clipboard: { writeText() {}, readText: () => '' }, reload() {} });
   const sent = [];
   const spawn = async (request) => {
     const pending = cc.chatSpawnV2(request);
