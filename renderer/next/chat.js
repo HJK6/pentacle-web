@@ -673,7 +673,8 @@ function createChatWindow({ source, actions, extras, env }) {
       const settled = latest?.id === pane.tail && latest?.text === pane.tailText;
       const marked = pane.heldTop === scroller.scrollTop;
       if (settled && (marked || summaryChanged)) pane.pinned = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
-      else if (!settled && marked) { pane.pinned = atLatest(scroller); pane.heldTop = null; }
+      // A new message ends the refresh hold even if a scroll event is still pending.
+      else if (!settled && pane.heldTop !== null) { pane.pinned = atLatest(scroller); pane.heldTop = null; }
     }
     const stick = !element.dataset.rendered || pane.pinned;
     if (!flushOrigins && pane.holding && !stick) return;
