@@ -406,8 +406,12 @@ function renderMarkdownBlocksHtml(
 // as before. The REMAINING prose lines (incl. their blank separators) are
 // buffered and rendered through the shared markdown parser, so `## Done`,
 // `**bold**`, lists, fenced code, etc. render formatted instead of literally.
-function shouldShowTurnDuration(options: TranscriptRenderOptions = {}): boolean {
-  return options.showTurnDuration === true;
+// Only structured summaries with an elapsed time belong in the default view.
+// The legacy render option also controls raw dividers and inline terminal text.
+function shouldShowTurnDuration(options: TranscriptRenderOptions, item?: PentacleTranscriptItem): boolean {
+  if (options.showTurnDuration !== undefined) return options.showTurnDuration === true;
+  return item?.displayRule === 'activity:turn-summary'
+    && /^Worked for (?:\d+m(?: \d+s)?|\d+s)(?: · \d+ msgs)?$/.test(item.text);
 }
 
 function renderAssistantTextParts(parts: WebTranscriptTextPart[], localFiles: LocalFileLinkContext | null = null, context?: string): string {
@@ -900,7 +904,7 @@ function renderTranscriptItemBodyHtml(
     return `<article class="slot-chat-row is-user${rowClass}" aria-label="User message" data-copy-kind="message">${attachments}${item.text.trim() ? `<div class="slot-chat-user-bubble">${renderAnswerBody(item.text, item.timestamp)}</div>${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}` : voiceAnswersCount}${voiceCaption}${status}${voiceAnswersStatus}${activityStatus}</article>`;
   }
   if (rule === 'terminal:divider' || rule === 'activity:turn-summary') {
-    if (!shouldShowTurnDuration(options)) return '';
+    if (!shouldShowTurnDuration(options, item)) return '';
     return `<div class="slot-chat-terminal-divider${rule === 'activity:turn-summary' ? ' slot-chat-activity' : ''}" role="separator"><span></span><b>${escapeHtml(item.text)}</b><span></span></div>`;
   }
   if (rule === 'system:handoff') {
@@ -1097,6 +1101,7 @@ export function renderTranscriptTimelineHtml(
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index];
     const { item, display } = row;
+    if (item.displayRule === 'activity:turn-summary' && !shouldShowTurnDuration(options, item)) continue;
     const time = Date.parse(item.timestamp || '');
     if (Number.isFinite(time) && Number.isFinite(lastTime) && time - lastTime >= 5 * 60 * 1000) {
       flushTurn();

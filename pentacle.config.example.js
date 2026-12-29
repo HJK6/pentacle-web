@@ -18,9 +18,7 @@
 //   // mic.useStreamHost derives http://<chatStream URL hostname>:7780.
 //   // autoSpawn is compatibility-only; public main probes, never starts a server.
 // wakeWord: 'Computer', // no built-in default; optional mic display text
-// machineStats: {}, // accepted compatibility key, ignored; daemon hosts.stats frames (hosts payload) supply cards
-// artifactDirs: ['/path/to/artifacts'], // default: <working directory>/test/artifacts
-// repoRoots: [], // default: no additional artifact repository roots
+// The daemon supplies machine statistics in hosts.stats frames.
 // hosts: { workstation: { host: 'host.example', user: 'operator', port: 22, tmux: 'tmux' } },
 //   // default hosts: {}; port 22, user local OS username, tmux top-level tmux
 // remote: { host: 'host.example', user: 'operator', port: 22, tmux: 'tmux' },
@@ -35,9 +33,7 @@
 // peers: [{ id: 'workstation', host: 'host.example', user: 'operator', port: 22, tmux: 'tmux' }], // default []
 // Runtime-only get-config fields: hostIds, isClient, hostname, platform,
 // configError and configWarnings are derived by main; do not set them here.
-// agents.<provider>: label defaults to provider label; startupMessage is absent;
-// startupDelayMs defaults to 1500. Optional startupMessage sends text after spawn.
-// appId and dark are retained compatibility inputs; public main does not apply them.
+// Keep appId, agents and theme data for compatibility with existing profiles.
 module.exports = {
   "appName": "Pentacle",
   "appId": "com.pentacle.app",
@@ -87,14 +83,8 @@ module.exports = {
     "brightWhite": "#d6e8da"
   },
   "features": {
-    "defaultChatView": true, // default true: new sessions open in Chat; false opens Terminal
-    "chatFirstStyle": false, // default false; optional chat-first look (reload after changing)
-    "inputBar": true, // compatibility-only, currently unused
-    "dashboards": false, // default false; optional dashboard adapters
-    "mic": false, // default false; requires an independently installed, running mic endpoint
-    "sourceTags": false, // default false; session host tags
-    "showTurnDuration": false, // default false; timing annotations in Chat
-    "rawTmux": false // compatibility-only, currently unused
+    "dashboards": false, // optional dashboard adapters
+    "mic": false // requires an independently installed, running mic endpoint
   },
   "chatStream": {
     // hostMap: { local: 'laptop', remote: 'workstation' }, // default {}; exact routing aliases
