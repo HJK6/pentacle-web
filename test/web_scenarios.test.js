@@ -44,3 +44,56 @@ test('wrap proof reports a layout that never settles within the deadline', async
   await assert.rejects(waitForWrapLayout({ session, cdp: { sleep: () => new Promise(resolve => setImmediate(resolve)) },
     timeoutMs: 1 }, '.thread', 390, 844), /timed out waiting for .*390.*844/);
 });
+
+const { installLinkedChatFixture } = require('./e2e/lib/next_linked_chat');
+
+function linkedPage({ connected = 0, listed = 0, rendered = 0, hidden = false, list = false } = {}) {
+  let now = 0;
+  const events = [];
+  class Socket {
+    static OPEN = 1;
+    get readyState() { return Number(now >= connected); }
+    dispatchEvent({ data }) {
+      if (now < connected || now < listed) throw new Error('premature fixture notice');
+      events.push(JSON.parse(data).args[0].notification.state);
+    }
+  }
+  const window = { WebSocket: Socket, PentacleChatStore: { getState: () => ({
+    sessions: [{ stream_id: now >= listed ? 'local:target' : 'local:other' }],
+  }) } };
+  const heading = { closest: () => hidden, click: () => events.push('click') };
+  const document = { querySelector(selector) {
+    if (list && selector.includes('next-question-row-browser-fixture-chat-1') && now >= 50)
+      return { click: () => events.push('row') };
+    if (selector.includes('next-question-heading-browser-fixture-chat-1') && now >= rendered) return heading;
+    return null;
+  } };
+  const { runInNewContext } = require('node:vm');
+  runInNewContext('(' + installLinkedChatFixture.toString() + ')()', {
+    window, document, URL, MessageEvent, location: { href: 'https://fixture.invalid' },
+    performance: { now: () => now }, setTimeout(fn, ms) { now += ms; fn(); },
+  });
+  new window.WebSocket('/cc');
+  return { open: async () => window.__fixtureOpenLinkedChat('local:target', true), events };
+}
+
+test('the linked chat waits for its socket, target and heading without repeating the question or click', async () => {
+  for (const delay of [{}, { connected: 50 }, { listed: 100 }, { rendered: 200 }, { list: true, rendered: 200 }]) {
+    const page = linkedPage(delay);
+    assert.equal(await page.open(), true);
+    assert.deepEqual(page.events, delay.list ? ['open', 'row', 'click', 'closed'] : ['open', 'click', 'closed']);
+  }
+});
+
+test('a missing linked chat prerequisite reports which one and never clicks', async () => {
+  for (const [state, reason, events] of [
+    [{ connected: Infinity }, /socket/, []],
+    [{ listed: Infinity }, /inventory/, []],
+    [{ rendered: Infinity }, /heading/, ['open', 'closed']],
+    [{ hidden: true }, /hidden/, ['open', 'closed']],
+  ]) {
+    const page = linkedPage(state);
+    await assert.rejects(page.open(), reason);
+    assert.deepEqual(page.events, events);
+  }
+});

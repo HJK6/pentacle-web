@@ -14,17 +14,27 @@ function installLinkedChatFixture() {
       return next;
     },
   });
-  window.__fixtureOpenLinkedChat = (streamId, visible = false) => {
-    if (!socket || socket.readyState !== Native.OPEN) throw new Error('fixture chat socket unavailable');
-    const session = window.PentacleChatStore.getState().sessions.find(row => row.stream_id === streamId);
-    if (!session) throw new Error('fixture chat is not in the authorized inventory: ' + streamId);
+  window.__fixtureOpenLinkedChat = async (streamId, visible = false) => {
+    // The socket and the inventory can recover on different turns after restart.
+    // Wait for prerequisites only. Never repeat the notification or the click.
+    const deadline = performance.now() + 3000;
+    const wait = reason => {
+      if (performance.now() >= deadline) throw new Error('linked chat timeout: ' + reason);
+      return new Promise(resolve => setTimeout(resolve, 50));
+    };
+    while (true) {
+      if (socket?.readyState !== Native.OPEN) await wait('socket');
+      else if (!window.PentacleChatStore?.getState().sessions?.some(row => row.stream_id === streamId)) await wait('inventory');
+      else break;
+    }
+    const source = socket;
     const id = `browser-fixture-chat-${++sequence}`;
     const question = { question_id: id, title: 'Fixture chat link', body: 'Choose one.',
       producer_stream_id: streamId, spec_id: null, state: 'open', response_mode: 'single_choice',
       options: [{ label: 'Yes', value: 'yes' }] };
     const notice = { notification_id: id + '-notice', producer: 'agent_question.v1',
       state: 'open', title: question.title, answer_to_stream_id: streamId, question };
-    const emit = notification => socket.dispatchEvent(new MessageEvent('message', {
+    const emit = notification => source.dispatchEvent(new MessageEvent('message', {
       data: JSON.stringify({ event: 'chat-stream:frame', args: [{ type: 'notification', notification }], fixture: true }),
     }));
     emit(notice);
@@ -33,13 +43,19 @@ function installLinkedChatFixture() {
         document.querySelector('.rail [aria-label^="Questions"]').click();
       }
       const heading = () => document.querySelector(`[data-testid="next-question-heading-${id}"]`);
-      if (!heading()) {
-        document.querySelector('.questions-face .nq-back')?.click();
-        document.querySelector(`[data-testid="next-question-row-${id}"]`)?.click();
+      if (!heading()) document.querySelector('.questions-face .nq-back')?.click();
+      let selected = false;
+      for (;;) {
+        if (socket !== source || source.readyState !== Native.OPEN) throw new Error('linked chat lost socket');
+        const link = heading();
+        if (link && (!visible || !link.closest('[hidden]'))) {
+          link.click();
+          break;
+        }
+        const row = !selected && !link && document.querySelector(`[data-testid="next-question-row-${id}"]`);
+        if (row) { selected = true; row.click(); continue; }
+        await wait(link ? 'hidden' : 'heading');
       }
-      if (!heading()) throw new Error('fixture Questions heading unavailable: ' + streamId);
-      if (visible && heading().closest('[hidden]')) throw new Error('question heading is hidden');
-      heading().click();
     } finally {
       emit({ ...notice, state: 'closed', question: { ...question, state: 'closed' } });
     }
