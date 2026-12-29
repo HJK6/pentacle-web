@@ -13,7 +13,7 @@ const { createInterface } = require('node:readline');
 const WebSocket = require('ws');
 const { sourceCommit } = require('../lib/web_source.cjs');
 
-test('standalone --config uses the private token profile for local Threads pairing', { timeout: 15000 }, async t => {
+test('standalone --config opens local Threads after login and recovers only proven legacy drafts', { timeout: 15000 }, async t => {
   const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'web-pair-'));
   const write = (name, content) => {
     const file = path.join(root, name);
@@ -35,9 +35,13 @@ test('standalone --config uses the private token profile for local Threads pairi
   // operator and the foreground console are supplied by this child fixture.
   const preload = write('fixture.cjs', `
     const daemon = require(${JSON.stringify(require.resolve('../main/chat_stream_client'))});
-    const operator = Object.freeze({ identity: 'a'.repeat(64) });
+    let operator = Object.freeze({ identity: 'a'.repeat(64) });
     daemon.init = daemon.destroy = () => {};
     daemon.localThreadOperator = () => operator;
+    daemon.requestStreamEvents = async args => {
+      if (args.dropOperator) operator = null;
+      return { ok: true, ...(args.includeThreadOrigins && { originEvents: ['private origin'] }) };
+    };
     process.stdin.isTTY = process.stdout.isTTY = true;
   `);
   const credential = write('credential', 'fixture-daemon');
@@ -96,25 +100,46 @@ test('standalone --config uses the private token profile for local Threads pairi
       return frame.result;
     }
   }
+  const binding = path.join(root, 'thread-local-browser.v1.json');
+  const history = 'chat-stream:request-stream-events';
+  const options = { includeThreadOrigins: true, atomicThreadOrigins: true };
+  assert.equal((await call(history, options)).originEvents, undefined);
+  const first = await call('thread-scope:get');
+  assert.match(first?.namespace || '', /^[a-f0-9]{64}$/);
+  assert.deepEqual((await call(history, options)).originEvents, ['private origin']);
+  assert.equal(fs.existsSync(binding), false);
+  const url = origin.replace('http:', 'ws:') + '/cc';
+  for (const options of [{ origin }, { origin: 'http://example.test', headers }]) {
+    const refused = new WebSocket(url, options);
+    await once(refused, 'error');
+  }
+  socket.terminate();
+  socket = new WebSocket(url, { origin, headers: { ...headers, 'x-forwarded-for': '127.0.0.1' } });
+  await once(socket, 'open');
+  assert.equal(await call('thread-scope:get'), null);
+  socket.terminate();
   const key = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const publicKey = key.publicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
-  async function prove(enroll) {
-    const issued = await call('thread-pair:challenge');
-    assert.equal(issued?.enroll, enroll);
-    const transcript = JSON.stringify(['pentacle-thread-pair-v1', origin, issued.challenge, publicKey]);
-    const signature = crypto.sign('sha256', Buffer.from(transcript), {
-      key: key.privateKey, dsaEncoding: 'ieee-p1363',
-    });
-    return call('thread-pair:prove', publicKey, signature.toString('base64url'), enroll);
-  }
-  const request = await prove(true);
-  assert.match(request.id, /^[A-F0-9]{32}$/);
-  assert.equal(await call('thread-scope:get'), null);
-  const confirmed = waitFor('[web] Threads paired');
-  host.stdin.write('pair ' + request.id + '\n');
-  await confirmed;
-  assert.deepEqual(await prove(false), { paired: true });
-  assert.match((await call('thread-scope:get')).namespace, /^[a-f0-9]{64}$/);
-  const binding = fs.statSync(path.join(root, 'thread-local-browser.v1.json'));
-  assert.equal(binding.mode & 0o777, 0o600);
+  const old = require('./helpers/legacy_thread_binding').legacyBinding(profile, origin, { identity: 'a'.repeat(64) }, publicKey);
+  socket = new WebSocket(url, { origin, headers });
+  await once(socket, 'open');
+  const issued = await call('thread-pair:challenge');
+  assert.equal(issued.enroll, false);
+  const transcript = JSON.stringify(['pentacle-thread-pair-v1', origin, issued.challenge, publicKey]);
+  const signature = crypto.sign('sha256', Buffer.from(transcript), { key: key.privateKey, dsaEncoding: 'ieee-p1363' });
+  assert.deepEqual(await call('thread-pair:prove', publicKey, signature.toString('base64url'), false), { paired: true });
+  assert.deepEqual(await call('thread-scope:get'), { namespace: old.namespace });
+  const closed = once(socket, 'close');
+  host.stdin.write('unpair\n');
+  assert.equal((await closed)[0], 4003);
+  assert.equal(fs.existsSync(binding), false);
+  socket = new WebSocket(url, { origin, headers });
+  await once(socket, 'open');
+  assert.deepEqual(await call('thread-scope:get'), first);
+  const lost = once(socket, 'close');
+  const received = [];
+  socket.on('message', frame => received.push(String(frame)));
+  socket.send(JSON.stringify({ id: ++seq, method: history, args: [{ ...options, dropOperator: true }] }));
+  assert.equal((await lost)[0], 1012);
+  assert.equal(received.some(frame => frame.includes('private origin')), false);
 });

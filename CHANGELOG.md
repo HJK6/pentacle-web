@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Every browser signed in to local Web now has Threads. Previously paired browsers keep their drafts. `unpair` retires only the old draft binding. To withdraw access, change the Web login secret and restart Web.
 - Open Threads from any trusted device signed in to the configured Web operator account through Tailscale Serve. Each browser keeps its own drafts.
 - Open the current Pentacle workspace at the root URL, with existing links, chat recovery, Questions, lanes, reports, Design and terminal access. The standalone Node host now uses a private configuration file and separate sign-in and daemon credentials.
 - An open thread stays on screen when a read fails. A quiet note appears and the thread is read again by itself. Only a refusal, a removed or a combined thread empties it.

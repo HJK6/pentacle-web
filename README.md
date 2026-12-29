@@ -96,48 +96,40 @@ before sharing a browser. Removing access cannot recall local copies.
 
 ## Local Threads
 
-Use the [local setup](#start-a-local-host) on a private account with a trusted
-browser profile. Start Web in a foreground terminal on the machine itself.
-Open **Threads** at the printed `http://127.0.0.1:<port>` address. Enter
-`pair` followed by the entire 32-character ID from that browser in the Web
-terminal. Only confirm an ID you can see in your own browser. It expires in
-two minutes. Once the terminal says `[web] Threads paired`, reopen **Threads**.
-If **New thread** is unavailable, check the operator connection and the existing
-[thread settings](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md).
+Start Web with the [local setup](#start-a-local-host). Open the configured
+`http://127.0.0.1:<port>` address and sign in with the Web login secret.
+Choose **Threads**. No terminal confirmation is needed, including after
+an update. A second signed-in browser can read and change the same threads,
+use ordinary chat, open linked files and work in available terminals.
+Each browser profile keeps its own drafts.
 
-The browser stores a non-exportable signing key in IndexedDB. Web saves a
-single public binding and random draft namespace beside the private profile.
-Each new connection proves possession again. A background Web host may reuse
-the binding. Run it in the foreground for initial pairing or removal. Agent
-sessions, terminal multiplexers, remote shells and browser terminals cannot
-confirm a pairing. The Web host then says so in its output when you open
-**Threads**. Stop it and start it in a terminal window on the machine itself.
-A paired browser keeps working with a host that runs in tmux. Avoid terminal sharing and remote desktop access.
+Use a private account and trusted browser profile. Local Threads requires
+a direct connection to `127.0.0.1` with the exact Web origin, a private
+profile outside the app and a current v2 operator credential for the local
+daemon at `ws://127.0.0.1:<port>`. If Threads is unavailable, check those
+settings and the connection to the daemon. If **New thread** is unavailable,
+check the [thread settings](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md).
 
-To change browsers, finish any pending drafts, then type `unpair` in the
-local Web terminal. This closes the paired connections. Reload Web before
-pairing again. The next pairing uses fresh draft storage.
-`unpair` also removes everything the pairing wrote and saved in each connected browser:
-drafts and unsent messages. A lost connection or a credential that stops working
-removes nothing. A browser that is closed or offline at that moment keeps its copy.
-So does a page that reconnected while the service was away: it has not proved its
-pairing again, so `unpair` does not reach it.
-Clear its site data for this address. What was already shown cannot be recalled.
-Changing installation, endpoint or operator
-credential also prevents access to the old drafts. Keep the profile and its
-private directory intact across upgrades.
+Keep other services on this computer trusted. [Cookies are shared across
+ports](https://www.rfc-editor.org/rfc/rfc6265#section-8.5). Another server
+you open at `127.0.0.1` in the same browser may receive the Web login cookie.
+A [same-port SSH tunnel](https://man.openbsd.org/ssh#L) can look like a direct
+connection. Do not expose this port or share a signed-in browser.
 
-Local pairing requires a direct loopback connection on `127.0.0.1`, a
-canonical profile outside the checkout in an owner-only directory (0700),
-and an explicit private v2 credential (0600) for the local daemon at
-`ws://127.0.0.1:<port>`. A Web login token still controls access when
-configured. It cannot grant Threads access on its own. Tailscale has separate draft storage.
+### Updating a previously paired browser
 
-Pairing protects the Threads interface and its draft storage. Ordinary
-chat, search, history, notices and files retain their existing permissions
-and may show the same messages. Only give Web access to trusted users.
-Anyone who controls the host account or code served from the same origin
-can act with its privileges.
+Keep the original private profile directory, daemon credential, address
+and browser profile. Web checks the old browser key automatically to recover
+its saved drafts. Other browsers get independent storage. A damaged or
+untrusted binding makes local Threads unavailable. Restore the original
+private files before trying again.
+
+To retire the old draft binding, finish or save those drafts first. Type
+`unpair` in the foreground terminal running Web on the host. This removes
+the old binding and clears that storage in connected browsers using it.
+Offline copies may remain. Clear site data before handing over a device.
+**Web access stays active.** To withdraw access, change the Web login
+secret and restart Web. Tailscale has separate access and draft storage.
 
 ## Development
 

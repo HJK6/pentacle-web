@@ -535,7 +535,9 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     authorizeScopedResponse: (sender, method, args, result) =>
     threadScope?.isCurrent(sender, method === 'thread-scope:get' ? result?.namespace : args[0]) === true,
     authorizeThreadOrigins(event) {
-      const scope = threadScope?.get(event);
+      // A background history read cannot select a local draft store before
+      // an upgraded browser has had a chance to prove its old key.
+      const scope = localPair ? localPair.issuedScope(event) : threadScope?.get(event);
       return scope?.namespace ? Object.assign(() => threadScope.isCurrent(event.sender, scope.namespace),
         { namespace: scope.namespace }) : null;
     } });
@@ -589,7 +591,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
       pendingCounts.unref();
     }
   }
-  if (!identityAuth && args.bind === '127.0.0.1' && !args.allowLogins.length && !args.origin
+  if (desktop?.token && auth?.mode === 'token' && args.bind === '127.0.0.1' && !args.allowLogins.length && !args.origin
     && configPath && configPath === configuredPath && CONFIG.chatStream?.url) {
     localPair = createLocalThreadPairing({ profilePath: configPath, appRoot: ROOT, terminal,
       operator: () => chatStreamClient.localThreadOperator(),

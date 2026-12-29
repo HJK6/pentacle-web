@@ -10,28 +10,19 @@ function base64url(bytes) {
 }
 
 function localOrigin(env, socket) {
-  if (env?.isSecureContext !== true || !env.crypto?.subtle || !env.indexedDB) return null;
+  if (env?.isSecureContext !== true || !env.location?.origin) return null;
   const { origin } = env.location;
   const url = new URL(origin);
   if (origin !== url.origin || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port) return null;
+  if (!env.crypto?.subtle || !env.indexedDB) return null;
   if (socket && socket.url !== 'ws://' + url.host + '/cc?lists=changes' && socket.url !== 'ws://' + url.host + '/cc') return null;
   return origin;
 }
 
-async function browserKey(env, origin, enroll) {
+async function browserKey(env, origin) {
   const store = await openThreadIndexedStore({ indexedDB: env.indexedDB, name: domain });
   try {
-    const read = () => store.transact(tx => tx.get(origin));
-    let pair = await read();
-    if (pair === undefined && enroll) {
-      // Key generation cannot keep an IDB transaction alive. Recheck under
-      // the write lock so two tabs enrolling together use the same key.
-      const created = await env.crypto.subtle.generateKey(algorithm, false, ['sign', 'verify']);
-      await store.transact(async tx => {
-        if (await tx.get(origin) === undefined) await tx.put(origin, created);
-      });
-      pair = await read();
-    }
+    const pair = await store.transact(tx => tx.get(origin));
     const key = pair?.privateKey;
     if (key?.type !== 'private' || key.extractable !== false || key.algorithm.name !== algorithm.name
       || key.algorithm.namedCurve !== algorithm.namedCurve || !key.usages.includes('sign')
@@ -42,49 +33,39 @@ async function browserKey(env, origin, enroll) {
 }
 
 function createLocalThreadPair(transport, env) {
+  // A saved key can recover an existing draft store. Never create a new
+  // key or change the selected store after a scope is issued on this socket.
   let pending;
-  async function prove(attempt) {
-    const { origin, epoch, openings } = attempt;
+  async function recover(epoch, origin) {
     const current = () => {
       const state = transport.connectionState;
       return state.open && state.epoch === epoch && localOrigin(env, transport.socket) === origin;
     };
+    const pair = await browserKey(env, origin).catch(() => null);
+    if (!current()) return false;
+    if (!pair) return true;
     const reply = await transport.call('thread-pair:challenge');
     if (!current() || !reply || typeof reply !== 'object' || Array.isArray(reply) || Object.keys(reply).length !== 2
       || typeof reply.challenge !== 'string' || !/^[0-9a-f]{64}$/.test(reply.challenge)
-      || typeof reply.enroll !== 'boolean') return null;
-    const { challenge, enroll } = reply;
-    const authorized = () => current() && (!enroll || openings.some(opening => opening.current()));
-    if (!authorized()) return null;
-    const pair = await browserKey(env, origin, enroll);
-    if (!pair || !authorized()) return null;
+      || reply.enroll !== false) return false;
     const publicKey = base64url(await env.crypto.subtle.exportKey('spki', pair.publicKey));
-    if (!authorized()) return null;
-    const bytes = new TextEncoder().encode(JSON.stringify([domain, origin, challenge, publicKey]));
+    if (!current()) return false;
+    const bytes = new TextEncoder().encode(JSON.stringify([domain, origin, reply.challenge, publicKey]));
     const signature = await env.crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, bytes);
-    if (signature.byteLength !== 64 || !authorized()) return null;
-    const result = await transport.call('thread-pair:prove', publicKey, base64url(signature), enroll);
-    if (!current() || !result || typeof result !== 'object' || Array.isArray(result) || Object.keys(result).length !== 1) return null;
-    if (result.paired === true) return result;
-    return enroll && typeof result.id === 'string' && /^[A-F0-9]{32}$/.test(result.id) ? result : null;
+    if (signature.byteLength !== 64 || !current()) return false;
+    await transport.call('thread-pair:prove', publicKey, base64url(signature), false);
+    return current();
   }
 
-  // One outstanding nonce per socket. A passive caller can join a proof,
-  // but only an opening that is still on screen can request enrollment.
-  return async function pair(epoch, opening) {
+  return function recoverLocalDrafts(epoch) {
     const origin = localOrigin(env, transport.socket);
-    if (!origin) return null;
+    if (!origin) return false;
     if (!pending || pending.epoch !== epoch || pending.origin !== origin) {
-      const attempt = { origin, epoch, openings: [] };
+      const attempt = { origin, epoch };
       pending = attempt;
-      attempt.result = prove(attempt).finally(() => { if (pending === attempt) pending = null; });
+      attempt.result = recover(epoch, origin).finally(() => { if (pending === attempt) pending = null; });
     }
-    if (opening) pending.openings.push(opening);
-    const result = await pending.result;
-    const state = transport.connectionState;
-    if (!state.open || state.epoch !== epoch || localOrigin(env, transport.socket) !== origin) return false;
-    if (result?.id && opening?.current()) opening.onPair(result.id);
-    return result?.paired === true;
+    return pending.result;
   };
 }
 

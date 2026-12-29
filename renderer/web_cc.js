@@ -377,7 +377,7 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
   const fire = transport.fire.bind(transport);
   const on = transport.on.bind(transport);
   const emit = transport.emit ? transport.emit.bind(transport) : () => {};
-  const pair = createLocalThreadPair(transport, env);
+  const recoverLocalDrafts = createLocalThreadPair(transport, env);
   let localScope = null;
   const threadCall = async (method, namespace, ...args) => {
     const before = transport.connectionState;
@@ -505,27 +505,23 @@ function buildCc(transport, { clipboard, chatPopoutContext, assetPopoutContext =
     workLanesShow: (laneId, options) => call('chat-stream:work-lanes-show', laneId, options || {}),
     workLanesUpdates: (request) => call('chat-stream:work-lanes-updates', request || {}),
     workLanesUpdatesSeen: (request) => call('chat-stream:work-lanes-updates-seen', request || {}),
-    threadScopeGet: async opening => {
+    threadScopeGet: async () => {
       const { open, epoch } = transport.connectionState || {};
       if (!open) return null;
       const current = () => {
         const state = transport.connectionState;
         return state?.open && state.epoch === epoch;
       };
-      let result, pairing = false;
+      let result;
       try {
-        result = await call('thread-scope:get');
-        if (result === null && current()) {
-          pairing = true;
-          if (!(await pair(epoch, opening)) || !current()) return null;
-          pairing = false;
+        const recovery = localScope?.epoch !== epoch && recoverLocalDrafts(epoch);
+        if (recovery) {
+          if (!await recovery || !current()) return null;
           localScope = { epoch };
-          result = await call('thread-scope:get');
         }
+        result = await call('thread-scope:get');
       } catch (error) {
-        // Only a refusal, or a proof that cannot be given, is an answer about the account.
-        const refused = pairing ? error?.code !== 'thread_read_timeout' : error?.code === 'thread_unavailable';
-        return refused && current() ? null : undefined;
+        return error?.code === 'thread_unavailable' && current() ? null : undefined;
       }
       if (!current() || !result || typeof result !== 'object' || Array.isArray(result)
         || Object.keys(result).length !== 1 || typeof result.namespace !== 'string'

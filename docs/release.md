@@ -38,6 +38,8 @@ Before switching, record the expected mode privately. For a managed release requ
 
 Check the startup mode and authenticated scope with the actual app roots before switching, after activation, after restart and after rollback. An older managed release without a mode line must return its original record's namespace. Stop or restore on a missing expected scope, unexpected mode or changed name. Keep the comparisons private and report only the outcome.
 
+On a direct local token installation, keep `thread-local-browser.v1.json` if it exists, the private profile directory, endpoint, daemon credential and browser site data. Confirm an old draft survives the update without sending, and another signed-in browser can use Threads without seeing it. Rollback to a version requiring local pairing needs the old binding and browser key. Save new drafts before rolling back. See [Local Threads](../README.md#local-threads) before retiring a binding.
+
 The JSON combines the validated host settings with deployment metadata.
 
 | Fields | Required values |

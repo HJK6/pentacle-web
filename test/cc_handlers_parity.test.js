@@ -140,21 +140,22 @@ test('no handler is unreachable from window.cc except the documented ones', asyn
   for (const calls of SURFACE.values()) {
     for (const { channel } of calls) reachable.add(channel);
   }
-  // The local branch runs only after a null scope. Exercise the actual
-  // bridge so a renamed or disconnected pairing channel fails parity.
+  // A previously paired local browser proves its key before selecting storage.
+  const indexedDB = fakeIndexedDB();
+  await require('./helpers/legacy_thread_binding').legacyKey(indexedDB, 'http://127.0.0.1:7823');
   const invoked = [];
   const cc = buildCc({
     connectionState: { open: true, epoch: 1 },
     async call(channel) {
       invoked.push(channel);
-      if (channel === 'thread-pair:challenge') return { challenge: 'b'.repeat(64), enroll: true };
+      if (channel === 'thread-pair:challenge') return { challenge: 'b'.repeat(64), enroll: false };
       return null;
     },
     on() {}, fire() {},
   }, { env: { location: new URL('http://127.0.0.1:7823'), isSecureContext: true,
-    indexedDB: fakeIndexedDB(), crypto: require('node:crypto').webcrypto } });
-  await cc.threadScopeGet({ current: () => true, onPair() {} });
-  assert.deepEqual(invoked, ['thread-scope:get', 'thread-pair:challenge', 'thread-pair:prove']);
+    indexedDB, crypto: require('node:crypto').webcrypto } });
+  await cc.threadScopeGet();
+  assert.deepEqual(invoked, ['thread-pair:challenge', 'thread-pair:prove', 'thread-scope:get']);
   for (const channel of invoked) {
     assert.equal(TABLE[channel]?.mode, 'invoke', channel);
     reachable.add(channel);

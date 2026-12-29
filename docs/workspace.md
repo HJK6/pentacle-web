@@ -93,6 +93,8 @@ message is saved on the thread for whichever agent leads it afterwards. If the n
 agent cannot start, the row offers Try again and ×. The button needs
 `replacement_protocol: "thread_replace_v1"`.
 
+Sign in to [local Web](../README.md#local-threads) or use the [configured Tailscale operator](../README.md#threads-on-another-device). Every signed-in local browser can read and change the same threads.
+
 The words written in a thread belong to the thread, not to its agent. Each browser
 saves them per account and thread, so they are there again after a reload or a change
 of agent. Opening the thread also brings in, once, what was left in its agent's own

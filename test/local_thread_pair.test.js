@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
+const { legacyBinding } = require('./helpers/legacy_thread_binding');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -81,38 +82,16 @@ async function start(t, login) {
     }
     return { call, socket };
   }
-  return { browser, origin: host.url, stdin };
+  return { browser };
 }
 
 for (const login of [false, true]) {
-  test('local Threads requires an independent paired browser on ' + (login ? 'token login' : 'plain loopback'),
-    { timeout: 10000 }, async t => {
-      const { browser, origin, stdin } = await start(t, login);
-      const first = await browser(), other = await browser();
-      assert.equal((await first.call('thread-scope:get')).result, null);
-      const key = signingKey();
-      const challenge = await first.call('thread-pair:challenge');
-      assert.equal(challenge.result?.enroll, true, 'the private local Web host must offer pairing');
-      assert.match(challenge.result.challenge, /^[0-9a-f]{64}$/);
-      const proof = key.sign(origin, challenge.result.challenge);
-      const pair = await first.call('thread-pair:prove', key.publicKey, proof, true);
-      assert.match(pair.result.id, /^[0-9A-F]{32}$/);
-      assert.equal((await first.call('thread-scope:get')).result, null);
-      stdin.write('pair ' + pair.result.id + '\n');
-      const next = (await first.call('thread-pair:challenge')).result;
-      assert.equal(next.enroll, false);
-      const signature = key.sign(origin, next.challenge);
-      assert.equal((await other.call('thread-pair:prove', key.publicKey, signature, false)).result, null);
-      assert.deepEqual((await first.call('thread-pair:prove', key.publicKey, signature, false)).result, { paired: true });
-      const scope = (await first.call('thread-scope:get')).result;
-      assert.match(scope.namespace, /^[0-9a-f]{64}$/);
-      assert.equal((await other.call('thread-scope:get')).result, null);
-      assert.equal((await other.call('thread-ledger:list', scope.namespace)).error.code, 'thread_unavailable');
-      const revoked = once(first.socket, 'close');
-      stdin.write('unpair\n');
-      assert.equal((await revoked)[0], 4003);
-      assert.equal((await other.call('thread-scope:get')).result, null);
-    });
+  test('embedded host cannot grant local Threads, token = ' + login, async t => {
+    const { browser } = await start(t, login);
+    const first = await browser();
+    assert.equal((await first.call('thread-scope:get')).result, null);
+    assert.equal((await first.call('thread-pair:challenge')).result, null);
+  });
 }
 
 const { createLocalThreadPairing } = require('../server/local_thread_pair');
@@ -151,105 +130,78 @@ function setup(t, { profilePath = privateProfile(t), tty = true, env = {} } = {}
     stdin.write(line + '\n');
     await new Promise(resolve => setImmediate(resolve));
   }
-  return { model, pairing, connect, command, profilePath };
+  const legacy = key => legacyBinding(profilePath, origin, model.actor, key.publicKey);
+  return { model, pairing, connect, command, profilePath, legacy };
 }
 
-test('only the exact loopback upgrade can begin pairing', t => {
+test('only the exact loopback upgrade can read Threads or recover old drafts', t => {
   const { connect } = setup(t);
   for (const headers of [{ host: ['example.invalid:7795'] }, { host: [authority, authority] },
     { origin: [] }, { origin: [origin, origin] }, { origin: ['http://localhost:7795'] },
     { forwarded: ['for=127.0.0.1'] }, { 'x-forwarded-host': [authority] }, { 'x-real-ip': ['127.0.0.1'] },
     { 'tailscale-user-login': ['fixture'] }, { via: ['proxy'] }]) {
     assert.equal(connect(headers).challenge(), null);
+    assert.equal(connect(headers).scope(), null);
   }
   assert.equal(connect({}, { localPort: 7796 }).challenge(), null);
   assert.equal(connect({}, { remoteAddress: '192.0.2.2' }).challenge(), null);
   assert.equal(connect({}, {}, '/cc/other').challenge(), null);
-  assert.equal(connect().challenge().enroll, true);
+  assert.equal(connect().challenge().enroll, false);
+  assert.match(connect().scope().namespace, /^[a-f0-9]{64}$/);
 });
 
-test('an attached, agent, remote or background terminal cannot enroll', t => {
-  const profilePath = privateProfile(t);
-  for (const key of ['TMUX', 'STY', 'TMUX_PANE', 'SSH_CONNECTION', 'SSH_TTY', 'SSH_CLIENT',
-    'AGENT_ORCH_STREAM_ID', 'PENTACLE_STREAM_ID', 'AGENT_ORCH_INTERNAL_LEADER_STREAM_ID']) {
-    assert.equal(setup(t, { profilePath, env: { [key]: 'present' } }).connect().challenge(), null);
-  }
-  assert.equal(setup(t, { profilePath, tty: false }).connect().challenge(), null);
+test('one login grants Threads without enrollment or disclosure of an existing binding', async t => {
+  const f = setup(t), first = f.connect(), key = signingKey();
+  const base = first.scope();
+  assert.match(base?.namespace || '', /^[a-f0-9]{64}$/);
+  const before = f.connect().challenge();
+  assert.deepEqual(before, { challenge: before.challenge, enroll: false });
+  const old = f.legacy(key);
+  const second = f.connect(), challenge = second.challenge();
+  assert.deepEqual(challenge, { challenge: challenge.challenge, enroll: false });
+  assert.equal(second.prove(signingKey(), challenge), null);
+  assert.deepEqual(second.scope(), base);
+  assert.notEqual(base.namespace, old.namespace);
+  assert.equal(second.prove(key, second.challenge()), null, 'cannot switch storage after first use');
+  const original = f.connect(), issued = original.challenge();
+  assert.ok(original.prove(key, issued));
+  assert.equal(original.prove(key, issued), null);
+  assert.deepEqual(original.scope(), { namespace: old.namespace });
+  assert.equal(f.pairing.isCurrent(second.event.sender, old.namespace), false);
+  await f.command('unpair');
+  assert.equal(original.event.sender.ended, true);
+  assert.deepEqual(second.scope(), base);
+  assert.deepEqual(f.connect().scope(), base);
+  assert.match(f.model.log, /draft.*access/i);
 });
 
-test('a host in tmux says once how to pair, and a paired browser keeps working there', async t => {
-  const local = setup(t), mine = signingKey(), first = local.connect();
-  const elsewhere = { env: { TMUX: 'present' } };
-  for (const options of [elsewhere, { env: { SSH_TTY: 'present' } }, { tty: false }]) {
-    const { model, connect } = setup(t, options);
-    assert.equal(model.log, '');
-    assert.equal(connect().challenge(), null);
-    assert.equal(connect().challenge(), null);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(model.log.match(/cannot pair a new browser here/g)?.length, 1);
-    assert.match(model.log, /open a terminal window on this machine, start it there with the same command/);
-  }
-  const ticket = first.prove(mine, first.challenge());
-  await local.command('pair ' + ticket.id);
-  assert.equal(local.model.log.includes('cannot pair'), false);
-  local.pairing.close();
-  const moved = setup(t, { profilePath: local.profilePath, ...elsewhere }), again = moved.connect();
-  assert.deepEqual(again.prove(mine, again.challenge()), { paired: true });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(moved.model.log.includes('cannot pair'), false);
+test('old proof expires and a remote terminal cannot remove the binding', async t => {
+  const f = setup(t, { env: { TMUX: 'session' } }), key = signingKey();
+  const old = f.legacy(key), tab = f.connect(), challenge = tab.challenge();
+  f.model.time += 120001;
+  assert.equal(tab.prove(key, challenge), null);
+  await f.command('unpair');
+  assert.ok(tab.prove(key, tab.challenge()));
+  assert.equal(tab.scope().namespace, old.namespace);
 });
 
-test('confirmation selects the exact key once, regardless of request order', async t => {
-  const { connect, command, model } = setup(t);
-  const a = connect(), b = connect(), mine = signingKey(), other = signingKey();
-  const issued = a.challenge();
-  const ticket = a.prove(mine, issued);
-  assert.equal(a.prove(mine, issued), null);
-  const second = b.prove(other, b.challenge());
-  assert.notEqual(second.id, ticket.id);
-  await command('yes');
-  await command('pair ' + ticket.id.slice(1));
-  assert.equal(a.challenge().enroll, true);
-  await command('pair ' + ticket.id);
-  await command('pair ' + second.id);
-  assert.equal(b.prove(other, b.challenge()), null);
-  assert.equal(b.scope(), null);
-  const proof = a.challenge();
-  assert.deepEqual(a.prove(mine, proof), { paired: true });
-  assert.equal(a.prove(mine, proof), null);
-  const first = a.scope().namespace;
-  assert.equal(model.log.includes(ticket.id), false);
-  assert.equal(model.log.includes(first), false);
-  await command('unpair');
-  await command('pair ' + second.id);
-  assert.equal(b.challenge().enroll, true);
-  const fresh = b.prove(other, b.challenge());
-  await command('pair ' + fresh.id);
-  assert.deepEqual(b.prove(other, b.challenge()), { paired: true });
-  assert.notEqual(b.scope().namespace, first);
-  assert.equal(a.scope(), null);
-});
-
-test('enrollment and possession proofs expire and the sixth enrollment is refused', async t => {
-  const { connect, command, model } = setup(t);
-  const tab = connect(), key = signingKey();
-  const stale = tab.challenge();
-  model.time += 120000;
-  assert.equal(tab.prove(key, stale), null);
-  const ticket = tab.prove(key, tab.challenge());
-  model.time += 120000;
-  await command('pair ' + ticket.id);
-  assert.equal(tab.challenge().enroll, true);
-  for (let i = 0; i < 5; i++) assert.ok(tab.prove(key, tab.challenge()).id);
-  assert.equal(tab.prove(key, tab.challenge()), null);
-  model.time += 60000;
-  assert.ok(tab.prove(key, tab.challenge()).id);
+test('a lost operator blocks a held default read and retires the socket without erasing drafts', async t => {
+  const f = setup(t), page = f.connect(), { sender } = page.event;
+  const { namespace } = page.scope();
+  let finish;
+  const pending = runScopedThreadOperation({ authority: f.pairing, sender, namespace,
+    operation: () => new Promise(resolve => { finish = resolve; }) });
+  f.model.actor = null;
+  finish('held');
+  await assert.rejects(pending, /scope unavailable/);
+  assert.equal(sender.closed, true);
+  assert.equal(sender.ended, false);
+  assert.equal(f.connect().scope(), null);
 });
 
 test('a background restart requires the same installation, credential and fresh socket proof', async t => {
   const f = setup(t), key = signingKey(), a = f.connect();
-  const ticket = a.prove(key, a.challenge());
-  await f.command('pair ' + ticket.id);
+  f.legacy(key);
   assert.ok(a.prove(key, a.challenge()));
   const old = a.scope();
   const file = path.join(path.dirname(f.profilePath), 'thread-local-browser.v1.json');
@@ -257,7 +209,7 @@ test('a background restart requires the same installation, credential and fresh 
   f.pairing.close();
   const restart = setup(t, { profilePath: f.profilePath, tty: false });
   const tab = restart.connect();
-  assert.equal(tab.scope(), null);
+  assert.notDeepEqual(restart.connect().scope(), old);
   assert.ok(tab.prove(key, tab.challenge()));
   assert.deepEqual(tab.scope(), old);
   const copy = setup(t);
@@ -271,7 +223,7 @@ test('a background restart requires the same installation, credential and fresh 
 
 test('a revoked binding blocks late replies and retires idle sockets', async t => {
   const f = setup(t), key = signingKey(), a = f.connect();
-  await f.command('pair ' + a.prove(key, a.challenge()).id);
+  f.legacy(key);
   assert.ok(a.prove(key, a.challenge()));
   const { namespace } = a.scope();
   const { sender } = a.event;
@@ -287,8 +239,8 @@ test('a revoked binding blocks late replies and retires idle sockets', async t =
 });
 
 test('a daemon that goes away or comes back ends the connection but not the pairing', async t => {
-  const f = setup(t), key = signingKey(), first = f.connect();
-  await f.command('pair ' + first.prove(key, first.challenge()).id);
+  const f = setup(t), key = signingKey();
+  f.legacy(key);
   const paired = () => { const page = f.connect(); assert.ok(page.prove(key, page.challenge())); return page; };
   const { actor } = f.model;
   for (const [change, undo] of [
@@ -311,7 +263,7 @@ test('a daemon that goes away or comes back ends the connection but not the pair
 
 test('changed daemon socket, unsafe files and aliases fail closed', async t => {
   const f = setup(t), key = signingKey(), a = f.connect();
-  await f.command('pair ' + a.prove(key, a.challenge()).id);
+  f.legacy(key);
   assert.ok(a.prove(key, a.challenge()));
   const pending = f.connect(), challenge = pending.challenge();
   f.model.actor = { ...f.model.actor };
@@ -321,12 +273,15 @@ test('changed daemon socket, unsafe files and aliases fail closed', async t => {
   const dir = path.dirname(f.profilePath), file = path.join(dir, 'thread-local-browser.v1.json');
   fs.chmodSync(file, 0o644);
   assert.equal(pending.challenge(), null);
+  assert.equal(f.connect().scope(), null);
   fs.chmodSync(file, 0o600);
   fs.linkSync(file, file + '.link');
   assert.equal(pending.challenge(), null);
+  assert.equal(f.connect().scope(), null);
   fs.unlinkSync(file);
   fs.symlinkSync(file + '.link', file);
   assert.equal(pending.challenge(), null);
+  assert.equal(f.connect().scope(), null);
   await f.command('unpair');
   assert.equal(fs.lstatSync(file).isSymbolicLink(), true);
   fs.chmodSync(dir, 0o755);
@@ -335,14 +290,15 @@ test('changed daemon socket, unsafe files and aliases fail closed', async t => {
 
 test('foreign, malformed and cross-origin signatures consume their challenges without enrolling', t => {
   const f = setup(t), tab = f.connect(), key = signingKey(), other = signingKey();
+  const old = f.legacy(key);
   const challenge = tab.challenge();
-  assert.equal(f.pairing.prove(tab.event, key.publicKey, other.sign(origin, challenge.challenge), true), null);
+  assert.equal(f.pairing.prove(tab.event, key.publicKey, other.sign(origin, challenge.challenge), false), null);
   assert.equal(tab.prove(key, challenge), null);
   const next = tab.challenge();
-  assert.equal(f.pairing.prove(tab.event, key.publicKey, key.sign('http://127.0.0.1:7796', next.challenge), true), null);
+  assert.equal(f.pairing.prove(tab.event, key.publicKey, key.sign('http://127.0.0.1:7796', next.challenge), false), null);
   tab.challenge();
-  assert.equal(f.pairing.prove(tab.event, null, 'bad signature', true), null);
-  assert.equal(tab.scope(), null);
+  assert.equal(f.pairing.prove(tab.event, null, 'bad signature', false), null);
+  assert.notEqual(tab.scope().namespace, old.namespace);
 });
 
 test('a malformed binding cannot be replaced through enrollment', t => {
@@ -350,5 +306,26 @@ test('a malformed binding cannot be replaced through enrollment', t => {
   const file = path.join(path.dirname(f.profilePath), 'thread-local-browser.v1.json');
   fs.writeFileSync(file, '{"version":1,"version":1}', { mode: 0o600 });
   assert.equal(f.connect().challenge(), null);
+  assert.equal(f.connect().scope(), null);
   assert.equal(fs.readFileSync(file, 'utf8'), '{"version":1,"version":1}');
+});
+
+test('an unreadable or foreign binding never grants default storage', t => {
+  const f = setup(t);
+  f.legacy(signingKey());
+  const file = path.join(path.dirname(f.profilePath), 'thread-local-browser.v1.json');
+  const lstat = fs.lstatSync;
+  const wrongOwner = t.mock.method(fs, 'lstatSync', (name, ...args) => {
+    const stat = lstat(name, ...args);
+    if (name === file) stat.uid++;
+    return stat;
+  });
+  assert.equal(f.connect().scope(), null);
+  wrongOwner.mock.restore();
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (name, ...args) => {
+    if (name === file) throw Object.assign(new Error(), { code: 'EACCES' });
+    return open(name, ...args);
+  });
+  assert.equal(f.connect().scope(), null);
 });
