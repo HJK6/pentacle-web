@@ -3512,15 +3512,20 @@ test('a change of the box during the upload is a change of what is saved', async
 test('a page that is sending keeps its message from another page of the same browser', async t => {
   const world = draftBrowser(t), locks = new Map();
   const share = page => { Object.defineProperty(page.window.navigator, 'locks', { configurable: true, value: {
-    request: async (name, work) => { locks.set(name, true); await work(); locks.delete(name); },
-    query: async () => ({ held: [...locks.keys()].map(name => ({ name })) }) } }); };
+    // A recovery read waits for the sending page's final write to this chat.
+    async request(name, options, work = options) {
+      const pending = (locks.get(name) || Promise.resolve()).then(() => work());
+      locks.set(name, pending);
+      try { return await pending; } finally { if (locks.get(name) === pending) locks.delete(name); }
+    } } }); };
   const page = await agentChat(world); share(page);
   await filePick(page, ['parts.csv']); await page.write('See this'); pressSend(page);
   await eventually(() => page.uploads.length); await page.settle();
   const other = await agentChat(world, undefined, share);
   assert.deepEqual([other.box().value, saidIn(other), other.asked.length], ['', '', 0]);
-  page.uploads[0].reject(new Error('Upload interrupted.')); await page.settle();
-  assert.equal(locks.size, 0);
+  page.uploads[0].reject(new Error('Upload interrupted.'));
+  await eventually(() => locks.size === 0);
+  assert.deepEqual([other.box().value, saidIn(other)], ['See this', 'parts.csv was not sent. Please attach it again.']);
 });
 
 for (const end of ['sent', 'emptied'])
