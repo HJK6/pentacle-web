@@ -84,9 +84,9 @@ provider models and effort. See [daemon setup](https://github.com/HJK6/pentacle/
 | Key | Type and default | Effect |
 | --- | --- | --- |
 | `features` | Object; example flags below | Defaults before saved Settings overrides. |
-| `features.chatUi` | Boolean; false | Requests the single assistant composite chat from the daemon. Chat view itself is always on. |
+| `features.chatUi` | Legacy, ignored | Web always requests the configured assistant. The daemon decides whether to include it. |
 | `features.inputBar` | Boolean; example true | Retained compatibility flag; currently unused. |
-| `features.usage` | Boolean; example false | Usage reporting setting. Explicit false excludes live limits.update subscription frames; enabling it requires reload. Cached snapshot values may still paint. |
+| `features.usage` | Legacy, ignored | Web always subscribes to available usage updates. The daemon needs a configured limits collector to supply fresh data. |
 | `features.dashboards` | Boolean; false | Dashboard/widgets controls; actual backends require external adapters. |
 | `dashboards` | Object; absent | Dashboard view settings below. A host's `publicConfig` never sends `catalogRoot` to the renderer. |
 | `dashboards.catalogSpecId` | String; absent | Spec id under which the operator published the `dashboard-catalog` asset (`asset_id` `dashboard-catalog`). Unset = no catalog: the dashboards view shows only built-ins and makes no catalog call. Not secret; keep your own value in local configuration. See [Dashboards view](https://github.com/HJK6/pentacle/blob/main/docs/dashboards_view.md#runtime-catalog). |

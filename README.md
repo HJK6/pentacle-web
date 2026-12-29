@@ -2,6 +2,18 @@
 
 The browser app and its Node host serve chat, terminals, dashboards and reports at `/`. Existing links to `/next` and `/next/` redirect to the root with their query intact. The host connects to a separately installed [Pentacle daemon](https://github.com/HJK6/pentacle#quick-start) and exposes the authenticated `/cc` bridge to the browser.
 
+## Install or update with Pentacle
+
+For a new installation, follow [Quick start](https://github.com/HJK6/pentacle#quick-start).
+It installs the matching Web version. If you already run Pentacle 3.0.0,
+[update the daemon and Web together](https://github.com/HJK6/pentacle/blob/main/UPGRADE.md).
+With an older daemon, a goal can look unstarted while its items are in
+progress, and checklist details can be missing.
+
+After signing in, [check progress in Atlas](docs/workspace.md#check-progress-in-atlas)
+or open [Thread options](docs/workspace.md#use-thread-options) to rename
+a discussion or close it.
+
 ## Build
 
 Use Node 22.18 or later in the Node 22 series, npm, Python 3.13, native build tools and tmux. A clean web checkout builds on its own.

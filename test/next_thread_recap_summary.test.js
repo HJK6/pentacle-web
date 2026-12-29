@@ -121,7 +121,7 @@ test('Web recap stays absent for malformed, waiting and held shows', async t => 
     assert.equal(p.note(), null);
     originals(p.root);
   }
-  assert.match(p.root.textContent, /On hold/);
+  assert.doesNotMatch(p.root.textContent, /On hold|Release hold/);
 });
 
 test('Web recap keeps the same note mounted across an unchanged contextual refresh', async t => {
