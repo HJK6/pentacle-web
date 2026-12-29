@@ -1,5 +1,7 @@
 'use strict';
 
+const { NOT_RECORDED } = require('./question_voice');
+
 const MIC = '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3"/></svg>';
 const DONE = '<svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 
@@ -15,7 +17,7 @@ function mountReplacePrompt(doc, { value = '', onDraft = () => {}, dictation }, 
   let take = null, busy = false, disabled = false, disposed = false;
   function paint() {
     const label = take ? 'Finish dictation' : 'Dictate prompt';
-    mic.title = label; mic.setAttribute('aria-label', label);
+    mic.setAttribute('aria-label', label);
     mic.innerHTML = take ? DONE : MIC;
     mic.classList.toggle('active', !!take);
     mic.disabled = disabled || busy || !dictation?.supported();
@@ -41,7 +43,7 @@ function mountReplacePrompt(doc, { value = '', onDraft = () => {}, dictation }, 
       take = null;
     } catch {
       if (take !== mine) return;
-      status.textContent = 'Dictation is not available. You can still type.';
+      status.textContent = NOT_RECORDED;
       cancel();
     } finally { if (!disposed && (take === mine || !take)) { busy = false; paint(); } }
   };

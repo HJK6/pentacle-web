@@ -5,13 +5,7 @@ const { shownLead, sendChange, refusal } = require('./thread_manage');
 const REPLACE = 'thread_ledger.thread.replace.v1';
 const DISMISS = 'thread_ledger.thread.replace.dismiss.v1';
 const RUNNING = ['pausing', 'starting', 'confirming', 'moving', 'closing'];
-const REASONS = {
-  thread_replacement_unchanged: 'This agent already runs with that choice. Pick another model, account, effort or machine.',
-  thread_replacement_pending: 'This thread is already changing its agent.',
-  thread_replacement_unavailable: 'The agent of this thread cannot be changed here.',
-  thread_revision_conflict: 'The agent of this thread just changed. Close this and check the thread.',
-  spawn_catalog_version_conflict: 'The models changed. Open Thread options and choose Change agent again to see the current models.',
-};
+const STALE_CATALOG = 'spawn_catalog_version_conflict';
 const text = value => typeof value === 'string' && !!value.trim();
 
 // The short name of a model as the thread shows it: "Astra", "Fable 5".
@@ -19,6 +13,7 @@ function agentName(model) {
   const tier = /^gpt-[0-9.]+-([a-z]+)$/.exec(model || '')?.[1];
   return tier ? tier[0].toUpperCase() + tier.slice(1) : text(model) ? modelLabel(model) : '';
 }
+const startFailed = name => name ? `${name} couldn’t start.` : 'Couldn’t start.';
 function readReplacement(show) {
   const row = show?.replacement;
   if (!text(row?.operation_id) || !text(row.state)) return null;
@@ -50,21 +45,30 @@ function createThreadReplace({ cc, namespace, nextId, now, onChange = () => {}, 
   async function request(id, frame) {
     const own = entry(id);
     if (own.busy) return;
-    own.busy = true; own.notice = undefined; onChange(id);
+    own.busy = true; onChange(id);
     try { await sendChange(cc, namespace, { ...frame, thread_id: id }); }
-    finally { own.busy = false; onChange(id); }
-    void Promise.resolve(refresh(id)).catch(() => {});
+    finally {
+      own.busy = false; onChange(id);
+      // Also after a refusal or no answer: the thread itself says how it stands.
+      void Promise.resolve(refresh(id)).catch(() => {});
+    }
   }
-  const words = error => REASONS[refusal(error)] || (refusal(error) ? 'The agent could not be changed. Check the selection and try again.'
-    : 'Could not confirm the change. Try again to check.');
-  async function control(id, frame) {
-    try { await request(id, frame); } catch (error) { entry(id).notice = words(error); onChange(id); }
+  // Without an answer the change may be on its way.
+  function words(code, name) {
+    if (!code) return 'Try again.';
+    if (code === 'thread_replacement_unchanged') return name ? `${name} is already here.` : 'Already here.';
+    return startFailed(name);
   }
+  // The row above the composer keeps saying that the change failed, with its Try again. Resolves to the refusal, if any.
+  const control = (id, frame) => request(id, frame).then(() => null, refusal);
   function start(id, lead, choice) {
     const { hostId: host, provider, model, effort, catalogVersion, resolutionSource, account, prompt, idempotencyKey } = choice;
     return request(id, { type: REPLACE, request_id: idempotencyKey, expected_lead: lead, ...(text(prompt) && { prompt }),
       target: { host, provider, model, effort, catalog_version: catalogVersion, resolution_source: resolutionSource, ...(account && { account }) } })
-      .catch(error => { throw Object.assign(new Error(words(error)), { rejected: !!refusal(error) }); });
+      .catch(error => {
+        const code = refusal(error);
+        throw Object.assign(new Error(words(code, agentName(model))), { rejected: !!code, staleCatalog: code === STALE_CATALOG });
+      });
   }
   return {
     observe, start,
@@ -72,14 +76,16 @@ function createThreadReplace({ cc, namespace, nextId, now, onChange = () => {}, 
     waitingFor: id => threads.get(id)?.op?.state === 'running' ? threads.get(id).op.name || 'the new agent' : undefined,
     running: id => threads.get(id)?.op?.state === 'running',
     view(id) {
-      const { op, lead, protocol, busy, notice } = threads.get(id) || {};
+      const { op, lead, protocol, busy } = threads.get(id) || {};
       const shown = op && op.state !== 'complete' ? op : null;
       if (!protocol && !shown) return null;
-      return { id, lead, op: shown, busy: !!busy, notice, canStart: !!protocol && !!lead && !busy,
+      return { id, lead, op: shown, busy: !!busy, canStart: !!protocol && !!lead && !busy,
         start: choice => start(id, lead, choice),
-        retry: () => control(id, { type: REPLACE, request_id: nextId(), expected_lead: lead, target: op.target, ...(text(op.prompt) && { prompt: op.prompt }) }),
+        // `catalogVersion`: the models changed since the change that failed.
+        retry: catalogVersion => control(id, { type: REPLACE, request_id: nextId(), expected_lead: lead,
+          target: { ...op.target, ...(catalogVersion && { catalog_version: catalogVersion }) }, ...(text(op.prompt) && { prompt: op.prompt }) }),
         dismiss: () => control(id, { type: DISMISS, request_id: nextId(), operation_id: op.id }) };
     },
   };
 }
-module.exports = { createThreadReplace, agentName, readReplacement, leadsByThread, rerouted };
+module.exports = { STALE_CATALOG, createThreadReplace, agentName, startFailed, readReplacement, leadsByThread, rerouted };
