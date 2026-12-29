@@ -280,11 +280,12 @@ function mountChat(host, conversation = {}) {
   }
   const paintFacts = () => paintSourceLines(host, paintedSummary, ledgerRow, ledgerWords, paintedHue);
   function ledgerNote(thread) {
-    const error = thread.historyError ? '<div class="next-history-note threads-entry-label" role="status">History unavailable.</div>' : '';
+    const note = thread.historyError ? '<div class="next-history-note threads-entry-label" role="status">History unavailable.</div>'
+      : thread.historyWaiting ? '<div class="next-history-note" role="status" aria-label="Loading messages"><i class="next-ring" aria-hidden="true"></i></div>' : '';
     const label = thread.retryHistory ? 'Retry thread history' : 'Show earlier messages';
     const older = '<button type="button" class="next-history-earlier threads-older" data-chat-control-key="older"'
       + (!thread.hasOlder && !thread.retryHistory ? ' hidden' : '') + (thread.loadingOlder ? ' disabled' : '') + '>' + label + '</button>';
-    return older + error;
+    return older + note;
   }
   let ledgerThread = null;
   const repaintLedger = () => {

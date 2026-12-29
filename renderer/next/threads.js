@@ -1,5 +1,6 @@
 'use strict';
 
+const { loadingRing } = require('./chat_status');
 const { mountThreadOptions, showThreadSubtitle } = require('./thread_options');
 const { mountChat, threadMarkSvg } = require('./chat');
 const { mountHeadActions } = require('./head_actions');
@@ -23,7 +24,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   const composerDrafts = new Map();
   let threads = [], selected = null, order = switchFrom ? 'recent' : (browseState.order || 'recent'), maximized = false;
   let pending = null, pendingButton = null, pendingQuestion = null, notice = '';
-  let listBody = null, tabButtons = new Map();
+  let listBody = null, listWaiting = false, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
   let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, headActions = null, replacement = null;
@@ -130,7 +131,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     const enabled = !!questionController?.() && items.some(thread => thread.rolling);
     pendingButton.hidden = !enabled;
     pendingButton.textContent = 'All pending · ' + (needs.length + review.length) + ' ›';
-    if (!items.length) listBody.append(el('p', 'threads-empty', 'No threads to show.'));
+    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', 'No threads to show.'));
     else if (order === 'recent') {
       const recent = recentRows(items);
       const questions = new Map();
@@ -349,7 +350,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     open(id) {
       if (threads.some(row => row.id === id)) select(id);
     },
-    update(value, { filingOnly = false } = {}) {
+    update(value, { filingOnly = false, waiting = false } = {}) {
+      listWaiting = waiting;
       threads = Array.isArray(value) ? value.slice() : [];
       if (pending) { pending.update(decisions(), notice); return; }
       const current = threads.find(item => item.id === selected);

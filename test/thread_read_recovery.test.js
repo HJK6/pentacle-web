@@ -162,14 +162,17 @@ test('a slow account check is not a lost account', async t => {
 
 test('a thread whose first read fails says nothing about it and opens when the daemon answers', async t => {
   const s = await open(t, { fail: { [SHOW]: refusal(SHOW, 'server_overloaded') } });
+  const ring = () => s.host.querySelector('.threads-history .next-history-note .next-ring');
   assert.equal(s.title(), 'Existing');
-  assert.doesNotMatch(s.text(), /unavailable/i);
+  assert.ok(ring());
+  assert.doesNotMatch(s.text(), /unavailable|loading/i);
   assert.doesNotMatch(s.text(), WAITING);
   await s.poll();
   assert.doesNotMatch(s.text(), WAITING);
+  assert.ok(ring());
   delete s.fail[SHOW];
   await s.poll(); await s.poll();
-  visible(s);
+  visible(s); assert.equal(ring(), null);
   assert.deepEqual(s.revoked, []);
 });
 
@@ -180,6 +183,7 @@ for (const type of [TIMELINE, SHOW]) for (const code of ['thread_ledger_unauthor
     await s.poll();
     assert.doesNotMatch(s.text(), /Both checks passed/);
     assert.equal(s.title(), 'Thread unavailable');
+    assert.equal(s.host.querySelector('.next-ring'), null);
     assert.deepEqual(s.revoked, [id]);
     assert.doesNotMatch(s.text(), /Private detail/);
   });
@@ -269,6 +273,32 @@ test('a thread opened while the account check is slow opens when the answer come
   s.host.querySelector('[aria-label="Open Existing"]').click(); await flush();
   visible(s);
   assert.equal(s.lost.length, 0);
+});
+
+test('a first list read that fails keeps the ring until the list or a refusal arrives', async t => {
+  const ring = s => s.host.querySelector('.threads-empty .next-ring');
+  for (const [name, failure] of FAILURES) await t.test(name, async t => {
+    const s = await open(t, { select: false, fail: { [LIST]: failure(LIST) } });
+    assert.ok(ring(s));
+    assert.doesNotMatch(s.text(), /No threads|Loading|unavailable/i);
+    await s.poll();
+    assert.ok(ring(s));
+    delete s.fail[LIST];
+    await s.poll();
+    assert.equal(ring(s), null);
+    assert.ok(s.host.querySelector('[aria-label="Open Existing"]'));
+  });
+  await t.test('a refusal', async t => {
+    const s = await open(t, { select: false, fail: { [LIST]: refusal(LIST, 'server_overloaded') } });
+    s.fail[LIST] = refusal(LIST, 'thread_ledger_unauthorized');
+    await s.poll();
+    assert.equal(ring(s), null);
+  });
+  await t.test('an answer without threads', async t => {
+    const s = await open(t, { select: false, threads: [] });
+    assert.equal(ring(s), null);
+    assert.match(s.text(), /No threads to show\./);
+  });
 });
 
 const supported = { ...wire.list, view: 'open_attention', thread_list_changes_v1: true };

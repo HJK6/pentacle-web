@@ -1,5 +1,6 @@
 'use strict';
 
+const { loadingRing } = require('./chat_status');
 const { createThreadShellBoundary } = require('./thread_shell_boundary');
 const { mountThreadPanel } = require('./thread_panel');
 const { createFilingFreshness } = require('./thread_filing');
@@ -85,7 +86,7 @@ function createThreadPopover(cc) {
       for (let failures = 1; ; failures++) {
         const scope = await readScope(current);
         if (scope !== undefined || !cc.threadScopeGet) return scope;
-        if (current() && !root.childElementCount) root.append(loadingRing());
+        if (current() && !root.childElementCount) root.append(loadingRing(doc, 'Loading threads…'));
         await new Promise(resolve => env.setTimeout(resolve, retryPause(failures)));
         if (!current()) return null;
       }
@@ -95,14 +96,6 @@ function createThreadPopover(cc) {
       line.className = 'threads-empty';
       line.setAttribute('role', 'status');
       line.textContent = text;
-      return line;
-    }
-    function loadingRing() {
-      const line = message('');
-      line.setAttribute('aria-label', 'Loading threads…');
-      const ring = doc.createElement('i');
-      ring.className = 'next-ring'; ring.setAttribute('aria-hidden', 'true');
-      line.append(ring);
       return line;
     }
     async function copyMessage(event) {
@@ -137,7 +130,7 @@ function createThreadPopover(cc) {
     // list-loading status for an already confirmed page in the same socket.
     const connection = cc.webConnectionState?.();
     const sameConnection = !connection || (connection.open && String(connection.epoch) === connectionGeneration);
-    if (!cache?.list || !sameConnection) root.append(loadingRing());
+    if (!cache?.list || !sameConnection) root.append(loadingRing(doc, 'Loading threads…'));
     root.addEventListener('click', copyMessage);
     popover.replaceChildren(root);
     void mountThreadPanel(root, { ...options, cc, boundary, filingsFor, reviewAttempts, archives,

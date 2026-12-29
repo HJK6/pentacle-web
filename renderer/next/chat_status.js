@@ -143,6 +143,17 @@ function mountWorkingRow(container) {
   return show;
 }
 
+// The ring alone, where a list has no answer yet. The label is for a screen reader.
+function loadingRing(doc, label) {
+  const line = doc.createElement('p'), ring = doc.createElement('i');
+  line.className = 'threads-empty';
+  line.setAttribute('role', 'status');
+  line.setAttribute('aria-label', label);
+  ring.className = 'next-ring'; ring.setAttribute('aria-hidden', 'true');
+  line.append(ring);
+  return line;
+}
+
 // The shared renderer provides escaped correlation data. Keep a detached
 // button only as long as its row lives, so capability-only changes can add or
 // remove it without rebuilding the transcript or drifting from the store.
@@ -179,4 +190,4 @@ function decorateAgentRows(element) {
   }
 }
 
-module.exports = { SEEN_KEY, formatElapsed, isWorking, hasConfirmedWork, workingClock, modelAndEffort, createSeenMarks, sendLine, mountWorkingRow, decorateSendLines, decorateAgentRows };
+module.exports = { SEEN_KEY, formatElapsed, isWorking, hasConfirmedWork, workingClock, modelAndEffort, createSeenMarks, sendLine, mountWorkingRow, loadingRing, decorateSendLines, decorateAgentRows };

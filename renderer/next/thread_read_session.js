@@ -144,7 +144,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
   let historyShowTicket = 0, historyRevision = null;
   let nativeSince = null;
   let sources = new Set(), historyHidden = false, unverifiedChat = null, routineCheck = false;
-  let listSource = null, listTicket = 0, contextSource = null, factsShow = null, factsEpoch = 0;
+  let listSource = null, listWaiting = false, listTicket = 0, contextSource = null, factsShow = null, factsEpoch = 0;
   let listFilings = new Map(), filingShow = null;
   let initialPage = null, selectionTicket = 0, openingShow = false, cachedPosition = null, revalidation = null;
   let loading = false, error = '', started = false, denied = false, stale = false, recheckAccess = false;
@@ -258,7 +258,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     filings.observeInventory(inventory);
     const available = !!context && !denied && !openingShow && !recheckThrough && !historyHidden;
     const known = available && !!latestAccepted && !error;
-    return { list: list.map(row => ({ ...row, hue: filings.hue(row.id, listFilings.get(row.id), inventory) })), selected,
+    return { list: list.map(row => ({ ...row, hue: filings.hue(row.id, listFilings.get(row.id), inventory) })), listWaiting: listWaiting && !listSource, selected,
       context: !denied && context ? { ...context, hue: filings.hue(selected, filingShow, inventory) } : null,
       history: entries.slice().reverse().map(row => ({ ...row, identity: row.identity.slice() })),
       nextKey: boundary?.cursor?.slice() ?? null, latestRequested, latestAccepted, loading, error: denied ? 'Thread unavailable' : error, started, denied,
@@ -337,7 +337,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     }
     if (kind === 'reset' || kind === 'clear') {
       if (selected) invalidateSelection(kind === 'reset' ? 'refused' : 'scope', false, ticket, true);
-      error = kind === 'reset' ? 'List unavailable' : '';
+      error = kind === 'reset' ? 'List unavailable' : ''; listWaiting = false;
       notify(); return;
     }
     // A combined source has already lost its composer, but can still be
@@ -514,7 +514,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       if (!current() || ticket < cache.listTicket) return;
       if (!readDenied(failure)) {
         // The confirmed list stays until a newer one arrives.
-        if (!cache.list && !selected) { error = 'List unavailable'; notify(); }
+        if (!cache.list && !selected) { error = 'List unavailable'; listWaiting = true; notify(); }
       } else {
         for (const id of cache.list?.filings.keys() || []) filings.observe(id, null, ticket);
         cache.clear(ticket); filings.publish();
