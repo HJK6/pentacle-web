@@ -291,9 +291,9 @@ function mountComposer({
       if (item.saved) { uploaded.push(item.saved); continue; }
       checkAccount(own);
       if (documents.isDocument(item)) { uploaded.push(await documents.uploadDocument(cc, item)); continue; }
-      if (typeof cc?.chatUploadBlob !== 'function') throw new Error('Image upload is unavailable.');
-      const result = await cc.chatUploadBlob({ dataBase64: item.dataBase64, sizeHintBytes: item.bytes });
-      if (!result?.ok || !result.blob_sha) throw new Error(result?.error || 'Image upload failed.');
+      if (typeof cc?.chatUploadBlob !== 'function') throw new Error(NOT_SENT);
+      const result = await cc.chatUploadBlob({ dataBase64: item.dataBase64, sizeHintBytes: item.bytes }).catch(() => null);
+      if (!result?.ok || !result.blob_sha) throw new Error(NOT_SENT);
       const key = String(result.blob_sha).toLowerCase();
       uploaded.push({
         key, mime: item.mime, width: item.width, height: item.height,
@@ -324,8 +324,8 @@ function mountComposer({
         const saved = await submitMedia(input.value, { attachments }, undefined,
           message => pictures.carry(images, message), release);
         if (!saved) return; // The thread has said so itself.
-      } catch (reason) {
-        setError(reason.message || 'Image upload failed.');
+      } catch {
+        setError(NOT_SENT);
       } finally { release(); sendPending = false; }
       return;
     }
@@ -385,13 +385,13 @@ function mountComposer({
         throw new Error(NOT_SENT);
       optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
         : chatStore.sendTurn(stream, text, descriptors, ...(kept?.request ? [{ identity: { requestId: kept.request } }] : []));
-      if (!optimisticId) throw new Error('Chat send failed.');
+      if (!optimisticId) throw new Error(NOT_SENT);
       kept?.leaves(literal, attachments.map(({ name }) => ({ name })), own.text === textAtSend && versionAtSend === own.version
         && attachments.every(item => own.pictures.items.includes(item)));
       admitted(); kept?.follow(optimisticId); kept = null;
     } catch (reason) {
       kept?.failed();
-      refuse(reason instanceof Error ? reason.message : String(reason || 'Chat send failed.'));
+      refuse(reason instanceof Error ? reason.message : NOT_SENT);
     } finally {
       finish();
     }

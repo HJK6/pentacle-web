@@ -47,7 +47,8 @@ function open(t, { rows, reply }) {
 test('answered questions without message history say loading, then offer a Retry that reads again', async t => {
   const h = open(t, { rows: answered(1), reply: { ok: true, received: 0 } });
   await settle(); h.app.open('fixture:a'); await settle();
-  assert.equal(h.note().textContent, 'Loading messages…');
+  assert.equal(h.note().textContent, '');
+  assert.ok(h.note().querySelector('.next-ring'));
   assert.ok(h.note().compareDocumentPosition(h.app.$('.slot-chat-v3-answers')) & h.app.window.Node.DOCUMENT_POSITION_FOLLOWING,
     'the status line sits above the answered questions');
   await h.retryAll();
@@ -68,7 +69,7 @@ test('a read that keeps failing leaves cached messages up under an error with Re
   await settle(); h.app.open('fixture:a'); await settle();
   await h.retryAll();
   assert.equal(h.reads, 6);
-  assert.match(h.note().textContent, /^Messages could not be loaded\./);
+  assert.equal(h.note().textContent, 'Try again');
   assert.match(h.text(), /Cached message/);
   h.app.$('[data-pane=chat] .next-history-retry').click();
   await settle();

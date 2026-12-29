@@ -344,11 +344,11 @@ test('typing and a resize while the terminal code loads are kept, and the termin
   assert.equal(pane.querySelector('textarea'), null);
 });
 
-test('a terminal whose code cannot load says so, offers a newer build and opens on the next try', async t => {
+test('a terminal whose code cannot load offers Try again and a newer build and opens on the next try', async t => {
   const { s, loads, settle, called, pane } = await slowTerminal(t);
   s.window.servedBuild = { buildId: 'two' };
   loads[0].reject(new Error('Unable to open terminal')); await settle();
-  assert.equal(pane.textContent, 'Unable to open terminal');
+  assert.equal(pane.textContent, 'Try again');
   assert.ok(s.$('.rail .update-button'));
   assert.deepEqual(called('create'), []);
   const toggle = s.$('[data-pane=chat] [aria-label=Terminal]');
@@ -3378,7 +3378,7 @@ test('after a failed upload the words stay saved as they are changed, and an emp
   let page = await agentChat(world);
   await filePick(page, ['parts.csv']); await page.write('See this'); pressSend(page);
   await eventually(() => page.uploads.length); page.uploads[0].reject(new Error('Upload interrupted.'));
-  await eventually(() => saidIn(page) === 'Upload interrupted.');
+  await eventually(() => saidIn(page) === 'Not sent');
   await page.write('See this table');
   page = await agentChat(world);
   assert.deepEqual([page.box().value, saidIn(page)], ['See this table', 'parts.csv was not sent']);

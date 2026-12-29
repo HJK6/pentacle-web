@@ -315,13 +315,6 @@ function memberForSpec(lane, reads, route) {
 /** Goal classes in the order the lane screen groups them. */
 const GOAL_GROUPS = [['working', 'Working now'], ['moving', 'In progress'], ['blocked', 'Blocked'], ['queued', 'Up next'], ['waiting', 'Waiting']];
 
-/** A failed read in the phone's words. */
-function readErrorText(read) {
-  const message = String(read && (read.error && (read.error.message || read.error)) || '');
-  if (message === 'Incomplete member list. Please retry.') return message;
-  return /timed?\s*out|timeout/i.test(message) ? 'Request timed out' : 'Lane details unavailable';
-}
-
 /** The updates list of all lanes or of one lane; the list itself is drawn by the updates module. */
 function updatesView(lanes, route) {
   const lane = route.laneId ? lanes.find(item => item.lane_id === route.laneId) || null : null;
@@ -460,7 +453,7 @@ function laneDetailView(lane, reads, questions, now, expanded, inventory, curren
   return {
     // As the phone's lane screen: the page waits for its members read, then shows the lead, the bar and the goals by state.
     state: detailHeld ? (slicesWait ? 'loading' : 'ready') : !current ? 'waiting' : failed ? 'error' : 'loading',
-    error: failed ? readErrorText(membersRead) : null,
+    error: failed,
     leadText: lane.parked && lane.parked.reason || lane.latest_update && lane.latest_update.text || lifecycle,
     segments: laneSegments(lane),
     hours: laneHours(lane),
@@ -584,7 +577,7 @@ function goalDetailView(lane, route, reads, questions, expanded, now, current = 
     holds: feed && goalId ? { laneId: lane.lane_id, goalId } : null,
     questions: goalId ? questionsForGoal(questions, lane.lane_id, goalId)
       : questionsForLane(questions, lane.lane_id).filter(item => item.placement && item.placement.kind === 'lane'),
-    error: readFailure(goalRead) ? readErrorText(goalRead) : null,
+    error: readFailure(goalRead),
     readStatus: goalRead && goalRead.status || 'idle',
     head: {
       kind: 'goal', title: goalTitle || '', crumb: lane.title, sub: [word, age].filter(Boolean).join(' · '),
@@ -605,7 +598,7 @@ function specDetailView(lane, route, reads, questions, now) {
     title: member ? memberTitle(member) : route.specTitle || null,
     questions: questionsForSpec(questions, route.specId),
     youSaid: answeredValue(questions, route.specId),
-    error: readFailure(detailRead) ? readErrorText(detailRead) : null,
+    error: readFailure(detailRead),
     readStatus: detailRead && detailRead.status || 'idle',
   };
   if (!member) return { ...base, head: { kind: 'item', title: base.title || '', crumb: routeGoalTitle || lane.title, sub: null, tone: 'green' } };
@@ -648,7 +641,7 @@ function specDetailView(lane, route, reads, questions, now) {
     meta: [worked, seats || readableUnassigned(member), checks?.bar ? null : estimate].filter(Boolean).join(' · '),
     summary: member.summary_line || null,
     checks,
-    checksBar: checks?.bar && { ...checks.bar, label: ` checks resolved${estimate ? ` · ${estimate}` : ''}`, hatch: blocked },
+    checksBar: checks?.bar && { ...checks.bar, label: ` checks${estimate ? ` · ${estimate}` : ''}`, hatch: blocked },
     trouble: readableTrouble(member, now).join(' · ') || null,
     facts,
     recent,

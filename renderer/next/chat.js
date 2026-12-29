@@ -540,8 +540,9 @@ function createChatWindow({ source, actions, extras, env }) {
   }
   // The line above the messages: why there are none yet, or the way to earlier ones.
   function historyNote(id, detail, status, thread) {
-    if (status.message) return `<div class="next-history-note" role="status">${status.message}${status.retry
-      ? '<button type="button" class="next-history-retry">Retry</button>' : ''}</div>`;
+    if (status.message && !status.retry)
+      return `<div class="next-history-note" role="status" aria-label="${status.message}"><i class="next-ring" aria-hidden="true"></i></div>`;
+    if (status.message) return `<div class="next-history-note" role="status">${status.message === 'No messages yet.' ? status.message : ''}<button type="button" class="next-history-retry">Try again</button></div>`;
     if (!(detail?.remainingCount > 0) && !historyReads.hasOlder(id) && !thread?.hasOlder) {
       return thread?.retryHistory && !thread.loadingOlder
         ? '<button type="button" class="next-history-earlier">Try again</button>' : '';

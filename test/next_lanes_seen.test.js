@@ -295,7 +295,7 @@ test('the all-lanes list kept open across a reconnect marks nothing more, and a 
   assert.deepEqual(before.marks, [{ type: 'work_lanes.updates.seen', scope: 'all', through: 9 }], 'opening the list marked its scope once');
   item.swap(null);
   await settle();
-  assert.ok(item.root.querySelector('[data-testid="updates-unavailable"]'), 'while away the list says updates are unavailable');
+  assert.ok(item.root.querySelector('[data-testid="updates-unavailable"]'), 'while away the list waits for the connection');
   const after = feed([update('u-10'), update('u-9', { seen_mark: 3 })]);
   item.swap(after);
   await settle();
