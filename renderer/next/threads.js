@@ -197,7 +197,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       listBody.append(members);
     }
   }
-  function paintRow(host, thread, focusedId, preview = thread.rolling?.hold ? 'On hold' : thread.preview) {
+  function paintRow(host, thread, focusedId, preview = thread.preview) {
     const row = button('threads-row', '', () => select(thread.id, true));
     rowIds.set(row, thread.id);
     row.dataset.threadId = thread.id;

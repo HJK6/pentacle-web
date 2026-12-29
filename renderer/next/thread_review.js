@@ -64,25 +64,24 @@ function proposalNotification({ question }) {
 
 const changed = 'Thread changed. Review the latest details before deciding.';
 const unknown = 'Couldn’t confirm this decision. Check the thread before trying again.';
-const messages = { feedback: 'Feedback sent. No action approved.', released: 'Hold released. Checking again.',
+const messages = { feedback: 'Feedback sent. No action approved.',
   held: 'Thread kept open.', dismissed: 'Suggestion dismissed.', closed: 'Thread closed.', deferred: 'Thread deferred.', merged: 'Threads merged.' };
 
 // A retry of the same explicit Send uses the same request ID even across
 // panel changes and reconnects. No replay or write is triggered by refresh.
 function createReviewActions({ cc, namespace, checkScope, nextId, attempts, refresh, notice }) {
   async function send(id, target, answer, current) {
-    const release = answer === null;
     const value = answer?.selections?.[0];
     const words = [answer?.custom_text, answer?.text, answer?.note].filter(word => word !== undefined);
     if (words.some(word => typeof word !== 'string') || (answer?.selections !== undefined
       && (!Array.isArray(answer.selections) || answer.selections.length > 1))) return false;
     const text = words.filter(present).join('\n');
-    const expected = release ? 'released' : text?.trim() ? 'feedback' : value === 'approve'
+    const expected = text?.trim() ? 'feedback' : value === 'approve'
       ? approvals[target.kind] : value === 'not_now' ? 'dismissed' : value === 'keep_open' ? 'held' : null;
     if (!expected || !current()) return false;
     const command = { type: 'thread_ledger.thread.review.answer', thread_id: id, revision: target.revision,
-      ...(release ? { release_hold: true } : { question_id: target.question.question_id,
-        notification_id: target.question.notification_id, ...(value && { selections: [value] }), ...(text && { text }) }) };
+      question_id: target.question.question_id,
+        notification_id: target.question.notification_id, ...(value && { selections: [value] }), ...(text && { text }) };
     const key = JSON.stringify(command);
     let message = unknown, success = false;
     try {
@@ -92,11 +91,11 @@ function createReviewActions({ cc, namespace, checkScope, nextId, attempts, refr
       await checkScope();
       if (!current()) return false;
       const facts = readRolling(shown);
-      const fresh = release ? facts?.hold : facts?.proposal;
-      if (fresh?.revision !== target.revision || (!release && (fresh.kind !== target.kind
+      const fresh = facts?.proposal;
+      if (fresh?.revision !== target.revision || (fresh.kind !== target.kind
         || fresh.dismissed !== target.dismissed || fresh.due_at !== target.due_at
         || fresh.preview?.survivor_id !== target.preview?.survivor_id
-        || fresh.question.question_id !== target.question.question_id || fresh.question.notification_id !== target.question.notification_id))) {
+        || fresh.question.question_id !== target.question.question_id || fresh.question.notification_id !== target.question.notification_id)) {
         message = changed;
         return false;
       }
