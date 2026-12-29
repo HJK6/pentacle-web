@@ -1864,6 +1864,21 @@ test('merged history shows only proven foreign direct turns once and drops them 
   assert.equal(s.left(), 0);
 });
 
+for (const fraction of ['123900', '123100']) {
+  test('merged history keeps cursor order across pages and refresh at .' + fraction, async t => {
+    // The timeline is newest first, with ascending subject ids at an exact tie.
+    const next = { ...absorbed(2, 'Next input'), subject_id: 'a', happened_at: `2026-01-01T00:00:00.${fraction}Z` };
+    const reply = { ...absorbed(1, 'Earlier reply', 'direct_reply'), subject_id: 'b', happened_at: '2026-01-01T00:00:00.123100Z' };
+    const s = await openExchange(t, after => !after ? [next] : after === next.subject_id ? [reply] : []);
+    assert.deepEqual(chatWords(s), [next.text]);
+    nativeTranscript(s).querySelector('.next-history-earlier').click();
+    await settle();
+    assert.deepEqual(chatWords(s), [reply.text, next.text]);
+    await s.poll();
+    assert.deepEqual(chatWords(s), [reply.text, next.text]);
+  });
+}
+
 test('merged history keeps a direct reply whose id matches a Home receipt', async t => {
   const answer = absorbed(3, 'A distinct answer.', 'direct_reply');
   const post = { ...linkedAnswer, subject_id: answer.subject_id };
@@ -1989,7 +2004,8 @@ test('registered chat covers the native time boundary and preserves the reading 
     timestamp: exchangeTime(i + 2), kind: 'USER', text: 'Native ' + i }));
   s.frame({ type: 'stream_events', stream_id: LEAD.stream_id, events: native });
   await settle();
-  assert.deepEqual(chatWords(s).slice(0, 4), ['Native 0', 'Which colour?', 'Second at the boundary.', 'Native 1']);
+  // The older page comes first on screen. The native row still precedes both tied Home rows.
+  assert.deepEqual(chatWords(s).slice(0, 4), ['Native 0', tied.text, linkedInput.text, 'Native 1']);
   const transcript = nativeTranscript(s), body = transcript.parentElement;
   const rows = () => [...transcript.querySelectorAll('[data-transcript-key]')];
   const rect = top => ({ top, bottom: top + 100, width: 400, height: 100 });

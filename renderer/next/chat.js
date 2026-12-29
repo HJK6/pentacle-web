@@ -137,7 +137,7 @@ function withHomeExchanges(detail, entries) {
     ...item, threadAuthor: rows[index].author, threadRequestId: undefined,
   }));
   const byTime = (a, b) => compareTranscriptTimes(Date.parse(a.timestamp), Date.parse(b.timestamp));
-  linked.sort((a, b) => byTime(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // Linked rows already follow the timeline cursor, including fractional seconds and exact ties.
   const transcriptItems = [];
   let index = 0;
   for (const item of native) {
