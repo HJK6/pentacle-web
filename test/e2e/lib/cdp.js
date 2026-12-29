@@ -33,7 +33,7 @@ function httpJson(port, path) {
   });
 }
 
-/** List all CDP targets (pages, webviews, the separate meeting BrowserWindow, etc.). */
+/** List all CDP targets. */
 async function listTargets(port) {
   return httpJson(port, '/json/list');
 }

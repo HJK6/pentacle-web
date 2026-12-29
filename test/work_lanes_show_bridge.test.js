@@ -154,7 +154,6 @@ test('window.cc workLanesShow is one additive pass-through with the agreed argum
   const transport = fakeTransport(reply);
   const cc = buildCc(transport, {
     clipboard: { writeText() {}, readText: () => '' },
-    chatPopoutContext: null,
     reload() {},
   });
 

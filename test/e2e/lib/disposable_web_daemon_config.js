@@ -28,15 +28,13 @@ const base = require(${JSON.stringify(baseConfig)});
 module.exports = {
   ...base,
   features: { ...base.features, chatUi: true, chatHarnessTelemetry: true,
-    usage: false, mic: false, dashboards: false, sourceTags: true },
+    usage: false, mic: false },
   chatStream: { ...(base.chatStream || {}), url: ${JSON.stringify(wsUrl)},
     tokenPath: ${JSON.stringify(fs.realpathSync(tokenPath))}, autoStart: false,
     hosts: ['mock-host'], machinesFile: '', recentLimit: 5000,
     hostMap: { local: 'mock-host' } },
   hostNames: { 'mock-host': 'Mock Host' },
   hostColors: { 'mock-host': 'green' },
-  machineStats: { ...(base.machineStats || {}), hostIds: ['mock-host'],
-    currentHostId: 'mock-host', hosts: { 'mock-host': {} } },
 };
 `;
   fs.writeFileSync(configFile, body, { encoding: 'utf8', mode: 0o600 });

@@ -47,12 +47,12 @@ async function startDaemon({ artifactsDir, includeReport = false, omitAssistant 
   // Daemon-faithful history window (server.py request_stream_events): the newest
   // `limit` events below before_daemon_seq, clamped to the recent limit.
   let historyWindow = 0;
-  const reportBody = JSON.stringify({ schema_version: 1, title: 'Disposable popout report', sections: [{
+  const reportBody = JSON.stringify({ schema_version: 1, title: 'Disposable report', sections: [{
     id: 'report-section', title: 'Findings', status: 'in_progress', blocks: [{
-      id: 'report-block', type: 'para', runs: [{ type: 'text', text: 'Disposable report body for popout proof.' }],
+      id: 'report-block', type: 'para', runs: [{ type: 'text', text: 'Disposable report body.' }],
     }],
   }] });
-  const report = { asset_id: 'disposable-report', title: 'Disposable popout report',
+  const report = { asset_id: 'disposable-report', title: 'Disposable report',
     content_type: 'report', review_status: 'pending_review', updated_at: '2026-09-26T00:00:00Z',
     session_key: { host: target.host, session_name: target.session_name, stream_id: targetId } };
   const comments = [];

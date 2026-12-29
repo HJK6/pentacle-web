@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -47,14 +48,14 @@ def run():
         message = {'role': kind, 'content': text if kind == 'user' else [{'type': 'text', 'text': text}]}
         transcript.write(json.dumps({'type': kind, 'sessionId': native_id, 'uuid': str(uuid.uuid4()),
                 'timestamp': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'message': message}) + '\n')
-    def command(arguments):
+    def command(arguments, *, stdin=None):
         environment = dict(os.environ)
         environment['AGENT_ORCH_WS_URL'] = (scratch / 'endpoint').read_text().strip()
         environment['AGENT_ORCH_HOST_ID'] = 'local'
         environment['AGENT_ORCH_RUNTIME_DIR'] = str(scratch / 'cli-runtime')
         environment['PENTACLE_FIXTURE_HOME'] = str(scratch / 'home')
         completed = subprocess.run([sys.executable, str(Path(__file__).resolve()), '--cli', *arguments],
-                                   env=environment, capture_output=True, text=True, timeout=15)
+                                   env=environment, input=stdin, capture_output=True, text=True, timeout=15)
         return completed
     print('READY\n⏵⏵ bypass permissions on (synthetic counterpart)\n❯ ', flush=True)
     buffered = []
@@ -77,7 +78,24 @@ def run():
                 '--composite-stream-id', fields['origin'], '--dispatch-id', fields['dispatch_id'],
                 '--reply-to-message-id', fields['reply_to_message_id'], '--publish-kind', 'prose',
                 '--response-state', 'final', '--message', response]
-            if ' --tag <' in contract:
+            if contract.startswith('agent-orch assistant pending-replies '):
+                pending = command(shlex.split(contract)[1:])
+                pending.check_returncode()
+                lookup = json.loads(pending.stdout)
+                key = fields['reply_to_message_id']
+                assert lookup['pending_inputs'] == [key]
+                inputs = {key: {'tags': ['none'], 'none_reason': 'A greeting belongs to no work'}}
+                classify = shlex.split(lookup['classify_command'])
+                assert classify[:3] == ['agent-orch', 'assistant', 'classify']
+                classified = command(classify[1:], stdin=json.dumps(inputs))
+                classified.check_returncode()
+                group, = json.loads(classified.stdout)['pass']['reply_sets']
+                assert group['members'] == [key]
+                final = shlex.split(group['final_command'])
+                assert final[:3] == ['agent-orch', 'assistant', 'publish']
+                argv = final[1:]
+                argv[argv.index('--message') + 1] = response
+            elif ' --tag <' in contract:
                 argv += ['--tag', 'none', '--none-reason', 'A greeting belongs to no work']
             published = command(argv)
             duplicate = command(argv)

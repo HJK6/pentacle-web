@@ -18,8 +18,7 @@
 /* Report assets map the public design fixture mockup onto a report-scoped token layer.
    Accent hues are report-scoped variables (not new global tokens); fonts are the
    self-hosted design faces declared above. */
-.slot-asset-layer.cosmic,
-.asset-popout.cosmic {
+.slot-asset-layer.cosmic {
   --report-base: #0d1117;
   --report-surface: #12171f;
   --report-surface-2: #161d26;

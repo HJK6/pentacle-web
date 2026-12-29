@@ -121,7 +121,7 @@ test('web shim and host bridge preserve voice prompt, tuple and idempotency with
       assert.equal(response.ok, true);
       return response.result;
     }, fire() {}, on() {},
-  }, { clipboard: {}, chatPopoutContext: null, reload() {} });
+  }, { clipboard: {}, reload() {} });
   try {
     const f = fixture();
     const helper = f.make({ getSpawnCatalog: () => cc.chatSpawnCatalog(), spawnAgent: request => cc.chatSpawnV2(request) });
