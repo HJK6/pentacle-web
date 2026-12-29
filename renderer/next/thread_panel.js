@@ -885,7 +885,6 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         ? modelAndEffort(replaceView?.agent?.(shownLead(lastShow))) : '',
       ...summaryModel(state), hue: markHue, combined,
       title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error ? 'Thread unavailable' : row.title),
-      linkedFrom: state.context && lastShow?.linked_from,
       history: native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
       historyError: !!state.error && !combined, historyWaiting: !state.started && !state.error && !state.denied,

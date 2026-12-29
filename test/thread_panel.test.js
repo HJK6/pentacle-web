@@ -1573,17 +1573,14 @@ test('an existing linked draft still opens and can be unlinked without losing it
   assert.equal(sent.input, 'Keep these words');
 });
 
-test('source navigation is offered only for an accessible link in the current detail', async t => {
+test('a thread that was started from another one shows no link to it', async t => {
   const id = 'thr-' + 'c'.repeat(32);
   const older = {...wire.list.threads[0], thread_id: id, canonical_thread_id: id, title: 'Origin'};
   const list = {...wire.list, threads: [...wire.list.threads, older]};
-  const page = await recordPanel(t, { list, show: frame => frame.thread_id === id ?
-    {...noLead, ...older} : {...noLead, linked_from: id} });
-  page.button('Open source').click(); await flush();
-  assert.equal(page.calls('thread_ledger.thread.show').at(-1).thread_id, id);
+  const page = await recordPanel(t, { list, show: () => ({...noLead, linked_from: id}) });
+  assert.ok(page.doc.querySelector('.threads-detail .threads-links'));
   assert.equal(page.button('Open source'), undefined);
-  const hidden = await recordPanel(t, { show: () => ({...noLead, linked_from: id}) });
-  assert.equal(hidden.button('Open source'), undefined);
+  assert.equal(page.doc.querySelector('.threads-links').hidden, true);
 });
 
 test('an explicit first send opens the returned conversation from the refreshed list', async t => {

@@ -229,8 +229,6 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       const { title, open } = thread.combined;
       links.append(button('', 'Open ' + title, open));
     }
-    if (thread.linkedFrom && threads.some(row => row.id === thread.linkedFrom))
-      links.append(button('', 'Open source', () => select(thread.linkedFrom)));
     links.hidden = !links.childElementCount || !!headActions?.asking;
   }
   function paintThread(thread) {
