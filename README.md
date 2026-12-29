@@ -123,6 +123,8 @@ and browser profile. Web checks the old browser key automatically to recover
 its saved drafts. Other browsers get independent storage. A damaged or
 untrusted binding makes local Threads unavailable. Restore the original
 private files before trying again.
+If you changed the port or daemon credential, restore the old settings to
+save your drafts or use `unpair` below to retire the old binding.
 
 To retire the old draft binding, finish or save those drafts first. Type
 `unpair` in the foreground terminal running Web on the host. This removes
