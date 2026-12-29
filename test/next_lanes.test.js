@@ -866,7 +866,8 @@ test('every redraw and destroy unmounts lane question and You said hosts before 
 
 test('fresh spec mount hydrates stored answers and keeps the blocked reason until reload data arrives', async () => {
   const { dom, root } = makeDom();
-  const item = lane({ members: [member('spec-a', 'goal-a', { status: 'blocked', blocked_line: 'a stored choice', ac_checked: 2, ac_total: 4 })], members_total: 1 });
+  const item = lane({ members: [member('spec-a', 'goal-a', { status: 'blocked', blocked_line: 'a stored choice', ac_checked: 2, ac_total: 4,
+    criteria: ['done', 'done', 'open', 'open'].map((disposition, i) => ({ title: `Check ${i + 1}`, disposition })) })], members_total: 1 });
   const held = heldReply(item.lane_id, item.goals, item.members);
   const reads = readController({ getRead: (_laneId, kind) => kind === 'members'
     ? { status: 'held', reply: held }
@@ -1089,11 +1090,12 @@ function shownChecks(root) {
     notice: text('next-lanes-item-checks-notice'), groups, passed };
 }
 
-test('item page: the bar, the results and the list of checks agree, and what is missing is said', () => {
+test('item page: only checks that agree with their list are shown as resolved, and what is missing is said', () => {
   for (const { name, member: fields, shown } of itemCheckCases) {
     const page = itemPage(member('spec-case', 'goal-a', fields));
     page.row().click();
-    assert.deepEqual(shownChecks(page.root), { bar: fields.ac_total ? `${fields.ac_checked}/${fields.ac_total} checks resolved` : null, ...shown }, name);
+    assert.deepEqual(shownChecks(page.root), { ...shown, bar: shown.bar && `${shown.bar} checks resolved` }, name);
+    assert.equal(page.root.textContent.includes('resolved'), !!shown.bar, name);
     page.close();
   }
 });
@@ -1143,7 +1145,7 @@ test('item page: the checks follow the item when it closes and opens again, and 
   const { dom, root } = makeDom();
   const control = mountLanesCard(root, { getState: () => ({ inventory: inventory([item]) }), reads: readController({ getRead: () => ({ status: 'loading', reply: null }) }) });
   control.openSpec({ laneId: 'lane-a', goalId: 'goal-a', specId: 'spec-case' });
-  assert.deepEqual(shownChecks(root), { bar: '2/3 checks resolved', summary: null, warning: null, notice: 'Loading checks', groups: [], passed: [] });
+  assert.deepEqual(shownChecks(root), { bar: null, summary: '3 checks', warning: null, notice: 'Loading checks', groups: [], passed: [] });
   control.destroy(); dom.window.close();
 });
 

@@ -80,6 +80,7 @@ function makeMember(specId, goalIdValue = null, overrides = {}) {
     criteria: [
       { title: 'Synthetic open check', disposition: 'open' },
       { title: 'Synthetic completed check', disposition: 'done' },
+      { title: 'Synthetic second open check', disposition: 'open' },
     ],
     transitions: [],
     recent: [{ at: '2026-11-20T12:00:00Z', spec_id: specId, kind: 'note', text: 'Synthetic fixture progress.' }],
