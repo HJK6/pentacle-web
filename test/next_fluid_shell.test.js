@@ -3429,7 +3429,7 @@ function realSends(t, page) {
   t.after(() => real.dispose());
   real.applyFrame({ type: 'snapshot', events: [], sessions: page.rows.map(row => ({ provider: 'claude', ...row })) });
   real.setSendBridge(() => new Promise(resolve => answers.push(resolve)));
-  for (const name of ['sendTurn', 'unsentThreadMessages', 'dropUnsentThreadMessage', 'forgetUnsentThreadMessages', 'readdressUnsentThreadMessages', 'restoreUnsentThreadMessage']) stub[name] = real[name].bind(real);
+  for (const name of ['sendTurn', 'unsentThreadMessages', 'dropUnsentThreadMessage', 'forgetUnsentThreadMessages', 'readdressUnsentThreadMessages']) stub[name] = real[name].bind(real);
   const { subscribe } = stub;
   stub.subscribe = look => { const offs = [subscribe(look), real.subscribe(look)]; return () => offs.forEach(off => off()); };
   return { real, answers, send() { page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); },
@@ -3486,34 +3486,6 @@ for (const how of ['refused while closed', 'refused while open', 'refused before
     after.shown()[0].querySelector('.slot-chat-send-retry').click(); await after.settle();
     assert.deepEqual(written.map(payload => [payload.input, payload.attachments?.length || 0]), [['Send me once', picture ? 1 : 0]]);
     assert.equal(after.box().value, box); assert.deepEqual(unsentIn(after), []);
-  });
-
-test('a message refused after its thread was left has its row with Retry after a reload', async t => {
-  const world = draftBrowser(t, { realView: true }), page = world.page(), sends = realSends(t, page);
-  await page.open(); await page.write('Send me once'); sends.send(); await eventually(() => sends.answers.length); await page.settle();
-  assert.equal(page.box().value, ''); await page.leave(); world.change('complete'); sends.refuse(0); await page.settle();
-  for (let load = 0; load < 2; load++) {
-    const after = world.page(); realSends(t, after); await after.open(); await after.settle();
-    assert.equal(after.box().value, ''); assert.deepEqual(unsentIn(after), ['Send me once']);
-  }
-});
-
-for (const [found, rows] of [[false, ['Send me once']], [true, []], [null, []]])
-  test(`a message that was on its way at a reload is looked up first (${found === null ? 'no answer' : found ? 'arrived' : 'not there'})`, async t => {
-    const world = draftBrowser(t, { realView: true }), page = world.page(), sends = realSends(t, page), asked = [];
-    await page.open(); await page.write('Send me once'); sends.send(); await eventually(() => sends.answers.length); await page.settle();
-    world.change('complete');
-    const reload = async answer => {
-      const after = world.page(); realSends(t, after);
-      after.window.cc.chatSendReceipt = async (stream, request) => { asked.push([stream, request]); if (answer === null) throw new Error('timeout');
-        return { ok: true, found: answer, receipts: answer ? [{ request_id: request, delivery: 'landed' }] : [] }; };
-      await after.open(); await after.settle(); return after;
-    };
-    const after = await reload(found);
-    assert.equal(after.box().value, ''); assert.deepEqual(unsentIn(after), rows);
-    assert.deepEqual([asked.length, asked[0][0]], [1, binding.stream_id]); assert.match(asked[0][1], /^send-/);
-    // Without an answer it is still stored, and asked for again.
-    if (found === null) { assert.deepEqual(unsentIn(await reload(false)), ['Send me once']); assert.equal(asked[1][1], asked[0][1]); }
   });
 
 test('a refused message stays a row with its agent while that one leads the thread', async t => {
@@ -3973,7 +3945,7 @@ test('a message for a thread leaves every registered composer at once, and its c
     for (const show of refusals) {
       await route.open(); await s.settle();
       box().value = 'for this agent only'; box().dispatchEvent(new s.window.Event('input', { bubbles: true }));
-      s.wire.show = show; pane().querySelector('[data-next-send]').click(); await s.settle();
+      s.wire.show = show; pane().querySelector('[data-next-send]').click(); await s.settle(4);
       assert.equal(box().value, '', name); assert.equal(pane().querySelector('.next-composer-error:not([hidden])')?.textContent, undefined, name);
       assert.deepEqual(s.writes.splice(0), [[route.to, 'for this agent only', 0]], name);
       const check = s.checks.pop();

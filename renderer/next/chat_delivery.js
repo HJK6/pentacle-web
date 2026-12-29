@@ -273,7 +273,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         leaving.add(intent.request_id);
         intent = record ? await outbox.records.persist(intent, persistedVersion)
           : await outbox.persistConfirmedIntent(intent, { confirmed: true, requireNew: true, draftVersion: persistedVersion });
-        committed = true; releaseDraft(); leaveBox(intent.request_id, text, version);
+        committed = true; releaseDraft(); leaveBox(intent.request_id, version);
         if (sendGeneration === generation) { sending = false; update(); }
         announce();
         if (record) { records.track(intent.request_id); void records.reload().catch(() => {}); }
@@ -295,7 +295,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       const stored = !committed && !recordingId && (await storedMessages()).includes(intent?.request_id);
       if (stored) committed = true;
       if (readable() && (stored || error?.code === 'draft_claimed')) {
-        leaveBox(intent.request_id, text, version);
+        leaveBox(intent.request_id, version);
         void records?.reload().catch(() => {});
         onSaved();
       } else if (readable() && !committed) {
@@ -320,15 +320,11 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     }
     return committed && intent.request_id;
   }
-  // The words of a stored message leave the box. What was typed after them stays.
-  function leaveBox(id, text, version) {
+  // The words of a stored message leave the box. If they were changed meanwhile, the box stays as it is.
+  function leaveBox(id, version) {
     pictures.left([id]); attemptedVersion = version;
-    if (!readable()) return;
-    const rest = draftVersion === version ? '' : input.value.startsWith(text) ? input.value.slice(text.length) : null;
-    if (rest === null) return;
-    if (draftVersion === version) composer.setSavedImages();
-    composer.setText(rest); draftVersion++; pending = null;
-    if (rest) saveCurrent();
+    if (!readable() || draftVersion !== version) return;
+    composer.setSavedImages(); composer.setText(''); draftVersion++; pending = null;
   }
   function tryAgain() {
     if (storageFailed) { saveCurrent(); return; }

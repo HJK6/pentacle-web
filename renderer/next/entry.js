@@ -49,7 +49,6 @@ const { createChatHistory } = require('./chat_history');
 const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
 const { registeredSendGuard } = require('./thread_chat');
 const { createDirectDrafts } = require('./direct_drafts');
-const { createThreadSends } = require('./thread_sends');
 const { createAccountDrafts, draftRecord, isThreadDraft, threadDraftKey } = require('./draft_records');
 const { NOT_SENT } = require('./draft_claim');
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
@@ -65,7 +64,6 @@ const catalogLoader = createSpawnCatalogLoader(() => cc.chatSpawnCatalog());
 const root = document.getElementById('app');
 const drafts = createAccountDrafts();
 const directDrafts = createDirectDrafts({ cc, env: window, drafts, chatStore: store });
-const threadSends = createThreadSends({ env: window, chatStore: store, place: directDrafts.place, arrived: directDrafts.arrived });
 let laneInventory = core.emptyWorkLanesInventory();
 let laneInventoryCurrent = false;
 let pendingLaneLink = new URLSearchParams(location.search).get('lane');
@@ -296,7 +294,7 @@ const replaceView = {
   },
 };
 const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, mountChatCard(stage, {
-  key, slot, icons, node, button, sessions, store, cc, config, drafts, directDrafts, threadSends, history: chatHistory,
+  key, slot, icons, node, button, sessions, store, cc, config, drafts, directDrafts, history: chatHistory,
   paintTranscript, attachTranscript, transcriptPlace: element => transcriptPlace(element, true), catalogLoader, hostPresentation,
   loadTerminal: terminalLibrary.load,
   onClose: closeCard, onFullScreen: toggleChatFullScreen, onStarted: admitChat, onUse: usePane,
@@ -526,8 +524,7 @@ const threadDrafts = {
     return Object.assign(draft, rest);
   },
   // Messages that certainly did not reach the agent they were written to.
-  unsent: (namespace, id) => (store.unsentThreadMessages?.(namespace, id) || []).map(item => ({ ...item, rowId: threadSends.rowId(item.id) })),
-  recover: (namespace, id) => threadSends.recover(namespace, id),
+  unsent: (namespace, id) => store.unsentThreadMessages?.(namespace, id) || [],
   returned: id => store.dropUnsentThreadMessage(id),
   watch: look => store.subscribe(look),
 };
@@ -848,7 +845,7 @@ async function addressAssistantReply(id, messageId) {
       streamId: route.binding.stream_id, generation: route.binding.generation });
     const control = chatFor(assistantInner).compose({ host: editor, transcript: voice, streamId: route.binding.stream_id,
       drafts: addressedDrafts.get(key), cc, chatStore: store, env: window, recorderOptions: microphone.recorderOptions,
-      registered: { verify }, threadSends, placeholder: 'Message ' + label.title,
+      registered: { verify }, placeholder: 'Message ' + label.title,
       onSent(sent, clear) {
         dismissReplies();
         sentReplies.set(sent, { scope: start });
@@ -2040,7 +2037,7 @@ cc.onChatStreamFrame(frame => {
   if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); }
   if (state.popover === 'limits') renderPopover();
   if (frame?.connected === true || reconnected) {
-    readySignals++; directDrafts.again(); threadSends.again();
+    readySignals++; directDrafts.again();
     if (recoveryEpoch !== null) void loadSnapshot().catch(() => {});
   }
 });
@@ -2062,7 +2059,7 @@ async function loadSnapshot() {
     else store.applyFrame({ ...snapshotFrame, sessions: sessions() });
     applyLaneFrame(snapshotFrame); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
     void questionNotifications.refreshIdentities();
-    if (snapshot?.connected) { directDrafts.again(); threadSends.again(); }
+    if (snapshot?.connected) directDrafts.again();
     if (typeof cc.notificationList === 'function') {
       const startedAt = questionNotifications.readVersion();
       // A resolved question can have no visible event. Keep its bounded read

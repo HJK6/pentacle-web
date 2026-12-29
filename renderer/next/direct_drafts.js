@@ -113,7 +113,6 @@ function createDirectDrafts({ cc, env, drafts, chatStore }) {
   }
 
   return {
-    place, arrived,
     recover(stream) { wanted.add(stream); return recover(stream).catch(() => {}); },
     // The account was not known when the box opened.
     again() { for (const stream of wanted) void recover(stream).catch(() => {}); },

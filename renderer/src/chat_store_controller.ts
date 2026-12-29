@@ -158,8 +158,8 @@ type VoiceMeta = { voice: { duration_s: number } };
 // Only a thread's own Chat has a `registration`; it names the agent the message was written to.
 type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; streamId: string; generation: string } }; waits?: boolean };
 
-/** A thread message that left its box and certainly did not reach the agent. `request`: not refused, so Retry keeps this number. */
-type UnsentThreadMessage = { id: string; namespace: string; threadId: string; lead: { stream_id: string; generation: string }; text: string; attachments: ChatAttachment[]; request?: string };
+/** A thread message that left its box and certainly did not reach the agent. */
+type UnsentThreadMessage = { id: string; namespace: string; threadId: string; lead: { stream_id: string; generation: string }; text: string; attachments: ChatAttachment[] };
 
 export type ChatSendBridge = (args: {
   streamId: string;
@@ -1199,7 +1199,7 @@ export class ChatStoreController {
       void this.queryReceipt(send.request_id, false);
       return true;
     }
-    const requestId = uncertain || this.unsentMessages.get(optimisticId)?.request === send.request_id ? send.request_id : this.nextRequestId('retry');
+    const requestId = uncertain ? send.request_id : this.nextRequestId('retry');
     const session = this.state.sessions.find(item => item.stream_id === send.stream_id);
     const generation = session?.session_generation;
     if (generation) this.sendSessionGenerations.set(optimisticId, generation);
@@ -1288,40 +1288,20 @@ export class ChatStoreController {
     return [...this.unsentMessages.values()].filter(item => item.namespace === namespace && item.threadId === threadId);
   }
 
-  /** A message of an earlier page that certainly did not arrive (thread_sends.js). */
-  restoreUnsentThreadMessage(item: UnsentThreadMessage): void {
-    if (this.disposed || this.unsentMessages.has(item.id)) return;
-    this.unsentMessages.set(item.id, item);
-    this.notifyListeners();
-  }
-
-  /** This chat leads the thread now. It shows the thread's unsent messages, and Retry sends to it. */
+  /** The agent of the thread came back as a new session in the same chat: Retry sends to that one. */
   readdressUnsentThreadMessages(registered: RegisteredSend): void {
     const now = registered.verify.registration!;
     for (const item of this.unsentThreadMessages(now.namespace, now.threadId)) {
-      const row = this.state.optimisticSends?.[item.id];
-      if (item.lead.stream_id !== now.streamId) delete item.request;
+      if (item.lead.stream_id !== now.streamId) continue;
       item.lead = { stream_id: now.streamId, generation: now.generation };
-      if (row?.stream_id !== now.streamId) this.showUnsent(item, now.streamId);
       if (this.state.optimisticSends?.[item.id]) this.registeredSends.set(item.id, registered);
     }
-  }
-
-  private showUnsent(item: UnsentThreadMessage, streamId: string): void {
-    if (!this.state.sessions.some(row => row.stream_id === streamId)) return;
-    this.discardFailedOptimisticSend(item.id);
-    this.unsentMessages.set(item.id, item);
-    const requestId = item.request || this.nextRequestId('send');
-    const next = sendOptimisticMessage(this.state, { streamId, text: item.text, optimisticId: item.id, requestId, createdAt: Date.now(),
-      windowStartedAt: null, socketGeneration: this.socketGeneration, beginTurn: false, ...(item.attachments.length ? { attachments: item.attachments } : {}) });
-    // An unsent message is nothing the agent's row in the list should show.
-    this.setState({ ...markOptimisticFailedByRequestId(next, requestId, 'Not sent'), sessions: this.state.sessions });
   }
 
   /** The thread shows the message in a row of its own, or its account is gone: this row goes. */
   dropUnsentThreadMessage(id: string): void {
     this.unsentMessages.delete(id);
-    if (!this.discardFailedOptimisticSend(id)) this.notifyListeners();
+    this.discardFailedOptimisticSend(id);
   }
 
   forgetUnsentThreadMessages(namespace: string): void {

@@ -278,8 +278,8 @@ for (const route of ROUTES) {
     s.window.cc.threadShow = async (...args) => { await gate; return show(...args); };
     s.type('First');
     s.button('send').click();
-    await flush();
-    s.type(s.box().value + 'More');
+    await eventually(() => !s.box().value, 'the stored words left the box');
+    s.type('More');
     proceed();
     await eventually(() => answer, 'first message left');
     await settle();

@@ -3864,3 +3864,12 @@ test('a message whose thread was left while it was read keeps its row and its nu
   next.button('Retry').click(); await flush(); await flush(); await flush();
   assert.deepEqual(next.calls(appendV2).map(frame => [frame.request_id, frame.input]), [[intent.request_id, 'Only once']]);
 });
+
+test('words changed while the first message is being stored are kept whole', async t => {
+  const page = await recordPanel(t, { reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }) });
+  typeIn(page, 'yes'); await flush(); page.button('Send').click();
+  box(page).select(); typeIn(page, 'yes please'); await flush(); await flush(); await flush();
+  assert.equal(box(page).value, 'yes please');
+  page.button('Send').click(); await flush(); await flush(); await flush();
+  assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['yes', 'yes please']);
+});
