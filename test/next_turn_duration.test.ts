@@ -20,20 +20,22 @@ test('mounted chat shows known completed times from history and live events with
   const row = (daemon_seq: number, kind: string, text: string, raw = {}) =>
     ({ ...session, daemon_seq, timestamp: '2026-12-29T10:00:00Z', kind, text, raw });
   const cursor = { source: 'structured', transport: 'cursor-stream-json', subtype: 'turn-summary' };
+  const claude = { source: 'structured', transport: 'claude-jsonl', subtype: 'turn-summary', duration_ms: 65000 };
   store.applyFrame({ type: 'snapshot', sessions: [session], events: [] });
   store.applyFrame({ type: 'stream_events', stream_id, events: [
     row(1, 'ASSIST_TEXT', 'Saved result\nWorked for 71s'),
-    row(2, 'SYSTEM', 'Worked for 1m 5s · 3 msgs', { source: 'claude-jsonl', subtype: 'turn-summary', duration_ms: 65000 }),
-    row(3, 'ASSIST', '────── Worked for 72s ──────'),
-    { ...row(4, 'SYSTEM', 'Turn finished', cursor), timestamp: '2026-12-29T10:10:00Z' },
+    row(2, 'SYSTEM', 'Worked for 1m 5s · 3 msgs', { ...claude, message_count: 3 }),
+    row(3, 'SYSTEM', 'Worked for 1m 5s', { ...claude, message_count: 0 }),
+    row(4, 'ASSIST', '────── Worked for 72s ──────'),
+    { ...row(5, 'SYSTEM', 'Turn finished', cursor), timestamp: '2026-12-29T10:10:00Z' },
   ] });
   const times = () => [...element.querySelectorAll('[role="separator"]')].map(node => node.textContent);
   chat.paintTranscript(element, stream_id);
   assert.match(element.textContent, /Saved result/);
   assert.doesNotMatch(element.textContent, /71s|72s|Turn finished/);
-  assert.deepEqual(times(), ['Worked for 1m 5s · 3 msgs']);
-  store.applyFrame({ type: 'chat.event', event: row(5, 'SYSTEM', 'Worked for 8s', cursor) });
+  assert.deepEqual(times(), ['Worked for 1m 5s · 3 msgs', 'Worked for 1m 5s']);
+  store.applyFrame({ type: 'chat.event', event: row(6, 'SYSTEM', 'Worked for 8s', cursor) });
   chat.paintTranscript(element, stream_id);
-  assert.deepEqual(times(), ['Worked for 1m 5s · 3 msgs', 'Worked for 8s']);
+  assert.deepEqual(times(), ['Worked for 1m 5s · 3 msgs', 'Worked for 1m 5s', 'Worked for 8s']);
   assert.doesNotMatch(element.textContent, /71s|72s|Turn finished/);
 });
