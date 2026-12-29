@@ -799,7 +799,7 @@ function mountComposer({
   });
   on(micButton, 'click', () => { void startVoice(); });
   // Without a store for this account an upload is lost with the page, so the browser asks first.
-  on(env, 'beforeunload', event => {
+  on(document.defaultView, 'beforeunload', event => {
     if (draft.warnOnReload && pictures.items.some(item => !item.saved)) event.preventDefault();
   });
 

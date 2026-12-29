@@ -250,7 +250,7 @@ test('Target State 6: attachment validation rejects unsupported, empty, oversize
   await select({ type: 'application/pdf', size: 10, name: 'report.pdf' });
   assert.match(u.document.querySelector('.next-composer-error').textContent, /Only JPEG and PNG/);
   await select({ type: 'image/png', size: 0, name: 'empty.png' });
-  assert.match(u.document.querySelector('.next-composer-error').textContent, /Empty images/);
+  assert.match(u.document.querySelector('.next-composer-error').textContent, /This image is empty/);
   await select({ type: 'image/png', size: 25 * 1024 * 1024 + 1, name: 'large.png' });
   assert.match(u.document.querySelector('.next-composer-error').textContent, /25 MiB/);
 

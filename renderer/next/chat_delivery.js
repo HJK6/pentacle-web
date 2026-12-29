@@ -122,17 +122,17 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
           const moved = refused || show.append_target?.stream_id !== stream_id || show.append_target.generation !== led;
           nextId = unstarted && !moved ? item.intent.request_id : next.request_id;
           if (moved) await actions.replace({ threadId: thread.id, originalRequestId: item.intent.request_id, intent: next, confirmed: true });
-          if (moved && next.type === 'thread_ledger.thread.append.v2') { record = next; return; }
+          if (moved && next.type === 'thread_ledger.thread.append.v2') record = next;
           const callbacks = { show, fresh: true, confirmed: true,
             onCommitted() {
               if (sendGeneration === generation) { sending = false; update(); } },
             onStarted() { void refreshRecovery().catch(() => {}); }, onHandoff() { release(); } };
-          const result = moved || unstarted
+          const result = record ? null : moved || unstarted
             ? await actions.sendUnstarted({ threadId: thread.id, requestId: nextId, input: item.intent.input, ...callbacks })
             : await actions.retry({ threadId: thread.id, originalRequestId: item.intent.request_id, newRequestId: nextId,
               statusRequestId: proof.statusRequestId, response: proof.response, ...callbacks });
-          if (readable() && result.state === 'answered') onReply(nextId);
-        } catch (_) { /* The message keeps its own row. */ }
+          if (readable() && result?.state === 'answered') onReply(nextId);
+        } catch (_) { record = null; /* The message keeps its own row. */ }
         finally {
           release();
           if (nextId && readable()) { try { await refreshRecovery(); } catch (_) {} }

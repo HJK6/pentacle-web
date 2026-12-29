@@ -101,7 +101,7 @@ test('a refused message that the service knows after all is never sent again', a
 for (const kind of ['refused', 'unstarted']) test(`Retry of an ${kind} old message uses the format its thread has now`, async t => {
   const x = kind === 'refused' ? await refusedMessage('to-record-refused') : { ...await fixture('to-record-unstarted'), intent: original() };
   if (kind === 'unstarted') await x.box.persistConfirmedIntent(x.intent, { confirmed: true });
-  const view = await x.mount({ recordEnabled: true, pendingEnabled: true, getShow: async () => ({ ...wire.show, append_protocol: 'composite_v2', append_target: null }),
+  const view = await x.mount({ recordEnabled: true, pendingEnabled: true, getShow: async () => ({ ...wire.show, append_protocol: 'composite_v2', lead: null, lead_qualifies: false, append_target: null }),
     makeIntent: (thread_id, input) => ({ type: 'thread_ledger.thread.append.v2', thread_id, request_id: 'record', input }) });
   t.after(async () => { await view.dispose(); x.dom.window.close(); });
   await retry(x); for (let i = 0; i < 8; i++) await flush();

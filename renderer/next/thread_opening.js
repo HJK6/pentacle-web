@@ -1,6 +1,6 @@
 'use strict';
 const { mountChat } = require('./chat');
-const { createDraftClaim, ALREADY_SENDING } = require('./draft_claim');
+const { createDraftClaim, ALREADY_SENDING, NOT_SENT } = require('./draft_claim');
 const { mountDeliveryRow } = require('./delivery_controls');
 const { pagePictures } = require('./draft_records');
 const { createThreadOpening, validThreadOpening } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
@@ -11,15 +11,16 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
   const key = JSON.stringify(['public-opening-v2', namespace]);
   if (!openingClaims.has(namespace)) openingClaims.set(namespace, createDraftClaim());
   const claim = openingClaims.get(namespace), pictures = pagePictures(env, namespace, 'opening');
+  const update = change => store.transact(async tx => {
+    const previous = (await tx.get(key)) ?? { draft: '' };
+    if (!validThreadOpening(previous)) throw new Error('Opening unavailable');
+    const next = change(previous);
+    if (next !== previous) await tx.put(key, next);
+    return next;
+  });
   const service = createThreadOpening({
     nextId() { const id = env.crypto.randomUUID(); carry?.(id); carry = null; return id; }, online: () => enabled && !disposed && env.navigator?.onLine !== false,
-    update: change => store.transact(async tx => {
-      const previous = (await tx.get(key)) ?? { draft: '' };
-      if (!validThreadOpening(previous)) throw new Error('Opening unavailable');
-      const next = change(previous);
-      if (next !== previous) await tx.put(key, next);
-      return next;
-    }),
+    update,
     async transport(frame) {
       await checkScope();
       if ('original_request_id' in frame) return cc.threadStartStatus(namespace, frame.original_request_id, frame.request_id);
@@ -27,7 +28,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
     },
   });
   let timer, disposed = false, carry = null;
-  let picker = false, source, enabled = false, ready = false, busy = false, expanded = false, pending, refused = [];
+  let picker = false, source, enabled = false, ready = false, busy = false, expanded = false, unsaved = false, pending, refused = [];
   const drafts = doc.createElement('div');
   drafts.className = 'thread-recovery';
   const node = doc.createElement('div'), host = doc.createElement('div'), note = doc.createElement('span');
@@ -57,34 +58,39 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
   node.append(open, unlink, host, note, action, drafts);
   function render() {
     if (disposed) return;
-    node.hidden = !ready || (!enabled && !picker && !pending && !refused.length && !note.textContent);
+    node.hidden = (!ready && !unsaved) || (!enabled && !picker && !pending && !refused.length && !note.textContent && !unsaved);
     unlink.hidden = !source; unlink.disabled = busy;
     host.hidden = !expanded || !enabled;
     if (!host.hidden) editFirst();
     if (editor) host.querySelector('[data-next-send]').disabled = busy || !!pending || !enabled;
     box.placeholder = 'First message in a public thread';
     open.hidden = !picker && (!enabled || expanded || !!pending);
-    action.hidden = !pending;
-    action.textContent = pending?.state === 'failed' ? 'Retry' : 'Check status';
-    action.disabled = busy || (pending?.state === 'failed' && !enabled);
+    action.hidden = !unsaved && pending?.state !== 'failed';
+    action.textContent = unsaved ? 'Try again' : 'Retry';
+    action.disabled = busy || (!unsaved && !enabled);
     drafts.replaceChildren();
     for (const item of refused) {
-      const { button: resume } = mountDeliveryRow(drafts, { text: 'Draft · ' + (item.input || 'Image'), label: 'Resume',
-        disabled: busy || !enabled || !!pending || !!box.value || !!source || !!editor?.snapshot().attachmentCount });
-      resume.onclick = async () => {
-        busy = true; box.readOnly = true; render();
-        try {
-          const saved = await service.resume(item.request_id);
-          source = saved.linked_from; refused = saved.refused ?? []; expanded = true;
-          editFirst(); editor.setText(saved.draft); editor.setSavedImages(saved.resumedMedia?.attachments);
-          note.textContent = '';
-        } catch { failed(); }
-        finally { box.readOnly = false; busy = false; render(); box.focus(); }
-      };
+      mountDeliveryRow(drafts, { text: item.input || 'Image', heading: NOT_SENT, label: 'Retry',
+        disabled: busy || !enabled || !!pending, action: () => void retryRefused(item.request_id) });
     }
   }
   open.onclick = () => { if (picker) return onNew(); expanded = true; render(); box.focus(); };
-  const failed = () => { note.textContent = 'Could not access the saved draft.'; render(); };
+  const failed = () => { unsaved = true; note.textContent = ''; render(); };
+  // The service proved that it did not take this message, so it leaves as a new one.
+  async function retryRefused(id) {
+    if (busy || pending || disposed) return;
+    busy = true; render();
+    try {
+      const saved = await update(({ refused: kept = [], ...previous }) => {
+        const item = kept.find(row => row.request_id === id);
+        if (!item || previous.pending) throw new Error('First message changed');
+        return { ...previous, refused: kept.filter(row => row !== item), pending: { ...item, request_id: env.crypto.randomUUID(), state: 'failed' } };
+      });
+      pending = saved.pending; refused = saved.refused;
+    } catch { busy = false; failed(); return; }
+    busy = false;
+    await run(true);
+  }
   async function alreadySending() {
     note.textContent = ALREADY_SENDING; render();
     await claim.settled();
@@ -93,7 +99,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
   async function run(explicit = false, input = box.value, media, consume, claimed) {
     if (busy || disposed || (media && (!canMedia || pending))) return false;
     if (!canMedia && pending?.state === 'failed' && (pending.attachments || pending.voice)) {
-      note.textContent = 'Thread media unavailable.';
+      note.textContent = NOT_SENT; render();
       return false;
     }
     const original = pending;
@@ -112,7 +118,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
         }, source, media);
       pending = result.saved.pending; source = result.saved.linked_from;
       refused = result.saved.refused ?? [];
-      note.textContent = result.threadId ? 'Sent' : pending?.state === 'failed' ? 'Failed' : pending ? 'Sending' : '';
+      note.textContent = result.threadId ? 'Sent' : pending?.state === 'failed' ? NOT_SENT : pending ? 'Sending' : '';
       if (result.threadId) {
         expanded = !!box.value || !!editor?.snapshot().attachmentCount;
         await refresh(explicit && !expanded ? result.threadId : null);
@@ -133,15 +139,13 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
       render();
     } catch { failed(); }
   };
-  action.onclick = () => run(true);
-  return { node,
-    dispose() { disposed = true; env.clearTimeout(timer); chat.destroy(); },
-    enable(value, supported, chatSpawn) {
-      const nextPicker = !!onNew && chatSpawn === true;
-      if (picker === nextPicker && enabled === value && canMedia === supported) return;
-      picker = nextPicker; enabled = value; canMedia = supported; render();
-    },
-    async restore() {
+  action.onclick = async () => {
+    if (!unsaved) { void run(true); return; }
+    unsaved = false;
+    if (!ready) { await restore(); return; }
+    try { await service.edit(box.value, editor?.savedImages()); render(); } catch { failed(); }
+  };
+  async function restore() {
     try {
       const saved = await service.load();
       pictures.left([saved.pending, ...(saved.refused ?? [])].map(item => item?.request_id));
@@ -150,9 +154,17 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
       pending = saved.pending;
       refused = saved.refused ?? [];
       if (pending?.state === 'sending') void run();
-      if (pending?.state === 'failed') note.textContent = 'Failed';
+      if (pending?.state === 'failed') note.textContent = NOT_SENT;
       render();
     } catch { failed(); }
-  } };
+  }
+  return { node, restore,
+    dispose() { disposed = true; env.clearTimeout(timer); chat.destroy(); },
+    enable(value, supported, chatSpawn) {
+      const nextPicker = !!onNew && chatSpawn === true;
+      if (picker === nextPicker && enabled === value && canMedia === supported) return;
+      picker = nextPicker; enabled = value; canMedia = supported; render();
+    }
+  };
 }
 module.exports = { threadOpeningView };

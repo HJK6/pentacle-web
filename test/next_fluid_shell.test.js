@@ -2845,7 +2845,7 @@ test('Threads popover immediately reprojects lane titles from authorized shell i
   s.frame({ type: 'work_lanes.inventory', ...inventory('Renamed') });
   assert.deepEqual(headings(), ['Renamed', 'Original']);
   s.frame({ connected: true, state_version: 2 });
-  assert.deepEqual(headings(), ['Lane unavailable', 'Lane unavailable']);
+  assert.deepEqual(headings(), ['', '']);
   assert.deepEqual(reads, ['open_attention']);
 });
 

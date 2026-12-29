@@ -103,7 +103,7 @@ function createThreadPopover(cc) {
       if (!button || !current() || !root.contains(button)) return;
       let feedback = 'Copied';
       try { await env.navigator.clipboard.writeText(button.dataset.copyText || ''); }
-      catch { feedback = 'Copy failed'; }
+      catch { feedback = 'Try again'; }
       if (!current() || !root.contains(button)) return;
       button.textContent = feedback;
       env.setTimeout(() => {
@@ -123,7 +123,7 @@ function createThreadPopover(cc) {
       if (!current()) return;
       destroy();
       if (options.onScopeLost) options.onScopeLost();
-      else if (host === popover) popover.replaceChildren(message('Threads unavailable. See the Web guide for setup.'));
+      else if (host === popover) popover.replaceChildren(message('Threads unavailable'));
       else onClose?.();
     }
     // Reopen waits for the authenticated scope, but never displays a second

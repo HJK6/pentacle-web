@@ -18,7 +18,7 @@ test('a registered dispatch accepts a new connection only to the same account an
   await assert.rejects(guard(), /^Error: Not sent$/);
   shown = { ...shown, chat, lead: chat };
   read = () => { scope = { namespace, connectionGeneration: '3' }; return shown; };
-  await assert.rejects(guard(), /Couldn’t verify/);
+  await assert.rejects(guard(), /Not sent/);
   read = () => shown; scope = { namespace: 'b'.repeat(64), connectionGeneration: '3' };
-  await assert.rejects(guard(), /Couldn’t verify/);
+  await assert.rejects(guard(), /Not sent/);
 });

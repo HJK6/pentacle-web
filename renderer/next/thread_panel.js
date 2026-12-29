@@ -1075,7 +1075,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       } },
     },
     onHistoryPosition: (id, position) => session.rememberPosition(id, position),
-    mountDraftComposer: mountComposer, composerNote: '', onOlder: () => { void session.loadOlder(); },
+    mountDraftComposer: mountComposer, onOlder: () => { void session.loadOlder(); },
     onOrder: scheduleBrowse,
     onSelect: selectThread });
   let notificationKey = '', pendingKey = '';

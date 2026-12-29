@@ -821,6 +821,7 @@ function lifecycleService(state = finished()) {
     } };
   return service;
 }
+const rowOf = (page, words) => threadUsers(page).find(row => row.textContent.includes(words));
 const threadUsers = page => [...page.doc.querySelectorAll('.threads-history .slot-chat-row.is-user')];
 
 for (const kind of ['text', 'photo', 'voice']) {
@@ -1162,8 +1163,7 @@ for (const [name, choice] of [['new', { route: 'new' }], ['existing', { route: '
     } });
     page.button('Retry').click(); await flush(); await flush();
     assert.deepEqual(page.calls(appendV2), [{ ...intent, closed_decision: { ...choice, expected_revision: 'rev' } }]);
-    assert.match(threadUsers(page)[0].textContent, /Chosen elsewhere/);
-    assert.ok(page.button('Retry'));
+    assert.ok(rowOf(page, 'Chosen elsewhere').querySelector('.slot-chat-send-retry'));
   });
 }
 
@@ -1175,8 +1175,7 @@ test('a refusal other than a changed revision keeps the words without another ap
   await page.send('Not available yet');
   for (let i = 0; i < 5; i++) await flush();
   assert.equal(page.calls(appendV2).length, 1);
-  assert.match(threadUsers(page)[0].textContent, /Not available yet/);
-  assert.ok(page.button('Retry'));
+  assert.ok(rowOf(page, 'Not available yet').querySelector('.slot-chat-send-retry'));
 });
 
 for (const [name, answer, states] of [
@@ -1203,7 +1202,7 @@ test('a refused message can be dropped from its own row', async t => {
   await page.send('Not needed any more');
   page.doc.querySelector('.slot-chat-send-discard').click(); await flush(); await flush();
   assert.deepEqual(await page.box.records.list(threadId), []);
-  assert.equal(threadUsers(page).length, 0);
+  assert.equal(rowOf(page, 'Not needed any more'), undefined);
   assert.equal(page.input.value, '');
 });
 
@@ -1500,7 +1499,7 @@ test('offline public opening keeps its own ID and sends once only on explicit Re
   assert.deepEqual(again.calls(startV2), [{ type: startV2, request_id: before.request_id, input: original }]);
 });
 
-test('definitive refusal during a first send keeps both drafts without a retry or lookup', async t => {
+test('a refused first message leaves again only with Retry and keeps a newer draft in the box', async t => {
   let reject;
   const page = await openFirstMessage(t, { reply: () => new Promise((_, no) => { reject = no; }) });
   await page.edit('First text');
@@ -1516,13 +1515,11 @@ test('definitive refusal during a first send keeps both drafts without a retry o
   assert.equal(restored.doc.querySelector('[aria-label="First message"]').value, 'Newer text');
   assert.match(restored.doc.body.textContent, /First text/);
   assert.doesNotMatch(restored.doc.body.textContent, /internal detail|Sending/);
-  assert.equal(restored.button('Retry'), undefined);
-  assert.equal(restored.button('Resume').disabled, true);
-  const box = restored.doc.querySelector('[aria-label="First message"]');
-  box.value = ''; box.dispatchEvent(new restored.doc.defaultView.Event('input')); await flush();
-  restored.button('Resume').click(); await flush();
-  assert.equal(box.value, 'First text');
-  assert.equal(restored.calls(startV2).length, 0);
+  restored.button('Retry').click(); await flush(); await flush();
+  const [again, ...rest] = restored.calls(startV2);
+  assert.deepEqual([again.input, rest.length], ['First text', 0]);
+  assert.notEqual(again.request_id, first.request_id);
+  assert.equal(restored.doc.querySelector('[aria-label="First message"]').value, 'Newer text');
 });
 
 test('missing first message reuses its original opening on the blank composer', async t => {
@@ -1554,7 +1551,7 @@ test('unknown first-send status and a switched account never mint a replacement 
   await second.close();
   const back = await recordPanel(t, { store: page.store, select: false, list: blankList,
     reply: frame => ({ thread_id: undefined, state: 'unknown', original_request_id: frame.original_request_id }) });
-  back.button('Check status').click(); await flush();
+  await back.refresh();
   assert.equal(back.calls(startV2).length, 0);
   assert.equal(back.button('Retry'), undefined);
   const reads = back.calls(startStatus);
@@ -1814,7 +1811,7 @@ test('linked first send keeps the original source and image across a lost reply'
   assert.equal(original.linked_from, threadId);
   assert.deepEqual(original.attachments, [savedImage]);
   for (let i = 0; i < 3 && page.calls(startV2).length < 2; i++) {
-    now += 30000; page.button('Check status').click(); await flush();
+    now += 30000; await page.refresh();
   }
   assert.deepEqual(page.calls(startV2), [original, original]);
 });
@@ -1859,7 +1856,7 @@ for (const mode of ['current', 'first']) {
 }
 
 for (const mode of ['first']) {
-  test(`${mode} reopened and edited recovered draft keeps its other photo`, async t => {
+  test(`${mode} message with two photos that was refused leaves whole with Retry, also after reopening`, async t => {
     let firstAttempt = true, uploads = 0;
     const action = mode === 'first' ? startV2 : appendV2;
     const data = { show: withMedia, list: mode === 'first' ? mediaList : wire.list,
@@ -1885,18 +1882,14 @@ for (const mode of ['first']) {
     page.button('Send').click(); await flush();
     const original = page.calls(action)[0];
     assert.equal(original.attachments.length, 2);
-    page.button('Resume').click(); await flush();
-    assert.equal(page.doc.querySelectorAll('[data-next-remove-attachment]').length, 2);
-    page.doc.querySelector('[data-next-remove-attachment]').click(); await flush();
-    assert.equal(page.doc.querySelectorAll('[data-next-remove-attachment]').length, 1);
+    assert.equal(page.doc.querySelectorAll('[data-next-remove-attachment]').length, 0);
     await page.close();
     const reopened = await recordPanel(t, {...data, store: page.store, select: mode === 'current'});
-    reopened.button('Send').click(); await flush();
+    reopened.button('Retry').click(); await flush(); await flush();
     const newAttempt = reopened.calls(action)[0];
     assert.equal(newAttempt?.input, 'Original caption');
-    assert.equal(newAttempt?.attachments?.length, 1);
+    assert.deepEqual(newAttempt?.attachments, original.attachments);
     assert.notEqual(newAttempt?.request_id, original.request_id);
-    assert.equal(newAttempt?.attachments?.[0]?.key, original.attachments[1].key, 'Reopening must retain the remaining photo and never dispatch only the caption');
   });
 }
 
@@ -1914,7 +1907,7 @@ for (const mode of ['current', 'first']) {
     page.button('Send').click(); await flush();
     const frame = page.calls(action)[0];
     assert.equal(frame.attachments.length, 1);
-    const refusal = !!page.button(mode === 'first' ? 'Resume' : 'Retry');
+    const refusal = !!page.button('Retry');
     assert.equal(page.calls(action).length, 1);
     assert.equal(refusal, true, 'A definitive media validation error must keep the message with its way on');
   });
@@ -1942,8 +1935,7 @@ for (const opening of [false, true]) {
       };
       let page = await (opening ? openFirstMessage(t, data) : recordPanel(t, data));
       const check = async () => {
-        if (!opening) return page.refresh();
-        page.button('Check status')?.click(); await flush();
+        await page.refresh();
       };
       await pickPhoto(page);
       page.button('Send').click(); await flush();
@@ -1965,8 +1957,7 @@ for (const opening of [false, true]) {
       assert.equal(page.button('Retry'), undefined);
       assert.deepEqual(page.calls(status).slice(before).map(f => f.original_request_id), [sent.request_id]);
       if (opening) {
-        assert.equal(page.button('Check status'), undefined);
-        assert.equal(page.doc.querySelector('.next-chat-title span')?.textContent, wire.show.title);
+        assert.ok(page.button('Open ' + wire.show.title), 'the confirmed thread is in the list');
         assert.equal(page.calls(appendV2).length, 0);
       } else {
         const rows = await page.box.records.list(threadId);
@@ -2087,7 +2078,7 @@ test('an unchanged Recent refresh leaves the saved draft recovery action focused
   t.after(async () => { await panel.destroy(); dom.window.close(); });
   await flush();
   const resume = document.querySelector('.thread-recovery button');
-  assert.equal(resume.textContent, 'Resume');
+  assert.equal(resume.textContent, 'Retry');
   resume.focus();
   assert.equal(document.activeElement, resume);
   tick(); await flush();
@@ -2522,7 +2513,7 @@ test('mounted By lane reacts to inventory alone and retains opening draft, focus
   assert.equal(opening.value, 'Keep my draft');
   assert.deepEqual([opening.selectionStart, opening.selectionEnd], [2, 5]);
   current = { ...current, inventoryCurrent: false }; listener();
-  assert.deepEqual(headings(), ['Lane unavailable', 'Lane unavailable']);
+  assert.deepEqual(headings(), ['', '']);
   assert.equal(document.querySelectorAll('.threads-row').length, 2);
   assert.equal(reads, 1);
   connectionEpoch = 2;

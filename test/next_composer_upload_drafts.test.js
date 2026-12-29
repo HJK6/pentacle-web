@@ -56,7 +56,7 @@ function page(t, { indexedDB = fakeIndexedDB(), locks, namespace } = {}) {
   const $ = css => host.querySelector(css);
   t.after(async () => { await controller?.dispose(); window.close(); });
   return {
-    sends, uploads,
+    window, sends, uploads,
     recover: () => directDrafts.recover('fixture:a'),
     status: () => $('[data-next-upload]').textContent,
     settle() {

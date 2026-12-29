@@ -15,7 +15,7 @@ const setLaneHue = typeof module !== 'undefined' ? require('./thread_filing').se
 
 // This view consumes already-authorized thread data supplied by its owner. It
 // deliberately has no transport: list/show do not establish a writable route.
-function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, composerNote, opening, summaryActions = {}, browseState = {}, onHistoryPosition, replaceView } = {}) {
+function mountThreads(root, { questionController, icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose = () => {}, onSelect = () => {}, onOrder, onOlder = () => {}, conversation = {}, mountDraftComposer, opening, summaryActions = {}, browseState = {}, onHistoryPosition, replaceView } = {}) {
   const doc = root.ownerDocument;
   const hostClass = root.className || '';
   const rowIds = new WeakMap(), groupKeys = new WeakMap();
@@ -132,7 +132,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     const enabled = !!questionController?.() && items.some(thread => thread.rolling);
     pendingButton.hidden = !enabled;
     pendingButton.textContent = 'All pending · ' + (needs.length + review.length) + ' ›';
-    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', 'No threads to show.'));
+    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', 'No threads yet.'));
     else if (order === 'recent') {
       const recent = recentRows(items);
       const questions = new Map();
@@ -144,7 +144,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
         for (const thread of waiting) paintRow(listBody, thread, focusedId, questions.get(thread.id));
       }
       if (review.length) {
-        listBody.append(el('h3', 'threads-section-title', 'Review · ' + review.length + (review.length > 2 ? ' · Showing 2' : '')));
+        listBody.append(el('h3', 'threads-section-title', 'Review · ' + review.length));
         for (const { thread, proposal } of review.slice(0, 2)) {
           featured.add(thread);
           const action = proposal.question.envelope.options.find(option => option.value === 'approve');
@@ -182,8 +182,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     });
     groupKeys.set(heading, key);
     heading.setAttribute('aria-expanded', String(isExpanded));
-    const title = entries[0].lane || 'Lane unavailable';
-    heading.setAttribute('aria-label', `${title}, ${entries.length} ${entries.length === 1 ? 'thread' : 'threads'}${waitingCount ? `, ${waitingCount} needs you` : ''}`);
+    const title = entries[0].lane || '';
+    heading.setAttribute('aria-label', `${title && title + ', '}${entries.length} ${entries.length === 1 ? 'thread' : 'threads'}${waitingCount ? `, ${waitingCount} needs you` : ''}`);
     setLaneHue(heading, entries[0].hue);
     const dot = el('span', 'threads-lane-dot'); dot.setAttribute('aria-hidden', 'true');
     const counts = el('span', 'threads-group-count');
@@ -220,7 +220,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   function showTitle(title) {
     detailTitle.textContent = title || '';
     const switcher = detailTitle.parentElement;
-    switcher.title = title || 'Switch thread';
+    switcher.title = title || '';
     switcher.setAttribute('aria-description', title || '');
   }
   function showLinks(thread) {
@@ -291,13 +291,10 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     if (thread.historyRevoked) { compose.hidden = true; return; }
     if (typeof mountDraftComposer === 'function') {
       composer = mountDraftComposer(compose, thread, composerDrafts, historyChat);
-      const note = composerNote === undefined ? 'Sending is unavailable.' : composerNote;
-      if (note) compose.append(el('span', 'threads-compose-note', note));
       return;
     }
     composer = historyChat.compose({ host: compose, streamId: '', draftKey: `thread:${thread.id}`, drafts: composerDrafts,
       draftOnly: true, placeholder: `Message ${thread.title}`, env: doc.defaultView });
-    compose.append(el('span', 'threads-compose-note', 'Sending is unavailable.'));
   }
   function paint(showPending = false) {
     pending?.destroy(); pending = null;

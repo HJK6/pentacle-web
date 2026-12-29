@@ -115,7 +115,7 @@ test('passive reads and automatic mounts cannot request enrollment or open draft
     const panel = mount(host, { env, ...options });
     for (let i = 0; i < 20 && !host.textContent.startsWith('Threads unavailable'); i++)
       await new Promise(resolve => setImmediate(resolve));
-    assert.equal(host.textContent, 'Threads unavailable. See the Web guide for setup.');
+    assert.equal(host.textContent, 'Threads unavailable');
     panel.destroy();
   }
   assert.ok(stores.every(name => name === 'pentacle-thread-pair-v1'));

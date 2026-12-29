@@ -17,11 +17,11 @@ const { decodeMessageSummary } = require('../../pentacle-chat-core/src/services/
 const { parseDashboardLinkEvent } = require('../../pentacle-chat-core/src/services/dashboardLinks.ts');
 
 function lanePresentation(filing, group) {
-  if (!filing) return { lane: 'Lane unavailable', laneState: 'unknown', homeLaneId: null };
+  if (!filing) return { lane: '', laneState: 'unknown', homeLaneId: null };
   const id = filing.home_lane;
   if (id === null) return { lane: 'No lane', laneState: 'none', homeLaneId: null };
   if (!group.title) {
-    return { lane: 'Lane unavailable', laneState: 'unknown', homeLaneId: id };
+    return { lane: '', laneState: 'unknown', homeLaneId: id };
   }
   return { lane: group.title, laneState: 'known', homeLaneId: id };
 }
