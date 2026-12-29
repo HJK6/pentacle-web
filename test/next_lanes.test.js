@@ -1510,3 +1510,16 @@ test('F13: a screen head\'s crumb is in capitals and its title runs to two lines
   control.destroy();
   dom.window.close();
 });
+
+test('lane activity on the live list takes priority over cached detail, with a fallback for older lists', () => {
+  for (const [activity, detail, expected] of [
+    ['idle', 'working', false], ['working', 'idle', true], ['idle', undefined, false],
+    [undefined, 'idle', false], [undefined, 'working', true], [undefined, undefined, true],
+  ]) {
+    const item = lane({ state: 'active', activity, lead: { presence: { working: true } } });
+    const reply = heldReply(item.lane_id, item.goals, [], { projection: { activity: detail } });
+    const reads = readController({ getRead: () => ({ status: 'held', reply }) });
+    const model = buildLanesViewModel({ inventory: inventory([item]), reads, route: { level: 'lane', laneId: item.lane_id } });
+    assert.equal(model.head.tone, expected ? 'green' : null, `list ${activity}, detail ${detail}`);
+  }
+});

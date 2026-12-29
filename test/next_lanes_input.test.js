@@ -63,3 +63,24 @@ test('input: for a missing road and for a road the web normalizer made null noth
   assert.deepEqual(readableDots(noRoad), { dots: ['moving', 'next'], more: 1 });
   assert.deepEqual(readableDots(inputOf('wl-idle').lane), { dots: [], more: 0 });
 });
+
+test('lane activity controls the working flag, class and home counts before preview and goal hints', () => {
+  const lead = { presence: { working: true } };
+  const progress = byId('wl-seat').progress;
+  const rows = laneInputs([
+    { activity: 'idle', lead, goal_classes: 'm-' },
+    { activity: 'idle', progress },
+    { activity: 'idle', goal_classes: 'w-' },
+    { activity: 'blocked', goal_road: 'w' },
+    { activity: 'working' },
+    { activity: 'working', state: 'paused', lead },
+    { activity: 'working', parked: { at: null, reason: null }, lead },
+    { lead }, { activity: null, progress }, { goal_road: 'w' },
+  ].map(lane => ({ state: 'active', ...lane })));
+  assert.deepEqual(rows.map(row => [row.working, row.cls]), [
+    [false, 'moving'], [false, 'idle'], [false, 'idle'], [false, 'idle'],
+    [true, 'working'], [false, 'paused'], [false, 'parked'],
+    [true, 'working'], [true, 'working'], [false, 'working'],
+  ]);
+  assert.deepEqual(readableHomeCounts(rows.map(row => row.cls)), { working: 4, moving: 1, quiet: 4, parked: 1 });
+});

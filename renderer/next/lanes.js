@@ -437,6 +437,9 @@ function laneDetailView(lane, reads, questions, now, expanded, inventory, curren
   const unknownMore = isCapped && !detail.reply ? Math.max(0, Number(lane.goals_total || sentCount) - sentCount) : 0;
   const defaultStop = stops.find(stop => stop.isDefault);
   const looseDone = membersComplete && !defaultStop ? detail.members.filter(member => !member.goal_id && (member.status === 'completed' || member.terminal === 'completed') && !readableDeprecated(member)) : [];
+  // Detail can outlive a presence change. Only fill a missing list signal from it.
+  const activity = detail.reply?.projection?.activity;
+  if (lane.activity == null && activity != null) lane = { ...lane, activity };
   const input = laneInputs([lane], questions)[0];
   const cls = input.cls;
   const project = lane.project_id ? asArray(inventory && inventory.projects).find(item => item.project_id === lane.project_id && asArray(item.lanes).includes(lane.lane_id)) : null;
