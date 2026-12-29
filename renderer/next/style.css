@@ -1171,7 +1171,6 @@ html[data-rail=top] .popover.threads-popover .threads-list{max-height:calc(100dv
 .threads-pending-head{display:flex;align-items:center;gap:12px;padding:16px 24px}
 .threads-pending-head .threads-review-link{width:40px;height:40px;font-size:26px;line-height:1;color:var(--dim)}
 .threads-pending-head h2{font:700 19px/1.4 var(--display);margin:0}
-.threads-pending-head span{color:var(--dim);font:12px/1.4 var(--mono)}
 .threads-pending-body{min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding:12px}
 .threads-pending-list{max-width:900px;margin:auto;padding:0 20px 32px}
 .threads-pending-list .threads-section-title{margin:18px 0 4px;font-size:14px}
