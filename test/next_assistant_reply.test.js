@@ -1811,8 +1811,8 @@ const chatPane = '[data-pane=chat]';
 const nativeTranscript = s => s.$(chatPane + ' .thread-inner');
 const chatWords = s => [...nativeTranscript(s).querySelectorAll('.slot-chat-message-copy')].map(node => node.dataset.copyText);
 
-async function openExchange(t, timeline) {
-  const s = await shell(t);
+async function openExchange(t, timeline, send) {
+  const s = await shell(t, { send });
   // Drive the existing panel poll, without waiting five seconds or speeding up unrelated timers.
   const later = s.window.setTimeout, polls = [];
   s.window.setTimeout = (fn, ms, ...args) => {
@@ -1833,6 +1833,89 @@ async function openExchange(t, timeline) {
   await settle();
   return s;
 }
+
+const absorbed = (n, text, kind = 'direct_message', stream = 'local:earlier') => exchangeRow(n, text, {
+  subject_stream: stream, subject_kind: kind, entry_kind: kind, subject_id: '42',
+  author: kind === 'direct_reply' ? stream : 'operator', opening_words: 'Same opening', pointer: {},
+});
+
+test('merged history shows only proven foreign direct turns once and drops them on denial', async t => {
+  const question = absorbed(1, 'Same opening\nLake');
+  const answer = absorbed(3, 'A boat.', 'direct_reply');
+  const other = absorbed(4, 'Same opening\nForest', 'direct_message', 'local:other');
+  const rows = [linkedAnswer, other, answer, question,
+    { ...absorbed(0, 'Compact'), subject_id: 'a', full_text: false },
+    { ...absorbed(-1, 'Missing'), subject_id: 'b', source_missing: true },
+    { ...absorbed(-2, 'Mismatched'), subject_id: 'c', entry_kind: 'publication' },
+    absorbed(-3, 'Unattributed', 'direct_reply', ''),
+    absorbed(-4, 'Native duplicate', 'direct_message', LEAD.stream_id)];
+  const s = await openExchange(t, after => after ? [] : rows);
+  s.frame({ type: 'stream_events', stream_id: LEAD.stream_id, events: [
+    { stream_id: LEAD.stream_id, daemon_seq: 42, kind: 'ASSIST_TEXT', text: 'Native answer.', provider: 'codex', timestamp: exchangeTime(2) },
+  ] });
+  await s.poll();
+  assert.deepEqual(chatWords(s), [question.text, 'Native answer.', answer.text, other.text, linkedAnswer.text]);
+  const detail = s.store.selectSessionDetail(LEAD.stream_id, { visibleCount: 'all', includeDraft: false });
+  assert.deepEqual(Array.from(detail.transcriptItems, item => item.text), ['Native answer.']);
+  assert.equal(nativeTranscript(s).querySelector('[data-home-exchange] [data-reply-message-id]'), null);
+  s.window.cc.threadTimeline = async () => ({ type: 'thread_ledger.error', error_code: 'thread_unavailable' });
+  await s.poll();
+  assert.doesNotMatch(s.window.document.body.textContent, /Same opening|A boat|Navy/);
+  assert.equal(s.left(), 0);
+});
+
+for (const fraction of ['123900', '123100']) {
+  test('merged history keeps cursor order across pages and refresh at .' + fraction, async t => {
+    // The timeline is newest first, with ascending subject ids at an exact tie.
+    const next = { ...absorbed(2, 'Next input'), subject_id: 'a', happened_at: `2026-01-01T00:00:00.${fraction}Z` };
+    const reply = { ...absorbed(1, 'Earlier reply', 'direct_reply'), subject_id: 'b', happened_at: '2026-01-01T00:00:00.123100Z' };
+    const s = await openExchange(t, after => !after ? [next] : after === next.subject_id ? [reply] : []);
+    assert.deepEqual(chatWords(s), [next.text]);
+    nativeTranscript(s).querySelector('.next-history-earlier').click();
+    await settle();
+    assert.deepEqual(chatWords(s), [reply.text, next.text]);
+    await s.poll();
+    assert.deepEqual(chatWords(s), [reply.text, next.text]);
+  });
+}
+
+test('merged history keeps a direct reply whose id matches a Home receipt', async t => {
+  const answer = absorbed(3, 'A distinct answer.', 'direct_reply');
+  const post = { ...linkedAnswer, subject_id: answer.subject_id };
+  const s = await openExchange(t, after => after ? [] : [post, answer]);
+  const show = s.window.cc.threadShow;
+  s.window.cc.threadShow = async (...args) => ({ ...await show(...args), promise_receipts: [{
+    thread_id: THREAD, publication_key: post.subject_id, text: post.text, timestamp: post.happened_at, author: post.author,
+  }] });
+  await s.poll();
+  assert.deepEqual(chatWords(s), [answer.text, post.text]);
+  assert.equal(nativeTranscript(s).querySelectorAll('[data-home-exchange]').length, 1);
+});
+
+test('merged history rechecks an older direct-only page during a pending send', async t => {
+  const head = exchangeRow(7, 'Latest.');
+  const answer = absorbed(3, 'Older reply.', 'direct_reply');
+  const input = absorbed(1, 'Earlier input.');
+  let older = [answer, input];
+  const pending = Promise.withResolvers();
+  const s = await openExchange(t, after => !after ? [head] : after === head.subject_id ? older : [], () => pending.promise);
+  nativeTranscript(s).querySelector('.next-history-earlier').click();
+  await settle();
+  assert.deepEqual(chatWords(s), [input.text, answer.text, head.text]);
+  assert.equal(s.left(), 0);
+  const box = s.$(chatPane + ' [data-next-message]');
+  box.value = 'Keep going'; box.dispatchEvent(new s.window.Event('input', { bubbles: true }));
+  s.$(chatPane + ' [data-next-send]').click();
+  await eventually(() => s.left(), 'native send');
+  older = [{ ...answer, source_missing: true }, input];
+  await s.poll();
+  assert.deepEqual(chatWords(s), [input.text, head.text, 'Keep going']);
+  assert.doesNotMatch(nativeTranscript(s).dataset.rendered, /Older reply/);
+  assert.deepEqual(s.sends.map(call => [call.stream, call.text]), [[LEAD.stream_id, 'Keep going']]);
+  assert.equal(s.appends.length, 0);
+  pending.resolve({ ok: true });
+  await settle();
+});
 
 test('registered chat interleaves Home messages, acknowledgments and finals once and still sends to the lead', async t => {
   const ack = exchangeRow(3, 'Checking.', { author: 'local:desk' });
@@ -1921,7 +2004,8 @@ test('registered chat covers the native time boundary and preserves the reading 
     timestamp: exchangeTime(i + 2), kind: 'USER', text: 'Native ' + i }));
   s.frame({ type: 'stream_events', stream_id: LEAD.stream_id, events: native });
   await settle();
-  assert.deepEqual(chatWords(s).slice(0, 4), ['Native 0', 'Which colour?', 'Second at the boundary.', 'Native 1']);
+  // The older page comes first on screen. The native row still precedes both tied Home rows.
+  assert.deepEqual(chatWords(s).slice(0, 4), ['Native 0', tied.text, linkedInput.text, 'Native 1']);
   const transcript = nativeTranscript(s), body = transcript.parentElement;
   const rows = () => [...transcript.querySelectorAll('[data-transcript-key]')];
   const rect = top => ({ top, bottom: top + 100, width: 400, height: 100 });

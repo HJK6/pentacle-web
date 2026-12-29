@@ -88,6 +88,8 @@ function presentTimelinePage(page, threadMedia, cursor) {
       return {
         ...(summary && { summary }),
         identity: [row.subject_kind, row.subject_stream, row.subject_id],
+        ...(row.entry_kind === row.subject_kind && (row.subject_kind === 'direct_message' || row.subject_kind === 'direct_reply')
+          && { directTurn: true }),
         kind: presentation === 'activity' ? 'event' : presentation,
         ...(threadMedia && presentation === 'input' && body.full && !body.sourceMissing && {
           ...(row.attachments && { attachments: row.attachments }), ...(row.voice && { voice: row.voice }),

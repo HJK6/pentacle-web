@@ -129,7 +129,7 @@ function withHomeExchanges(detail, entries) {
   const receipts = new Set(native.filter(item => String(item.id).startsWith('thread-receipt:')).map(item => item.messageId));
   const bySource = new Map();
   for (const row of entries) {
-    if (row.kind === 'reply' && receipts.has('publication:' + row.subjectId)) continue;
+    if (row.subjectKind === 'publication' && receipts.has('publication:' + row.subjectId)) continue;
     bySource.set(threadChatEntryKey(row), row);
   }
   const rows = [...bySource.values()];
@@ -137,7 +137,7 @@ function withHomeExchanges(detail, entries) {
     ...item, threadAuthor: rows[index].author, threadRequestId: undefined,
   }));
   const byTime = (a, b) => compareTranscriptTimes(Date.parse(a.timestamp), Date.parse(b.timestamp));
-  linked.sort((a, b) => byTime(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // Linked rows already follow the timeline cursor, including fractional seconds and exact ties.
   const transcriptItems = [];
   let index = 0;
   for (const item of native) {
