@@ -3,6 +3,14 @@
 const { setLaneHue } = require('./thread_filing');
 const { utcLocalizer } = require('../../pentacle-chat-core/src/services/utcProse.ts');
 
+// Compare explicit dates to the viewing day. Only bare clocks need the source day.
+function reviewLocalizer(now, sourceTime) {
+  const dated = utcLocalizer(now, undefined, { datedOnly: true });
+  if (!sourceTime) return dated;
+  const clocks = utcLocalizer(sourceTime);
+  return text => clocks(dated(text));
+}
+
 function add(host, tag, cls, label) {
   const node = host.ownerDocument.createElement(tag);
   node.className = cls;
@@ -24,7 +32,7 @@ function mountThreadDecision(host, controller, context) {
   const { threadId, review, threadScope } = context;
   if (!review) return controller.mountCards(host, context);
   const { proposal, hold, notice, back, sendReview, recap } = review;
-  const localize = utcLocalizer(new Date().toISOString());
+  const localize = reviewLocalizer(new Date().toISOString(), recap?.sourceTime);
   if (recap) {
     const note = add(host, 'section', 'thread-recap');
     add(note, 'small', '', 'Recap');
@@ -116,7 +124,7 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
     const signature = JSON.stringify([active?.id, notice, needs.length, items.map(item => [item.id, item.title,
       item.notificationId, item.revisionId, item.proposal, item.thread.id, item.thread.title, item.thread.threadState, item.thread.hue, item.thread.mark])]);
     if (prior === signature) return;
-    const localize = utcLocalizer(new Date().toISOString());
+    const now = new Date().toISOString();
     const top = prior ? body.scrollTop : browseState.pendingTop || 0;
     const focus = list.contains(doc.activeElement) ? controller.captureFocus?.() : null;
     const nextKey = active && !active.proposal ? JSON.stringify([active.thread.id, active.thread.threadState,
@@ -152,6 +160,8 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
         select.append(glyph);
         const words = add(select, 'span', 'threads-row-body');
         add(words, 'strong', '', thread.title);
+        // Ordinary titles already use the notification time. Only proposals carry raw reasons.
+        const localize = reviewLocalizer(now, proposal?.question.created_at);
         add(words, 'span', 'threads-preview', localize(title));
         const link = button(row, 'threads-review-link', 'Open chat ›', () => onThread(thread.id, id));
         link.setAttribute('aria-label', 'Open ' + thread.title + ' in chat');

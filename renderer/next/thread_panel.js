@@ -39,7 +39,9 @@ function quietRecap(show) {
     || !text(recap?.revision) || !text(recap.summary) || typeof recap.owner !== 'string' || typeof recap.next !== 'string'
     || !Array.isArray(recap.sources) || !recap.sources.length || !recap.sources.every(source =>
       text(source?.subject_kind) && text(source.subject_stream) && text(source.subject_id) && validTime(source.happened_at))) return;
-  return { revision: recap.revision, summary: recap.summary, owner: recap.owner, next: recap.next };
+  // The service orders recap sources from oldest to newest.
+  return { revision: recap.revision, summary: recap.summary, owner: recap.owner, next: recap.next,
+    sourceTime: recap.sources.at(-1).happened_at };
 }
 
 // All IO is scoped to the authenticated host. Losing scope tears down the panel.
