@@ -7,6 +7,9 @@ const { buildLanesViewModel, mountLanesCard } = require('../renderer/next/lanes'
 const { createQuestions } = require('../renderer/next/questions');
 const { applyWorkLanesFrame, emptyWorkLanesInventory } = require('../pentacle-chat-core/src/services/workLanes.ts');
 const liveLaneFixture = require('./fixtures/next_lanes_live_redacted.json');
+const itemStatusCases = require('../pentacle-chat-core/tests/fixtures/item-status-cases.json');
+const itemCheckCases = require('../pentacle-chat-core/tests/fixtures/item-check-cases.json');
+const acceptanceCases = require('../pentacle-chat-core/tests/fixtures/acceptance-cases.json').cases;
 
 function goal(goalId, title, rank, extra = {}) {
   return { goal_id: goalId, title, rank, state: 'in_progress', done: 0, total: 2, moving: 1, blocked: 0, working: false, ...extra };
@@ -716,8 +719,7 @@ test('U3 loose completed work stays in Finished earlier and specs omit absent cr
   assert.equal(laneModel.stops.some(stop => stop.isDefault), false);
   const specModel = buildLanesViewModel({ inventory: inventory([item]), reads,
     route: { level: 'spec', laneId: item.lane_id, goalId: null, specId: completed.spec_id } });
-  assert.deepEqual(specModel.criteriaLeft, []);
-  assert.deepEqual(specModel.criteriaPassed, []);
+  assert.equal(specModel.checks, null);
   assert.deepEqual(specModel.recent, []);
 
   const { dom, root } = makeDom();
@@ -895,7 +897,7 @@ test('fresh spec mount hydrates stored answers and keeps the blocked reason unti
   assert.equal(reason(), null, 'a stored answer replaces the reason');
   assert.equal(root.querySelector('.next-question-you-said-label')?.textContent, 'You said');
   assert.equal(root.querySelector('.next-question-you-said-answer')?.textContent, 'Continue');
-  assert.equal(root.querySelector('[data-testid="next-lanes-spec-bar-label"]')?.textContent, '2/4 checks');
+  assert.equal(root.querySelector('[data-testid="next-lanes-spec-bar-label"]')?.textContent, '2/4 checks resolved');
   assert.equal(root.querySelector('[data-testid="next-lanes-spec-bar"] .next-lanes-roadbar-bar i')?.style.width, '50%');
   assert.ok(root.querySelector('[data-testid="next-lanes-spec-bar-hatch"]'), 'a blocked item\'s checks bar is hatched');
   control.destroy();
@@ -984,11 +986,11 @@ test('a lane redraw leaves focus outside the question cards where it is', () => 
   f.finish();
 });
 
-test('the item page stage follows the stored stage and lead presence across age and lane lifecycle, and a deprecated item has no row', () => {
+test('the item page stage follows the stored stage, never the lead, across age and lane lifecycle, and a deprecated item has no row', () => {
   const now = Date.parse('2026-11-10T12:00:00Z');
   const stages = [
     ['backlog', 'Backlog'], ['ready_for_dev', 'Ready for dev'], ['analysis', 'Analysis'],
-    ['in_progress', 'Ready'], ['needs_qa', 'Needs QA'], ['blocked', 'Blocked'],
+    ['in_progress', 'In progress'], ['needs_qa', 'Needs QA'], ['blocked', 'Blocked'],
     ['completed', 'Done'], ['deprecated', 'Deprecated'],
   ];
   const lanes = [
@@ -1009,7 +1011,7 @@ test('the item page stage follows the stored stage and lead presence across age 
           const specId = `spec-${status}`;
           const context = `${state}${parked ? ' parked' : ''}, ${status}, lead=${!!lead}, age=${days}`;
           const detail = buildLanesViewModel({ ...input, route: { ...goalRoute, level: 'spec', specId } });
-          assert.equal(detail.stage, lead ? 'In progress' : word, context);
+          assert.equal(detail.stage, word, context);
           const row = rows.find(entry => entry.specId === specId);
           if (status === 'deprecated') assert.equal(row, undefined, context);
           else assert.ok(row, context);
@@ -1027,22 +1029,121 @@ test('lane detail names stored lifecycle including Done', () => {
   }
 });
 
-test('goal page: In progress requires a lead; an unled item stays Not started and its page shows its stored stage', () => {
-  const rows = [member('ready-item', 'goal-a', { status: 'in_progress', lead_seat: null }), member('led-item', 'goal-a', { status: 'analysis', lead_seat: { stream_id: 'host:lead' } }), member('review-item', 'goal-a', { status: 'needs_qa', lead_seat: null })];
-  const item = lane({ members: rows, members_total: rows.length });
-  const reads = readController({ getRead: () => ({ status: 'held', reply: heldReply(item.lane_id, item.goals, rows) }) });
-  const { dom, root } = makeDom(); const control = mountLanesCard(root, { getState: () => ({ inventory: inventory([item]) }), reads });
-  control.openGoal(item.lane_id, 'goal-a', 'Synthetic goal');
-  const row = id => root.querySelector(`[data-testid="next-lanes-spec-row-${id}"]`);
-  const inGroup = (id, group) => !!row(id).closest(`[data-testid="next-lanes-goal-group-${group}"]`);
-  assert.ok(inGroup('led-item', 'in_progress'));
-  assert.ok(inGroup('ready-item', 'next'));
-  assert.ok(inGroup('review-item', 'next'));
-  for (const [id, stage] of [['ready-item', 'Ready'], ['review-item', 'Needs QA'], ['led-item', 'In progress']]) {
-    row(id).click();
-    assert.equal(root.querySelector('[data-testid="next-lanes-item-stage"]').textContent, stage, id);
-    control.back();
+/** The goal page of one item, drawn from a held detail reply; `set` replaces the item as a newer inventory and reply do. */
+function itemPage(first, goalClass = 'm') {
+  let row = first;
+  const goals = [goal('goal-a', 'Synthetic goal', 1, { total: 1, working: goalClass === 'w' })];
+  const item = () => lane({ goals, goal_classes: goalClass, goal_road: goalClass, members: [row], members_total: 1 });
+  const reads = readController({ getRead: () => ({ status: 'held', reply: heldReply('lane-a', item().goals, [row]) }) });
+  const { dom, root } = makeDom();
+  const control = mountLanesCard(root, { getState: () => ({ inventory: inventory([item()]) }), reads });
+  control.openGoal('lane-a', 'goal-a', 'Synthetic goal');
+  const find = id => root.querySelector(`[data-testid="${id}"]`);
+  return { control, root, find, row: () => find(`next-lanes-spec-row-${row.spec_id}`),
+    set(next) { row = next; reads.publish(); }, close() { control.destroy(); dom.window.close(); } };
+}
+
+test('goal and item page: started work never sits under Not started, and its stage is its own', () => {
+  const group = { needs: 'needs', working: 'working', blocked: 'blocked', in_progress: 'in_progress', next: 'next', later: 'next', done: 'done' };
+  for (const { name, member: fields, stage, kind, note, goal_class: goalClass } of itemStatusCases) {
+    const page = itemPage(member('spec-case', 'goal-a', { title: 'Speech to text', ...fields }), goalClass);
+    assert.equal(page.row().closest('[data-testid^="next-lanes-goal-group-"]').dataset.testid, `next-lanes-goal-group-${group[kind]}`, name);
+    assert.equal(page.row().textContent.includes('No agent assigned'), !!note, name);
+    page.row().click();
+    assert.equal(page.find('next-lanes-item-stage').textContent, stage, name);
+    assert.equal(page.root.textContent.includes('No agent assigned'), !!note, name);
+    page.close();
   }
+});
+
+test('hours left go when an open item page sees the item finish, and a reopened item shows its newest estimate', () => {
+  const open = member('spec-case', 'goal-a', { status: 'in_progress', ac_checked: 0, ac_total: 3, estimate: { p25: 0, p75: 1, median: 0.5 },
+    worked: { elapsed_h: 9, censored: false, active_h: 4, seats: 1, qa_rounds: 0, as_of: '' } });
+  const page = itemPage(open);
+  assert.match(page.row().textContent, /<1h left/);
+  page.row().click();
+  assert.match(page.root.innerHTML, /&lt;1h left/);
+  page.set({ ...open, status: 'completed', terminal: 'completed' });
+  assert.doesNotMatch(page.root.innerHTML, /h left/);
+  assert.match(page.root.textContent, /4\.0h worked/);
+  page.set({ ...open, estimate: { p25: 1, p75: 4, median: 2 } });
+  assert.match(page.root.textContent, /~2h left/);
+  page.set({ ...open, status: 'completed', terminal: 'completed' });
+  page.control.back();
+  assert.doesNotMatch(page.root.innerHTML, /h left/);
+  page.close();
+});
+
+/** What an item page says about its checks. */
+function shownChecks(root) {
+  const text = id => root.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
+  const fold = root.querySelector('[data-testid="next-lanes-spec-passed-open"]');
+  if (fold) { assert.match(fold.textContent, /^Show \d+ passed$/); fold.click(); }
+  const groups = [], passed = [];
+  for (const node of root.querySelectorAll('.next-lanes-item > .next-lanes-label, .next-lanes-check-left, .next-lanes-check-passed')) {
+    if (node.matches('.next-lanes-label')) { const [name, count] = node.textContent.split(' · '); if (name !== 'Recent') groups.push([name, count === undefined ? null : Number(count), []]); }
+    else if (node.textContent.startsWith('✓')) passed.push(node.textContent.slice(3));
+    else groups.at(-1)[2].push(node.textContent);
+  }
+  return { bar: text('next-lanes-spec-bar-label'), summary: text('next-lanes-item-results'), warning: text('next-lanes-item-unverified'),
+    notice: text('next-lanes-item-checks-notice'), groups, passed };
+}
+
+test('item page: the bar, the results and the list of checks agree, and what is missing is said', () => {
+  for (const { name, member: fields, shown } of itemCheckCases) {
+    const page = itemPage(member('spec-case', 'goal-a', fields));
+    page.row().click();
+    assert.deepEqual(shownChecks(page.root), { bar: fields.ac_total ? `${fields.ac_checked}/${fields.ac_total} checks resolved` : null, ...shown }, name);
+    page.close();
+  }
+});
+
+test('item page: every reading the daemon can send shows its own numbers and all its unresolved checks', () => {
+  for (const { name, status, error, counts, rows } of acceptanceCases) {
+    if (!counts) {
+      const page = itemPage(member('spec-case', 'goal-a', { status, criteria: [], acceptance_error: error, ac_checked: null, ac_total: null, estimate: { median: 0.5 } }));
+      page.row().click();
+      const { bar, groups, notice } = shownChecks(page.root);
+      assert.deepEqual([bar, groups], [null, []], name);
+      assert.match(notice, /^Checks cannot be read: /, name);
+      assert.match(page.find('next-lanes-item-meta').textContent, /<1h left/, 'the hours do not go with the bar');
+      page.close();
+      continue;
+    }
+    const listed = error !== 'missing', left = rows.filter(row => !['done', 'waived'].includes(row.disposition));
+    // As the daemon sends it: at most 40 rows, the unresolved ones first, in file order.
+    const kept = new Set([...left, ...rows.filter(row => !left.includes(row))].slice(0, 40));
+    const page = itemPage(member('spec-case', 'goal-a', { status, criteria: rows.filter(row => kept.has(row)), checks: { ...counts, listed: kept.size },
+      ac_checked: listed ? counts.passed + counts.waived : null, ac_total: listed ? counts.total : null }));
+    page.row().click();
+    const shown = shownChecks(page.root);
+    if (!counts.total) assert.deepEqual([shown.summary, shown.groups], [null, []], name);
+    else {
+      assert.equal(shown.bar, `${counts.total - left.length}/${counts.total} checks resolved`, name);
+      assert.equal(shown.notice, rows.length > 40 ? `Showing 40 of ${rows.length} checks` : null, name);
+      const titles = shown.groups.filter(([group]) => group !== 'Waived').flatMap(([, , lines]) => lines.map(line => line.slice(3)));
+      assert.deepEqual(titles.sort(), left.map(row => row.title).sort(), name);
+    }
+    page.close();
+  }
+});
+
+test('item page: the checks follow the item when it closes and opens again, and wait for their own detail', () => {
+  const of = name => itemCheckCases.find(entry => entry.name === name);
+  const page = itemPage(member('spec-case', 'goal-a', of('open, two of three').member));
+  page.row().click();
+  for (const name of ['finished, two of three', 'open, two of three', 'finished, all passed']) {
+    page.set(member('spec-case', 'goal-a', of(name).member));
+    const { warning, summary } = shownChecks(page.root);
+    assert.deepEqual([warning, summary], [of(name).shown.warning, of(name).shown.summary], name);
+  }
+  page.close();
+  const { criteria, checks, ...preview } = of('open, two of three').member;
+  const item = lane({ members: [member('spec-case', 'goal-a', preview)], members_total: 1 });
+  const { dom, root } = makeDom();
+  const control = mountLanesCard(root, { getState: () => ({ inventory: inventory([item]) }), reads: readController({ getRead: () => ({ status: 'loading', reply: null }) }) });
+  control.openSpec({ laneId: 'lane-a', goalId: 'goal-a', specId: 'spec-case' });
+  assert.deepEqual(shownChecks(root), { bar: '2/3 checks resolved', summary: null, warning: null, notice: 'Loading checks', groups: [], passed: [] });
   control.destroy(); dom.window.close();
 });
 
@@ -1181,7 +1282,7 @@ test('item page: the head is the item badge with its goal and age; the meta is h
     unblocks: [{ title: 'Synthetic spec spec-b' }],
     worked: { active_h: 3.24, qa_rounds: 2 },
     seats: [{ stream_id: 'synthetic-seat', parent_stream_id: null, activity: 'working' }],
-    ac_checked: 1, ac_total: 4,
+    ac_checked: 2, ac_total: 4,
     criteria: [
       { title: 'Parses', disposition: 'done' }, { title: 'Waived check', disposition: 'waived' },
       { title: 'Tracked check', disposition: 'tracked' }, { title: 'Open check', disposition: 'open' },
@@ -1216,9 +1317,9 @@ test('item page: the head is the item badge with its goal and age; the meta is h
   assert.deepEqual([...root.querySelectorAll('.next-lanes-check-left')].map(node => node.textContent), ['○  Open check']);
   assert.equal(byId('next-lanes-spec-passed-open').textContent, 'Show 1 passed', 'waived and tracked criteria have not passed');
   byId('next-lanes-spec-passed-open').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-  assert.deepEqual([...root.querySelectorAll('.next-lanes-check-passed')].map(node => node.textContent), ['✓  Parses']);
+  assert.deepEqual([...root.querySelectorAll('.next-lanes-check-passed')].map(node => node.textContent), ['→  Tracked check', '–  Waived check', '✓  Parses']);
   assert.deepEqual([...root.querySelectorAll('.next-lanes-recent-line')].map(node => node.textContent),
-    ['2 checks passed · 20m', '✓ Synthetic spec spec-b · 40m', 'Blocked · a missing key · 1h']);
+    ['2 checks resolved · 20m', '✓ Synthetic spec spec-b · 40m', 'Blocked · a missing key · 1h']);
   control.destroy();
   dom.window.close();
 });

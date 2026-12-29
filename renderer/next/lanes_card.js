@@ -569,7 +569,7 @@ function drawGoalPage(doc, body, model, ui, deps) {
 
 /* ---------- item ---------- */
 
-/** An item's page: summary, stage and meta, its checks bar and trouble, its facts, checks left and passed, and its recent trail. */
+/** An item's page: summary, stage and meta, its checks bar and trouble, its facts, its checks by result, and its recent trail. */
 function drawItemPage(doc, body, model, ui, deps) {
   const page = el(doc, 'div', 'next-lanes-item', body);
   page.dataset.testid = 'next-lanes-spec';
@@ -592,18 +592,27 @@ function drawItemPage(doc, body, model, ui, deps) {
     if (model.stage) { const chip = el(doc, 'span', `next-lanes-item-stage t-${model.stageTone}`, line); chip.dataset.testid = 'next-lanes-item-stage'; chip.textContent = model.stage; }
     if (model.meta) { const meta = el(doc, 'span', 'next-lanes-item-meta', line); meta.dataset.testid = 'next-lanes-item-meta'; meta.textContent = model.meta; }
   }
-  if (model.checks) roadBar(doc, page, { ...model.checks, testid: 'next-lanes-spec-bar' });
+  const checks = model.checks;
+  if (checks) {
+    if (model.checksBar) roadBar(doc, page, { ...model.checksBar, testid: 'next-lanes-spec-bar' });
+    if (checks.summary) { const results = el(doc, 'p', 'next-lanes-goal-meta', page); results.dataset.testid = 'next-lanes-item-results'; results.textContent = checks.summary; }
+    if (checks.warning) { const warning = el(doc, 'p', 'next-lanes-item-trouble', page); warning.dataset.testid = 'next-lanes-item-unverified'; warning.textContent = checks.warning; }
+  }
   if (model.trouble) { const trouble = el(doc, 'p', 'next-lanes-item-trouble', page); trouble.dataset.testid = 'next-lanes-item-trouble'; trouble.textContent = model.trouble; }
   if (questions && !model.error) questions(page);
   for (const fact of model.facts) factRow(doc, page, { key: fact.key, name: fact.name, text: fact.text, tone: fact.yellow ? 'yellow' : 'green', testid: `next-lanes-spec-fact-${fact.key}` });
   if (deps.youSaid) deps.youSaid(page);
-  if (model.checksLeft) {
-    sectionLabel(doc, page, 'Checks left', model.criteriaLeft.length, 'green');
-    for (const item of model.criteriaLeft) el(doc, 'p', 'next-lanes-check-left', page).textContent = `○  ${item.title}`;
-    if (model.criteriaPassed.length) {
-      if (ui.folds.has(`passed:${model.specId}`)) for (const item of model.criteriaPassed) el(doc, 'p', 'next-lanes-check-passed', page).textContent = `✓  ${item.title}`;
-      else fold(doc, page, { id: 'next-lanes-spec-passed-open', text: `Show ${model.criteriaPassed.length} passed`, action: 'toggle-fold', key: `passed:${model.specId}` });
+  if (checks) {
+    for (const group of checks.groups) {
+      const open = group.key === 'open';
+      sectionLabel(doc, page, group.name, group.count, !open ? 'muted' : checks.warning ? 'yellow' : 'green');
+      for (const title of group.titles) el(doc, 'p', open ? 'next-lanes-check-left' : 'next-lanes-check-passed', page).textContent = `${group.mark}  ${title}`;
     }
+    if (checks.passed.length) {
+      if (ui.folds.has(`passed:${model.specId}`)) for (const title of checks.passed) el(doc, 'p', 'next-lanes-check-passed', page).textContent = `✓  ${title}`;
+      else fold(doc, page, { id: 'next-lanes-spec-passed-open', text: `Show ${checks.passed.length} passed`, action: 'toggle-fold', key: `passed:${model.specId}` });
+    }
+    if (checks.notice) { const notice = el(doc, 'p', 'next-lanes-goal-meta', page); notice.dataset.testid = 'next-lanes-item-checks-notice'; notice.textContent = checks.notice; }
   }
   if (model.recent.length) {
     sectionLabel(doc, page, 'Recent');
