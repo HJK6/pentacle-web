@@ -55,6 +55,14 @@ async function open(t, changes = {}) {
       tool('Thread options').click(); tool('Delete').click();
       host.querySelector('.next-chat-' + button).click();
       await settle();
+    },
+    // Try again asks once more and sends nothing by itself.
+    async deleteAgain() {
+      const before = sent.length;
+      this.again().click(); await settle();
+      assert.equal(sent.length, before);
+      assert.equal(host.querySelector('.next-chat-question').textContent, 'Delete thread?');
+      host.querySelector('.next-chat-confirm').click(); await settle();
     } };
 }
 
@@ -137,8 +145,7 @@ test('a refused Delete says what to do first, keeps the thread and its draft, an
   await s.remove();
   assert.equal(s.notice(), 'Not deletedTry again');
   assert.equal(s.closed(), 0);
-  s.again().click();
-  await s.settle();
+  await s.deleteAgain();
   assert.equal(s.sent.length, 5);
   assert.equal(s.closed(), 1);
 });
@@ -148,8 +155,7 @@ test('after a lost answer Delete repeats the same request while the thread is un
   s.answers.push(new Error('Thread read timed out'));
   await s.remove();
   assert.equal(s.notice(), 'Try again', 'it may be deleted');
-  s.again().click();
-  await s.settle();
+  await s.deleteAgain();
   assert.deepEqual(s.sent[1], s.sent[0]);
   assert.equal(s.closed(), 1);
 });
@@ -214,10 +220,13 @@ test('the Web change route forwards only complete changes of one scope and retur
   await assert.rejects(rpc.change({ sender }, namespace, archive), /scope/);
 });
 
-test('after a lost answer a changed thread is never deleted without a new question', async t => {
-  const s = await open(t); s.answers.push(new Error('timeout'));
-  await s.remove(); assert.equal(s.notice(), 'Try again');
-  s.service.revision = 'r9'; s.again().click(); await s.settle();
-  assert.deepEqual(s.sent.map(frame => frame.expected_revision), ['r1']);
-  assert.ok(s.host.querySelector('.next-chat-question'));
-});
+for (const when of ['before Try again', 'between two reads'])
+  test(`after a lost answer a thread that changed ${when} is never deleted without a new question`, async t => {
+    const s = await open(t); s.answers.push(new Error('timeout'));
+    await s.remove(); assert.equal(s.notice(), 'Try again');
+    let reads = 0;
+    Object.defineProperty(s.service, 'revision', { enumerable: true, get: () => ++reads === 1 && when !== 'before Try again' ? 'r1' : 'r9' });
+    s.again().click(); await s.settle();
+    assert.deepEqual(s.sent.map(frame => frame.expected_revision), ['r1']);
+    assert.ok(s.host.querySelector('.next-chat-question'));
+  });
