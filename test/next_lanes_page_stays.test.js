@@ -390,7 +390,7 @@ test('a drawn item page of an item past the preview keeps its page and card whil
   const failed = page.look();
   assert.match(failed.retry || '', /^Request timed out · Retry$/, 'the retry line');
   assert.equal(failed.title, 'Mooring 10', 'above the item it kept');
-  assert.ok(page.root.querySelector('[data-testid="next-lanes-spec-bar"]'), 'the kept item is drawn below it');
+  assert.ok(page.root.querySelector('[data-testid="next-lanes-item-stage"]'), 'the kept item is drawn below it');
   assert.equal(failed.card, true, 'the card stays when the read fails');
   assert.equal(failed.cardFirst, true, 'above the retry line');
   assert.equal(failed.draft, TYPED);

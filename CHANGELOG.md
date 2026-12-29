@@ -11,3 +11,5 @@
 - Send documents (PDF, text, CSV, Markdown, ZIP and 3D files) from a direct chat while the daemon offers it. Threads take images only.
 - A decision that comes with a plan has a Read full plan row on its card. The plan opens over the chat, thread or list, and you answer beside it or on the card. The answer goes to exactly the plan you were shown: if the plan changed, nothing is sent and the card says so.
 - A Cursor chat shows its plan and says when a turn failed, was interrupted or the session ended. New messages stay below the earlier ones.
+- Atlas shows each item's own stage. Work that has started is never listed as Not started, and an item in progress without an agent says No agent assigned. Finished and dropped items show no hours left.
+- The checks on an item's page agree with its progress bar. They cover the whole list and are sorted into passed, waived, tracked, parked and left. A finished item with open checks says how many are unverified. A list that is incomplete or cannot be read says so and shows no bar. With an older service the activity only says Checklist updated, and the short bar in a goal's list still shows that service's own count.

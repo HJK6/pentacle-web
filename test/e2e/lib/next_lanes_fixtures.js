@@ -80,6 +80,7 @@ function makeMember(specId, goalIdValue = null, overrides = {}) {
     criteria: [
       { title: 'Synthetic open check', disposition: 'open' },
       { title: 'Synthetic completed check', disposition: 'done' },
+      { title: 'Synthetic second open check', disposition: 'open' },
     ],
     transitions: [],
     recent: [{ at: '2026-11-20T12:00:00Z', spec_id: specId, kind: 'note', text: 'Synthetic fixture progress.' }],
@@ -106,8 +107,8 @@ function isDeprecated(member) {
 }
 
 function movingMember(member) {
-  return (member.status === 'analysis' && (member.seats || []).length > 0)
-    || (member.status === 'in_progress' && Boolean(member.lead_seat));
+  return member.status === 'in_progress' || member.status === 'needs_qa'
+    || (member.status === 'analysis' && (member.seats || []).length > 0);
 }
 
 function goalClass(members) {
