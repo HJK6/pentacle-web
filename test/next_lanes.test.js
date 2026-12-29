@@ -7,6 +7,7 @@ const { buildLanesViewModel, mountLanesCard } = require('../renderer/next/lanes'
 const { createQuestions } = require('../renderer/next/questions');
 const { applyWorkLanesFrame, emptyWorkLanesInventory } = require('../pentacle-chat-core/src/services/workLanes.ts');
 const liveLaneFixture = require('./fixtures/next_lanes_live_redacted.json');
+const itemStatusCases = require('../pentacle-chat-core/tests/fixtures/item-status-cases.json');
 
 function goal(goalId, title, rank, extra = {}) {
   return { goal_id: goalId, title, rank, state: 'in_progress', done: 0, total: 2, moving: 1, blocked: 0, working: false, ...extra };
@@ -984,11 +985,11 @@ test('a lane redraw leaves focus outside the question cards where it is', () => 
   f.finish();
 });
 
-test('the item page stage follows the stored stage and lead presence across age and lane lifecycle, and a deprecated item has no row', () => {
+test('the item page stage follows the stored stage, never the lead, across age and lane lifecycle, and a deprecated item has no row', () => {
   const now = Date.parse('2026-11-10T12:00:00Z');
   const stages = [
     ['backlog', 'Backlog'], ['ready_for_dev', 'Ready for dev'], ['analysis', 'Analysis'],
-    ['in_progress', 'Ready'], ['needs_qa', 'Needs QA'], ['blocked', 'Blocked'],
+    ['in_progress', 'In progress'], ['needs_qa', 'Needs QA'], ['blocked', 'Blocked'],
     ['completed', 'Done'], ['deprecated', 'Deprecated'],
   ];
   const lanes = [
@@ -1009,7 +1010,7 @@ test('the item page stage follows the stored stage and lead presence across age 
           const specId = `spec-${status}`;
           const context = `${state}${parked ? ' parked' : ''}, ${status}, lead=${!!lead}, age=${days}`;
           const detail = buildLanesViewModel({ ...input, route: { ...goalRoute, level: 'spec', specId } });
-          assert.equal(detail.stage, lead ? 'In progress' : word, context);
+          assert.equal(detail.stage, word, context);
           const row = rows.find(entry => entry.specId === specId);
           if (status === 'deprecated') assert.equal(row, undefined, context);
           else assert.ok(row, context);
@@ -1027,23 +1028,49 @@ test('lane detail names stored lifecycle including Done', () => {
   }
 });
 
-test('goal page: In progress requires a lead; an unled item stays Not started and its page shows its stored stage', () => {
-  const rows = [member('ready-item', 'goal-a', { status: 'in_progress', lead_seat: null }), member('led-item', 'goal-a', { status: 'analysis', lead_seat: { stream_id: 'host:lead' } }), member('review-item', 'goal-a', { status: 'needs_qa', lead_seat: null })];
-  const item = lane({ members: rows, members_total: rows.length });
-  const reads = readController({ getRead: () => ({ status: 'held', reply: heldReply(item.lane_id, item.goals, rows) }) });
-  const { dom, root } = makeDom(); const control = mountLanesCard(root, { getState: () => ({ inventory: inventory([item]) }), reads });
-  control.openGoal(item.lane_id, 'goal-a', 'Synthetic goal');
-  const row = id => root.querySelector(`[data-testid="next-lanes-spec-row-${id}"]`);
-  const inGroup = (id, group) => !!row(id).closest(`[data-testid="next-lanes-goal-group-${group}"]`);
-  assert.ok(inGroup('led-item', 'in_progress'));
-  assert.ok(inGroup('ready-item', 'next'));
-  assert.ok(inGroup('review-item', 'next'));
-  for (const [id, stage] of [['ready-item', 'Ready'], ['review-item', 'Needs QA'], ['led-item', 'In progress']]) {
-    row(id).click();
-    assert.equal(root.querySelector('[data-testid="next-lanes-item-stage"]').textContent, stage, id);
-    control.back();
+/** The goal page of one item, drawn from a held detail reply; `set` replaces the item as a newer inventory and reply do. */
+function itemPage(first, goalClass = 'm') {
+  let row = first;
+  const goals = [goal('goal-a', 'Synthetic goal', 1, { total: 1, working: goalClass === 'w' })];
+  const item = () => lane({ goals, goal_classes: goalClass, goal_road: goalClass, members: [row], members_total: 1 });
+  const reads = readController({ getRead: () => ({ status: 'held', reply: heldReply('lane-a', item().goals, [row]) }) });
+  const { dom, root } = makeDom();
+  const control = mountLanesCard(root, { getState: () => ({ inventory: inventory([item()]) }), reads });
+  control.openGoal('lane-a', 'goal-a', 'Synthetic goal');
+  const find = id => root.querySelector(`[data-testid="${id}"]`);
+  return { control, root, find, row: () => find(`next-lanes-spec-row-${row.spec_id}`),
+    set(next) { row = next; reads.publish(); }, close() { control.destroy(); dom.window.close(); } };
+}
+
+test('goal and item page: started work never sits under Not started, and its stage is its own', () => {
+  const group = { needs: 'needs', working: 'working', blocked: 'blocked', in_progress: 'in_progress', next: 'next', later: 'next', done: 'done' };
+  for (const { name, member: fields, stage, kind, note, goal_class: goalClass } of itemStatusCases) {
+    const page = itemPage(member('spec-case', 'goal-a', { title: 'Speech to text', ...fields }), goalClass);
+    assert.equal(page.row().closest('[data-testid^="next-lanes-goal-group-"]').dataset.testid, `next-lanes-goal-group-${group[kind]}`, name);
+    assert.equal(page.row().textContent.includes('No agent assigned'), !!note, name);
+    page.row().click();
+    assert.equal(page.find('next-lanes-item-stage').textContent, stage, name);
+    assert.equal(page.root.textContent.includes('No agent assigned'), !!note, name);
+    page.close();
   }
-  control.destroy(); dom.window.close();
+});
+
+test('hours left go when an open item page sees the item finish, and a reopened item shows its newest estimate', () => {
+  const open = member('spec-case', 'goal-a', { status: 'in_progress', ac_checked: 0, ac_total: 3, estimate: { p25: 0, p75: 1, median: 0.5 },
+    worked: { elapsed_h: 9, censored: false, active_h: 4, seats: 1, qa_rounds: 0, as_of: '' } });
+  const page = itemPage(open);
+  assert.match(page.row().textContent, /<1h left/);
+  page.row().click();
+  assert.match(page.root.innerHTML, /&lt;1h left/);
+  page.set({ ...open, status: 'completed', terminal: 'completed' });
+  assert.doesNotMatch(page.root.innerHTML, /h left/);
+  assert.match(page.root.textContent, /4\.0h worked/);
+  page.set({ ...open, estimate: { p25: 1, p75: 4, median: 2 } });
+  assert.match(page.root.textContent, /~2h left/);
+  page.set({ ...open, status: 'completed', terminal: 'completed' });
+  page.control.back();
+  assert.doesNotMatch(page.root.innerHTML, /h left/);
+  page.close();
 });
 
 // Synthetic project keys exercise the existing card in jsdom; a visible extra

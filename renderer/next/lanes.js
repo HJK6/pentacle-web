@@ -7,9 +7,10 @@ const {
   readableDeprecated,
   readableGoalClass,
   readableHomeCounts,
-  readableHours,
+  readableItemHours,
   readableItemKind,
   readableItemOrder,
+  readableItemStage,
   readableLaneClass,
   readableLastActivity,
   readableLaneWord,
@@ -19,6 +20,7 @@ const {
   readableSeatCount,
   readableSentence,
   readableTrouble,
+  readableUnassigned,
   readableWaitDetails,
   readableWaiting,
   shownBlocked,
@@ -31,7 +33,7 @@ const { drawGoalPage, drawHome, drawItemPage, drawLanePage, goalBadge, itemBadge
 const { createStackMotion } = require('./lanes_motion');
 const { createGoalHolds, createUpdatesVisit, drawGoalHolds, drawUpdatesList, drawUpdatesTile, markShown } = require('./lanes_updates');
 const { cardLeadGoals, finishedFacts, goalDay, goalFacts, goalHours, goalMeta, goalSegments, laneCounts, laneHours, laneSegments } = require('./lanes_values');
-const { readableItemStage, readableLaneRowStatus } = require('../../pentacle-chat-core/src/services/webLaneStatus.ts');
+const { readableLaneRowStatus } = require('../../pentacle-chat-core/src/services/webLaneStatus.ts');
 const { laneSliceCount, laneSliceGroups, laneSliceStateLine } = require('../../pentacle-chat-core/src/services/laneSlices.ts');
 
 const SECTION_ORDER = [
@@ -516,10 +518,10 @@ function itemRowModel(member, now) {
   // A blocked row says where the item stands; its reason is the goal's Blocked on fact.
   const sentence = done ? null : kind === 'later' || kind === 'waiting' ? readableQueuedLine(member) ?? member.status_line ?? null
     : kind === 'blocked' ? member.status_line || readableSentence(member) : readableSentence(member);
-  const estimate = readableHours(member.estimate && member.estimate.median);
+  const estimate = readableItemHours(member);
   const right = done ? finishedFacts(member) : notStarted ? (estimate ? estimate.replace(' left', '') : null) : readableAge(member.progress_at, now);
   const checks = !done && !notStarted && member.ac_total ? { done: member.ac_checked ?? 0, total: member.ac_total, label: ` checks${estimate ? ` · ${estimate}` : ''}`, hatch: kind === 'blocked' } : null;
-  return { specId: member.spec_id, title: memberTitle(member), kind, sentence: sentence || null, right, checks, yellow: yellowKind(kind) };
+  return { specId: member.spec_id, title: memberTitle(member), kind, sentence: [readableUnassigned(member), sentence].filter(Boolean).join(' · ') || null, right, checks, yellow: yellowKind(kind) };
 }
 
 /** Item groups of the goal screen, in the phone's order, each with its tone and how many show before Show more. */
@@ -612,7 +614,7 @@ function specDetailView(lane, route, reads, questions, now) {
   const event = member.latest_event;
   const latest = event && LATEST_EVENT[event.kind] && (!member.progress_at || Date.parse(event.at) > Date.parse(member.progress_at))
     ? `${LATEST_EVENT[event.kind]} · ${readableAge(event.at, now)} ago` : null;
-  const estimate = readableHours(member.estimate && member.estimate.median);
+  const estimate = readableItemHours(member);
   const criteria = asArray(member.criteria);
   const laneMembers = fullMembersFor(lane, reads, route.goalId).members;
   const recent = asArray(member.recent).map(entry => {
@@ -638,7 +640,7 @@ function specDetailView(lane, route, reads, questions, now) {
     kind,
     stage,
     stageTone: blocked || (member.status === 'waiting' && !waiting) ? 'yellow' : 'green',
-    meta: [worked, seats].filter(Boolean).join(' · '),
+    meta: [worked, seats || readableUnassigned(member)].filter(Boolean).join(' · '),
     summary: member.summary_line || null,
     checks: member.ac_total != null && member.ac_checked != null
       ? { done: member.ac_checked, total: member.ac_total, label: ` checks${estimate ? ` · ${estimate}` : ''}`, hatch: blocked } : null,

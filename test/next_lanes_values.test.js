@@ -2,19 +2,17 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readableItemKind, readableItemStage: sharedStage } = require('../pentacle-chat-core/src/services/readableLanes.ts');
-const { readableItemStage } = require('../pentacle-chat-core/src/services/webLaneStatus.ts');
+const { readableItemKind, readableItemStage } = require('../pentacle-chat-core/src/services/readableLanes.ts');
 
 // D54: a blocked item with a valid wait and an attached lead reads Waiting on Web as on the phone, in stage and kind.
-test('a valid wait wins over an attached lead in the Web item stage, as in the shared rules', () => {
+test('a valid wait wins over an attached lead in the item stage', () => {
   const member = { spec_id: 'spec_wait', status: 'blocked', lead_seat: {}, seats: [{ activity: 'idle' }],
     expected_wait: { state: 'waiting', until: '2027-01-08T09:00:00Z', reason: 'Thirty days of data.', by: null, registered_at: null } };
   assert.equal(readableItemStage(member), 'Waiting');
-  assert.equal(readableItemStage(member), sharedStage(member));
   assert.equal(readableItemKind(member), 'waiting');
-  // Without the wait the lead still reads In progress.
-  assert.equal(readableItemStage({ ...member, expected_wait: null }), 'In progress');
-  assert.equal(readableItemStage({ ...member, expected_wait: { ...member.expected_wait, state: 'due' } }), 'In progress');
+  // Without the wait the item is blocked, with or without a lead.
+  assert.equal(readableItemStage({ ...member, expected_wait: null }), 'Blocked');
+  assert.equal(readableItemStage({ ...member, expected_wait: { ...member.expected_wait, state: 'due' } }), 'Blocked');
 });
 
 // The phone's laneValues cases (pentacle-mobile tests/components/lanes/laneValues.test.ts at 485ba439), with the same
@@ -66,6 +64,8 @@ test('goal hours: left_h, no estimate with open items, nothing when finished or 
   assert.equal(goalHours({ done: 5, total: 8, left_h: 6.2 }), '~6h left');
   assert.equal(goalHours({ done: 5, total: 8, left_h: null }), 'no estimate');
   assert.equal(goalHours({ done: 8, total: 8, left_h: null }), null);
+  assert.equal(goalHours({ done: 1, total: 2, left_h: 1 }), '~1h left');
+  assert.equal(goalHours({ done: 2, total: 2, left_h: 1 }), null);
   assert.equal(goalHours({ done: 0, total: 0, left_h: null }), null);
 });
 

@@ -1,7 +1,7 @@
 'use strict';
 
 const {
-  readableDay, readableDeprecated, readableHours, readableItemKind, readableRoad, readableWaiting, shownBlocked,
+  readableDay, readableDeprecated, readableEnded, readableHours, readableItemKind, readableRoad, readableWaiting, shownBlocked,
 } = require('../../pentacle-chat-core/src/services/readableLanes.ts');
 
 // The values the lanes screens show, one rule each: the phone's `laneValues.ts`, kept to its strings and its test cases.
@@ -45,7 +45,7 @@ function laneHours(lane) {
 }
 /** Goal hours: `left_h`; a goal with open items and no figure says so; a finished or empty goal shows nothing. */
 function goalHours(goal) {
-  return readableHours(goal.left_h) ?? (goal.total > goal.done ? 'no estimate' : null);
+  return goal.total > goal.done ? readableHours(goal.left_h) ?? 'no estimate' : null;
 }
 
 const startOfDay = at => new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime();
@@ -82,7 +82,7 @@ function calendarDay(at) {
 }
 
 const live = members => members.filter(m => !readableDeprecated(m));
-const open = m => m.status !== 'completed' && m.terminal !== 'completed';
+const open = m => !readableEnded(m);
 const known = m => m.worked && !m.worked.censored && m.worked.active_h != null ? m.worked.active_h : null;
 const hours = h => `${h.toFixed(1)}h`;
 
