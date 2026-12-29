@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
-const { approvedPrivateProfile, readThreadScope, createThreadScopeAuthority, createThreadScopeHandler, runScopedThreadOperation } = require('../server/thread_scope');
+const { selectThreadStorage, approvedPrivateProfile, readThreadScope, createThreadScopeAuthority, createThreadScopeHandler, runScopedThreadOperation } = require('../server/thread_scope');
 const { createWsBridge } = require('../server/ws_bridge');
 
 test('profile admission requires canonical explicit config outside an unambiguous release container', t => {
@@ -316,4 +316,102 @@ test('atomic history delivers no earlier push and rechecks the reader after the 
   assert.equal(frames[1].result.threadOriginsDenied, true);
   assert.equal(frames[1].result.originEvents, undefined);
   assert.ok(frames[1].result.events.every(event => !event.raw?.thread_origin));
+});
+
+function installation(t) {
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'web-storage-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const appRoot = path.join(dir, 'checkout');
+  const release = path.join(dir, 'releases', 'a'.repeat(40) + '-web', 'app');
+  fs.mkdirSync(appRoot); fs.mkdirSync(release, { recursive: true });
+  const profilePath = path.join(dir, 'profile.js');
+  const file = path.join(dir, 'thread-storage-scope.v1.json');
+  const record = JSON.stringify({ version: 1, operator_login: 'operator', namespace: 'b'.repeat(64) });
+  fs.writeFileSync(profilePath, '{}', { mode: 0o600 });
+  const select = (changes = {}) => selectThreadStorage({ appRoot, profilePath, configuredPath: profilePath,
+    operatorLogin: 'operator', allowLogins: ['operator'], origin: 'https://web.example.test',
+    endpoint: 'ws://127.0.0.1:1', ...changes });
+  return { dir, appRoot, release, profilePath, file, record, select };
+}
+
+test('default storage survives edits and upgrades, separates profiles and never writes a record', t => {
+  const { dir, profilePath, release, file, select } = installation(t);
+  const initial = select();
+  assert.equal(initial.mode, 'default');
+  const scope = initial.readScope();
+  assert.match(scope, /^[0-9a-f]{64}$/);
+  fs.writeFileSync(profilePath, 'changed');
+  assert.equal(select({ appRoot: release }).readScope(), scope);
+  const sibling = path.join(dir, 'other.js');
+  fs.copyFileSync(profilePath, sibling);
+  for (const change of [{ profilePath: sibling, configuredPath: sibling }, { origin: 'https://other.example.test' },
+    { endpoint: 'ws://127.0.0.1:2' }, { operatorLogin: 'other', allowLogins: ['other'] }]) {
+    const other = select(change).readScope();
+    assert.ok(other && other !== scope);
+  }
+  assert.equal(fs.existsSync(file), false);
+});
+
+test('default storage requires a private canonical profile, one operator and a clean endpoint', t => {
+  const { dir, appRoot, profilePath, select } = installation(t);
+  for (const endpoint of [undefined, 'http://example.test', 'ws://@host', 'ws://user@host', 'ws://user:fixture@host',
+    'ws://host/?value', 'ws://host/#value', 'ws://host/?', 'ws://host/#']) assert.equal(select({ endpoint }).readScope(), null);
+  for (const changes of [{ configuredPath: appRoot }, { operatorLogin: undefined }, { allowLogins: ['other'] },
+    { allowLogins: ['operator', 'other'] }, { appRoot: dir }, { servedRoots: [dir] }]) assert.equal(select(changes).readScope(), null);
+  const lookup = fs.lstatSync;
+  const denied = t.mock.method(fs, 'lstatSync', (file, ...args) => {
+    if (file.endsWith('thread-storage-scope.v1.json')) throw Object.assign(new Error(), { code: 'EACCES' });
+    return lookup(file, ...args);
+  });
+  assert.equal(select().readScope(), null);
+  denied.mock.restore();
+  const link = path.join(dir, 'alias');
+  fs.symlinkSync(profilePath, link);
+  assert.equal(select({ configuredPath: link, profilePath: link }).readScope(), null);
+  fs.unlinkSync(link);
+  fs.linkSync(profilePath, link);
+  assert.equal(select().readScope(), null);
+  fs.unlinkSync(link);
+  fs.chmodSync(dir, 0o755);
+  assert.equal(select().readScope(), null);
+});
+
+test('managed storage wins only in a release, fails closed and never changes mode during a run', async t => {
+  const { file, record, release, select, profilePath } = installation(t);
+  const choose = () => select({ appRoot: release });
+  const initial = choose();
+  const sender = {};
+  const authority = createThreadScopeAuthority({ identityAuth: true, viewerForSender: () => sender,
+    isOperator: () => true, isAuthorizedSender: () => true, readScope: initial.readScope });
+  const { namespace } = authority.get({ sender });
+  let finish;
+  const waiting = runScopedThreadOperation({ authority, sender, namespace,
+    operation: () => new Promise(resolve => { finish = resolve; }) });
+  fs.writeFileSync(file, record, { mode: 0o600 });
+  finish('held response');
+  await assert.rejects(waiting, /scope unavailable/);
+  assert.equal(select().readScope(), null, 'checkout beside managed record');
+  const managed = choose();
+  assert.equal(managed.mode, 'managed');
+  assert.equal(managed.readScope(), 'b'.repeat(64));
+  assert.equal(fs.readFileSync(file, 'utf8'), record);
+  fs.unlinkSync(file);
+  assert.equal(managed.readScope(), null);
+  assert.equal(initial.readScope(), null);
+  assert.equal(choose().readScope(), namespace);
+  fs.writeFileSync(file, record, { mode: 0o600 });
+  assert.equal(managed.readScope(), null);
+  fs.chmodSync(file, 0o644);
+  assert.equal(choose().readScope(), null);
+  fs.chmodSync(file, 0o600);
+  fs.linkSync(file, profilePath + '.link');
+  assert.equal(choose().readScope(), null);
+  fs.unlinkSync(file);
+  fs.symlinkSync(file + '.missing', file);
+  assert.equal(choose().readScope(), null);
+  fs.unlinkSync(file);
+  for (const bytes of ['invalid', record.replace('"operator"', '"other"')]) {
+    fs.writeFileSync(file, bytes, { mode: 0o600 });
+    assert.equal(choose().readScope(), null);
+  }
 });

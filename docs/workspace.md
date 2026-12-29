@@ -93,7 +93,7 @@ message is saved on the thread for whichever agent leads it afterwards. If the n
 agent cannot start, the row offers Try again and ×. The button needs
 `replacement_protocol: "thread_replace_v1"`.
 
-The words written in a thread belong to the thread, not to its agent. The browser
+The words written in a thread belong to the thread, not to its agent. Each browser
 saves them per account and thread, so they are there again after a reload or a change
 of agent. Opening the thread also brings in, once, what was left in its agent's own
 chat, and in a former agent's chat once that is closed. After a plain change of lead
@@ -111,7 +111,7 @@ confirmed, failed or unclear, the box says "Still sending" once there is somethi
 Messages without a file never cause that wait. Until the message leaves, a change of the box is a change of the entry.
 A new page asks the daemon for the receipt first and waits up to ten seconds. A message that arrived does not come back.
 Without an answer the words return with "parts.csv may have been sent. Look in the chat before you send it again."
-Known limit: a Web that was never paired with Threads has no account to save for, so there a reload during the upload
+Known limit: a browser without access to Threads has no account to save for, so there a reload during the upload
 loses the words and the files as before, and a second message can follow the first at once.
 
 A chat closed anywhere else (another client, the agent itself, or the daemon)

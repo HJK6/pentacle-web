@@ -140,3 +140,19 @@ for (const [state, dispatch] of [['unknown'], ['not_delivered', 'other'], ['answ
     assert.ok(await x.box.readUnstarted(x.threadId, 'successor'));
   });
 }
+
+test('returning to prior profile storage shows its old draft without sending it', async t => {
+  const store = storeFixture();
+  const first = await fixture('first', store);
+  await first.box.saveDraft(wire.show.thread_id, 'still mine');
+  first.dom.window.close();
+  for (const [namespace, expected] of [['second', ''], ['first', 'still mine']]) {
+    const current = await fixture(namespace, store);
+    const view = await current.mount();
+    t.after(() => current.dom.window.close());
+    await flush();
+    assert.equal(current.dom.window.document.querySelector('[data-next-message]').value, expected);
+    await view.dispose();
+    assert.deepEqual(current.frames, []);
+  }
+});

@@ -100,4 +100,4 @@ function localBindingStore(profile, appRoot) {
   return { lookup, create, remove, ended };
 }
 
-module.exports = { localBindingStore, browserKey, digest };
+module.exports = { localBindingStore, browserKey, digest, profileIdentity };

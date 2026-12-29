@@ -80,7 +80,7 @@ test('closing during initial list does not permit a namespace switch on reopen',
   assert.equal(calls.length, 1);
   calls[0](wire.list);
   await flush();
-  assert.equal(host.textContent, 'Threads unavailable.');
+  assert.equal(host.textContent, 'Threads unavailable. See the Web guide for setup.');
 });
 
 test('browse tab, lane identity and list scroll survive closing and reopening within one scope', async t => {

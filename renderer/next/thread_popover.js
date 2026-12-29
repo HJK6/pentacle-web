@@ -131,7 +131,7 @@ function createThreadPopover(cc) {
       }
       destroy();
       if (options.onScopeLost) options.onScopeLost();
-      else if (host === popover) popover.replaceChildren(message('Threads unavailable.'));
+      else if (host === popover) popover.replaceChildren(message('Threads unavailable. See the Web guide for setup.'));
       else onClose?.();
     }
     // Reopen waits for the authenticated scope, but never displays a second

@@ -56,9 +56,43 @@ node server --config /private/example/host.json
 
 Open the configured origin and enter the web login secret. Alternatively set `PENTACLE_DESKTOP_CONFIG` to the descriptor path and run `npm start`, which rebuilds before starting. Select exactly one configuration source. The commented [settings reference](pentacle.config.example.js) documents optional fields.
 
-For an existing trusted Tailscale proxy, keep the host on loopback. The proxy must authenticate the viewer, replace identity headers and prevent untrusted access to the backend. Set `identity` to `tailscale`, supply the bare HTTPS `origin` and one exact `allowed_login`, and omit `token_file`. Only set `operator_login` to that same identity when granting operator access. Design ships here. Keep private modules, catalogs and board data external. Check [release and rollback](docs/release.md) before changing a running service.
+For access from another device, use [Tailscale Serve](#threads-on-another-device).
+Keep private modules, catalogs and board data external. Check [release and rollback](docs/release.md) before changing a running service.
 
 See [Web host settings](docs/configuration.md) for optional fields and [the workspace guide](docs/workspace.md) for browser controls.
+
+## Threads on another device
+
+Use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) on a trusted host.
+Serve identifies the device's Tailscale user. Anyone using that device can act
+as that user. Any local program that can reach the backend can supply identity
+headers and act as the operator, including in Threads. Keep the backend private
+on `127.0.0.1` and use only trusted accounts and software on this host.
+
+1. Use the same build, private profile and daemon credential as in [local setup](#start-a-local-host).
+   In `host.json` keep `bind`, `port`, `profile` and `credential`. Remove `token_file`.
+   Set `identity` to `tailscale` and `origin` to your bare Serve HTTPS origin,
+   for example `https://web.example-tailnet.ts.net`. Set `allowed_login` and
+   `operator_login` to the same exact Tailscale login. Only grant this to the owner.
+2. Validate and start Web as above. Point Serve at `http://127.0.0.1:7795`
+   (adjust the port if needed). Use a private tailnet. Web refuses requests
+   marked by Funnel. A tagged device without a user login cannot sign in.
+3. Open the HTTPS address on another trusted device signed in to that login.
+   Choose **Threads**. Open a thread, reply and reopen it. There is no separate
+   setup for Threads. A different login is denied. Without `operator_login`
+   the allowed login can open Web but cannot use Threads.
+
+The start log says `Threads default` for a new profile or `Threads managed`
+for an existing managed binding. If it says `Threads unavailable`, check the
+private directory and [release guide](docs/release.md). Each browser saves its
+own drafts. In default mode the profile's absolute filename, origin, login
+and daemon endpoint select storage. Edits and restarts keep it. Changing any
+of those four values leaves drafts behind. Restoring the values can bring
+the drafts back without sending them. Save important drafts before moving.
+
+Web has no Tailscale sign-out. Remove a lost device from Tailscale. To withdraw
+operator access, change the configuration and restart Web. Clear site data
+before sharing a browser. Removing access cannot recall local copies.
 
 ## Local Threads
 
@@ -70,10 +104,6 @@ terminal. Only confirm an ID you can see in your own browser. It expires in
 two minutes. Once the terminal says `[web] Threads paired`, reopen **Threads**.
 If **New thread** is unavailable, check the operator connection and the existing
 [thread settings](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md).
-
-On a new installation, Threads in a browser works only on the machine that
-runs Pentacle Web. A browser on another device shows “Threads unavailable”
-unless the installation is already set up for it.
 
 The browser stores a non-exportable signing key in IndexedDB. Web saves a
 single public binding and random draft namespace beside the private profile.
@@ -101,9 +131,7 @@ Local pairing requires a direct loopback connection on `127.0.0.1`, a
 canonical profile outside the checkout in an owner-only directory (0700),
 and an explicit private v2 credential (0600) for the local daemon at
 `ws://127.0.0.1:<port>`. A Web login token still controls access when
-configured. It cannot grant Threads access on its own. Tailscale uses its
-existing operator binding and separate draft namespace. Web has no sign-out there,
-so saved drafts stay in the browser until you clear its site data.
+configured. It cannot grant Threads access on its own. Tailscale has separate draft storage.
 
 Pairing protects the Threads interface and its draft storage. Ordinary
 chat, search, history, notices and files retain their existing permissions

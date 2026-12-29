@@ -137,7 +137,7 @@ test('passive reads and automatic mounts cannot request enrollment or open draft
   for (const options of [{ allowPairing: false }, { initialThreadId: 'fixture' }, { switchFrom: 'fixture' }]) {
     const panel = mount(host, { env, ...options });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(host.textContent, 'Threads unavailable.');
+    assert.equal(host.textContent, 'Threads unavailable. See the Web guide for setup.');
     panel.destroy();
   }
   assert.deepEqual(stores, []);
