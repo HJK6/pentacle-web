@@ -27,9 +27,11 @@ function countsTuple(counts) {
   return undefined;
 }
 
-/** The phone's `laneWorking`: an active lane whose lead or a member's seat is working. */
+/** As on the phone, use presence only for services without lane activity. */
 function laneIsWorking(lane) {
-  return lane.state === 'active' && (
+  if (lane.parked || lane.state !== 'active') return false;
+  if (lane.activity != null) return lane.activity === 'working';
+  return (
     (lane.lead && lane.lead.presence && lane.lead.presence.working === true)
     || previewMembers(lane).some(member => asArray(member && member.seats).some(seat => seat && seat.activity === 'working')));
 }
