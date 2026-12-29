@@ -60,7 +60,7 @@ async function open(t, { fail = {}, select = true, show = wire.show, threads, sl
   return { host, env, fail, control, reads, lost, revoked, bound, timedOut, mount, connection: connectionState,
     hold(method) { held = { method, reads: [] }; }, release() { const { reads } = held; held = null; for (const fail of reads) fail(); },
     setShow(value) { show = value; },    setList(value) { list = value; }, setScope(value) { scope = value; },
-    text: () => host.textContent, note: () => host.querySelector('.threads-stale:not([hidden])')?.textContent ?? null,
+    text: () => host.textContent,
     title: () => host.querySelector('.next-chat-title')?.textContent,
     pauses: () => [...timers.values()].map(item => item.ms).filter(ms => ms >= 1000 && ms !== 30000), // Promise markers have their own 30 seconds.
     async pass(ms) {
@@ -72,6 +72,7 @@ async function open(t, { fail = {}, select = true, show = wire.show, threads, sl
     },
     async poll() { for (const [key, item] of [...timers]) if (timers.delete(key)) await item.fn(); await flush(); } };
 }
+const WAITING = /slow|trying again/i;
 const visible = s => {
   assert.equal(s.title(), 'Existing');
   assert.match(s.text(), /Both checks passed/);
@@ -94,12 +95,11 @@ for (const type of [TIMELINE, SHOW]) for (const [name, failure] of FAILURES) {
     await s.poll();
     visible(s);
     assert.equal(s.host.querySelector('[data-next-message]').value, 'Draft stays');
-    assert.match(s.note(), /Trying again/);
+    assert.doesNotMatch(s.text(), WAITING);
     assert.deepEqual([s.lost.length, s.revoked.length], [0, 0]);
     delete s.fail[type];
     await s.poll();
     visible(s);
-    assert.equal(s.note(), null);
   });
 }
 
@@ -147,7 +147,6 @@ test('a thread outside the attention list stays open while its own check cannot 
   visible(s);
   delete s.fail[SHOW];
   await s.poll(); visible(s);
-  assert.equal(s.note(), null);
 });
 
 test('a slow account check is not a lost account', async t => {
@@ -156,20 +155,21 @@ test('a slow account check is not a lost account', async t => {
   s.fail[TIMELINE] = refusal(TIMELINE, 'server_overloaded');
   await s.poll();
   visible(s); assert.equal(s.lost.length, 0);
+  assert.doesNotMatch(s.text(), WAITING);
   s.timedOut.clear(); delete s.fail[TIMELINE];
-  await s.poll(); visible(s); assert.equal(s.note(), null);
+  await s.poll(); visible(s);
 });
 
-test('a thread whose first read fails says so quietly and opens when the daemon answers', async t => {
+test('a thread whose first read fails says nothing about it and opens when the daemon answers', async t => {
   const s = await open(t, { fail: { [SHOW]: refusal(SHOW, 'server_overloaded') } });
   assert.equal(s.title(), 'Existing');
-  assert.match(s.note(), /Trying again/);
   assert.doesNotMatch(s.text(), /unavailable/i);
+  assert.doesNotMatch(s.text(), WAITING);
   await s.poll();
-  assert.match(s.note(), /Trying again/);
+  assert.doesNotMatch(s.text(), WAITING);
   delete s.fail[SHOW];
   await s.poll(); await s.poll();
-  visible(s); assert.equal(s.note(), null);
+  visible(s);
   assert.deepEqual(s.revoked, []);
 });
 
@@ -180,7 +180,6 @@ for (const type of [TIMELINE, SHOW]) for (const code of ['thread_ledger_unauthor
     await s.poll();
     assert.doesNotMatch(s.text(), /Both checks passed/);
     assert.equal(s.title(), 'Thread unavailable');
-    assert.equal(s.note(), null);
     assert.deepEqual(s.revoked, [id]);
     assert.doesNotMatch(s.text(), /Private detail/);
   });
@@ -220,7 +219,6 @@ test('no failing read of any kind takes an open thread away', async t => {
     s.release(); await Promise.all(reads); await flush(); stays(kind, 'held, then timed out');
     await everyRead(); await everyRead();
     stays(kind, 'recovered');
-    assert.equal(s.note(), null);
   }
 });
 
@@ -261,10 +259,11 @@ test('failures in one thread do not slow down the first retry of the next', asyn
 
 test('a thread opened while the account check is slow opens when the answer comes', async t => {
   const s = await open(t, { select: false, slow: true });
-  assert.match(s.text(), /Connection is slow\. Trying again…/);
+  assert.equal(s.text(), ''); assert.ok(s.host.querySelector('.threads-empty .next-ring'));
   assert.deepEqual(s.pauses(), [5000]);
   await s.poll();
   assert.deepEqual(s.pauses(), [10000]);
+  assert.equal(s.text(), ''); assert.ok(s.host.querySelector('.threads-empty .next-ring'));
   s.timedOut.clear();
   await s.poll();
   s.host.querySelector('[aria-label="Open Existing"]').click(); await flush();

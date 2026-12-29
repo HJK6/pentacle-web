@@ -26,7 +26,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   let listBody = null, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
-  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, staleNote = null, headActions = null, replacement = null;
+  let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, headActions = null, replacement = null;
   const el = (tag, cls, text) => {
     const n = doc.createElement(tag);
     n.className = cls;
@@ -279,8 +279,6 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     historyChat.setScroll(attachTranscriptScroll?.(frame.inner, undefined, { counted: true }));
     historyChat.ledger(thread, false, thread.historyPosition);
     historyChat.setQuestions(questionController?.(), { threadId: thread.id, questions: thread.questions, review: thread.review, verify: summaryActions.verifyQuestion });
-    staleNote = el('p', 'threads-stale', 'Connection is slow. Trying again…'); staleNote.setAttribute('role', 'status');
-    staleNote.hidden = !thread.stale; frame.composerMount.before(staleNote);
     const compose = composerHost = frame.composerMount; compose.className += ' threads-compose';
     summaryView = mountThreadStatus(root, { head: frame.head, icons, body: historyHost, ...summaryActions, onOlder: () => onOlder(thread.id) });
     summaryView.update(thread);
@@ -362,7 +360,6 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
         if (current.title) composer?.setPlaceholder?.(`Message ${current.title}`);
         if (detailSubtitle) showThreadSubtitle(detailSubtitle, current.subtitle, current.lane);
         if (filingOnly) return;
-        staleNote.hidden = !current.stale;
         manage = current.manage; headActions?.update(); replacement?.update(current.replace);
         options?.update();
         summaryView?.setEnabled(!current.historyRevoked);

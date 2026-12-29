@@ -886,7 +886,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       linkedFrom: state.context && lastShow?.linked_from,
       history: native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
-      historyError: !!state.error && !combined, stale: state.stale,
+      historyError: !!state.error && !combined,
       historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
     }), { filingOnly });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);

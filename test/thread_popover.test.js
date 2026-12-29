@@ -120,7 +120,7 @@ test('reopening a confirmed list paints it before the next list reply, then refr
   const second = await open();
   assert.equal(calls.length, 2, 'the next list request is pending');
   assert.ok(host.querySelector('[aria-label="Open Existing"]'), 'confirmed rows are visible before refresh finishes');
-  assert.doesNotMatch(host.textContent, /Loading threads/);
+  assert.equal(host.querySelector('.next-ring'), null);
   calls[1]({ ...wire.list, threads: [{ ...wire.list.threads[0], title: 'Refreshed' }] }); await flush();
   assert.ok(host.querySelector('[aria-label="Open Refreshed"]'));
   second.destroy();
