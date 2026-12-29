@@ -200,11 +200,11 @@ test('29–31: Next wraps, resolves and replies on a second publication, Done se
   assert.equal($('.rv-row'), null);
 });
 
-test('33: missing review, Retry, stale write, read-only replacement until cleared', async t => {
+test('33: missing review, Try again, stale write, read-only replacement until cleared', async t => {
   const data = publication();
   const { $, click, state, open, control } = await setup(t, { ...data, review: null });
   assert.equal($('.nq-report-submit').disabled, true);
-  assert.match($('.nq-report-error-text').textContent, /review/);
+  assert.equal($('.nq-report-error').textContent, 'Try again');
   state.review = data.review;
   await click('.nq-report-retry');
   await open();
@@ -421,15 +421,15 @@ test('29: progress uses the returned left count and disappears when nothing is a
   assert.equal($('.nq-report-submit').textContent, 'Done');
 });
 
-test('33: refused writes show plain sentences and log the code', async t => {
+test('33: refused writes show one short line and log the code', async t => {
   const { $, open, click, state, window } = await setup(t);
   await open();
   const warn = t.mock.method(console, 'warn', () => {});
   for (const [code, message] of [
-    ['report_card_missing', 'This card is no longer open.'],
-    ['report_stale', 'This report has a newer version.'],
-    ['comment_sent', 'This comment has already been sent.'],
-    ['unexpected_code', 'The review could not be saved. Try again.'],
+    ['report_card_missing', 'Not available any more'],
+    ['report_stale', 'Not available any more'],
+    ['comment_sent', 'Not saved'],
+    ['unexpected_code', 'Not saved. Try again.'],
   ]) {
     state.failWrite = code;
     await click(pool + '.rv-check');
