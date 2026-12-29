@@ -341,7 +341,7 @@ function writeProfile(scratch, daemonPort, modelerFixtureUrl = null, catalog = n
     },
   };
   const file = path.join(scratch, 'web_gate_profile.js');
-  fs.writeFileSync(file, `'use strict';\nmodule.exports = ${JSON.stringify(config, null, 2)};\n`);
+  fs.writeFileSync(file, `'use strict';\nmodule.exports = ${JSON.stringify(config, null, 2)};\n`, { mode: 0o600 });
   return file;
 }
 

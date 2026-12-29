@@ -41,8 +41,7 @@ function encode({ profile, binding, publicKey, namespace }) {
   return JSON.stringify({ version: 1, profile, binding, publicKey, namespace }) + '\n';
 }
 
-// Absence permits a new binding. An unreadable, malformed or foreign record
-// must never be mistaken for an empty slot.
+// Only absence permits a fresh profile without an existing binding.
 function read(file, profile) {
   let before;
   try { before = fs.lstatSync(file); }
@@ -75,14 +74,6 @@ function localBindingStore(profile, appRoot) {
       return { binding, record };
     } catch { return null; }
   }
-  function create(binding, publicKey) {
-    if (!current() || !hex(binding) || !browserKey(publicKey)) return false;
-    const record = { profile: id, binding, publicKey, namespace: crypto.randomBytes(32).toString('hex') };
-    try {
-      fs.writeFileSync(file, encode(record), { flag: 'wx', mode: 0o600 });
-      return current() && read(file, id)?.namespace === record.namespace;
-    } catch { return false; }
-  }
   // An operator can explicitly retire a stale credential's binding. Never
   // remove an arbitrary path or a record belonging to a different profile.
   function remove() {
@@ -97,7 +88,7 @@ function localBindingStore(profile, appRoot) {
     try { return current() && read(file, id)?.namespace !== namespace && current(); }
     catch { return false; }
   }
-  return { lookup, create, remove, ended };
+  return { lookup, remove, ended };
 }
 
-module.exports = { localBindingStore, browserKey, digest };
+module.exports = { localBindingStore, browserKey, digest, profileIdentity };

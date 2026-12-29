@@ -2,7 +2,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { profileIdentity, digest } = require('./local_thread_binding');
 const SIDECAR = 'thread-storage-scope.v1.json';
+
+function inside(parent, child) {
+  const relative = path.relative(parent, child);
+  return !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative);
+}
 
 function approvedPrivateProfile({ configuredPath, selectedPath, appRoot } = {}) {
   if (![configuredPath, selectedPath, appRoot].every(value => typeof value === 'string' && path.isAbsolute(value))
@@ -13,8 +19,6 @@ function approvedPrivateProfile({ configuredPath, selectedPath, appRoot } = {}) 
     const release = path.dirname(root), releases = path.dirname(release);
     if (path.basename(root) !== 'app' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})-web$/.test(path.basename(release))
       || path.basename(releases) !== 'releases' || fs.realpathSync(releases) !== releases) return false;
-    const inside = (parent, child) => { const relative = path.relative(parent, child);
-      return relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative)); };
     return !inside(root, profile) && !inside(releases, profile);
   } catch (_) { return false; }
 }
@@ -32,10 +36,10 @@ function readThreadScope({ profilePath, operatorLogin, allowLogins, isPrivatePro
     const dir = fs.realpathSync(path.dirname(profile)), dirInfo = fs.lstatSync(dir);
     if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink() || dirInfo.uid !== uid || (dirInfo.mode & 0o7777) !== 0o700) return null;
     const file = path.join(dir, SIDECAR), before = fs.lstatSync(file);
-    if (!before.isFile() || before.isSymbolicLink() || before.uid !== uid || (before.mode & 0o7777) !== 0o600 || before.size > 512) return null;
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.uid !== uid || (before.mode & 0o7777) !== 0o600 || before.size > 512) return null;
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     const opened = fs.fstatSync(fd);
-    if (!opened.isFile() || opened.uid !== uid || (opened.mode & 0o7777) !== 0o600 || opened.size > 512
+    if (!opened.isFile() || opened.nlink !== 1 || opened.uid !== uid || (opened.mode & 0o7777) !== 0o600 || opened.size > 512
       || before.dev !== opened.dev || before.ino !== opened.ino) return null;
     const bytes = Buffer.alloc(513), length = fs.readSync(fd, bytes, 0, bytes.length, 0);
     if (length > 512) return null;
@@ -53,6 +57,51 @@ function readThreadScope({ profilePath, operatorLogin, allowLogins, isPrivatePro
   } catch (_) { return null; }
   finally { if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} } }
 }
+
+// Pin the choice before accepting browsers. A missing record is meaningful
+// only inside a verified private directory. Never switch storage mid-session.
+function selectThreadStorage({ profilePath, configuredPath, appRoot, servedRoots = [],
+  operatorLogin, allowLogins, origin, endpoint }) {
+  const unavailable = { mode: 'unavailable', readScope: () => null };
+  const identity = profileIdentity(profilePath, appRoot);
+  if (!identity || configuredPath !== profilePath || !operatorLogin || !origin
+    || !Array.isArray(allowLogins) || allowLogins.length !== 1 || allowLogins[0] !== operatorLogin) return unavailable;
+  const releases = path.dirname(path.dirname(appRoot));
+  const roots = path.basename(releases) === 'releases' ? [...servedRoots, releases] : servedRoots;
+  const file = path.join(path.dirname(profilePath), SIDECAR);
+  function recordPresent() {
+    for (const root of roots) {
+      if (root && inside(fs.realpathSync(root), profilePath)) throw new Error('Profile inside served data');
+    }
+    return !!fs.lstatSync(file, { throwIfNoEntry: false });
+  }
+  try {
+    const managed = recordPresent();
+    const approved = selectedPath => approvedPrivateProfile({ configuredPath, selectedPath, appRoot });
+    if (managed && !approved(profilePath)) return { ...unavailable, mode: 'unavailable (record requires managed release)' };
+    const readRecord = () => readThreadScope({ profilePath, operatorLogin, allowLogins, isPrivateProfile: approved });
+    let namespace;
+    if (managed) namespace = readRecord();
+    else {
+      if (typeof endpoint !== 'string' || !/^wss?:\/\/[^/\s]/.test(endpoint) || /[\s\\?#]/.test(endpoint)) return unavailable;
+      const url = new URL(endpoint);
+      if (url.username || url.password || endpoint.split('/')[2].includes('@')) return unavailable;
+      namespace = digest(['web-threads-v1', profilePath, origin, operatorLogin, url.href]);
+    }
+    if (!namespace) return unavailable;
+    function readScope() {
+      if (!namespace) return null;
+      try {
+        if (profileIdentity(profilePath, appRoot) === identity && recordPresent() === managed
+          && (!managed || readRecord() === namespace)) return namespace;
+      } catch { /* Any filesystem error invalidates this selection. */ }
+      namespace = null;
+      return null;
+    }
+    return { mode: managed ? 'managed' : 'default', readScope };
+  } catch { return unavailable; }
+}
+
 function createThreadScopeAuthority({ identityAuth, viewerForSender, isOperator, isAuthorizedSender, readScope } = {}) {
   const issued = new WeakMap();
   function allowed(sender) {
@@ -88,4 +137,4 @@ async function runScopedThreadOperation({ authority, sender, namespace, operatio
   if (!authority.isCurrent(sender, namespace)) throw new Error('Thread scope unavailable');
   return result;
 }
-module.exports = { approvedPrivateProfile, readThreadScope, createThreadScopeAuthority, createThreadScopeHandler, runScopedThreadOperation };
+module.exports = { selectThreadStorage, approvedPrivateProfile, readThreadScope, createThreadScopeAuthority, createThreadScopeHandler, runScopedThreadOperation };

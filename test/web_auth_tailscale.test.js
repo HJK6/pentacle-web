@@ -48,6 +48,9 @@ const VALID_V6 = { ...VALID_V4, 'x-forwarded-for': `${tailnet6(4660n)}` };
 // One field varied per case. `undefined` removes the header; an array sends it
 // as repeated header lines.
 const IDENTITY_CASES = [
+  ['Funnel', { 'Tailscale-Funnel-Request': 'true' }],
+  ['empty Funnel', { 'tailscale-funnel-request': '' }],
+  ['duplicate Funnel', { 'tailscale-funnel-request': ['false', 'false'] }],
   ['login missing', { 'tailscale-user-login': undefined }],
   ['login other', { 'tailscale-user-login': 'someone-else@example.test' }],
   ['login case variant', { 'tailscale-user-login': 'Operator@Example.test' }],
@@ -69,16 +72,20 @@ function vary(base, change) {
 }
 
 function scratch() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pentacle-web-ts-auth-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'pentacle-web-ts-auth-'));
   const home = path.join(dir, 'home');
   fs.mkdirSync(home);
   const profile = path.join(dir, 'profile.js');
-  fs.writeFileSync(profile, "module.exports={appName:'PentacleTsAuthTest',chatStream:{localHost:'fixture',hosts:['local']},features:{mic:false}};\n");
+  fs.writeFileSync(profile, "module.exports={appName:'PentacleTsAuthTest',chatStream:{localHost:'fixture',hosts:['local']},features:{mic:false}};\n", { mode: 0o600 });
   return { dir, home, profile };
 }
 
-async function startHost(t, extra = []) {
+async function startHost(t, extra = [], endpoint) {
   const { dir, home, profile } = scratch();
+  if (endpoint) {
+    t.mock.method(require('../main/chat_stream_client'), 'init', () => {});
+    fs.appendFileSync(profile, 'module.exports.chatStream.url = ' + JSON.stringify(endpoint) + ';');
+  }
   const realHome = process.env.HOME;
   process.env.HOME = home;
   const host = await main(['--profile', profile, '--port', '0', ...extra]);
@@ -197,6 +204,7 @@ test('HTTP: valid identity is served cookie-free; each single-field variation is
     assert.equal(ok.headers['set-cookie'], undefined, 'no cookie is ever set');
     const page = await get(host.port, '/', valid);
     assert.equal(page.status, 200, 'authenticated root serves the app');
+    assert.equal(page.headers['content-security-policy'], "frame-ancestors 'self'");
     assert.match(page.body, /window\.__PENTACLE_CONFIG__/);
     for (const alias of ['/next', '/next/']) {
       const redirect = await get(host.port, alias + '?probe=1&name=a%2Bb', valid);
@@ -208,7 +216,7 @@ test('HTTP: valid identity is served cookie-free; each single-field variation is
     }
   }
   for (const [name, change] of IDENTITY_CASES) {
-    for (const p of ['/api/config', '/']) {
+    for (const p of ['/api/config', '/', '/next/index.html']) {
       const r = await get(host.port, p, vary(VALID_V4, change));
       assert.equal(r.status, 401, `${name} ${p}`);
       assert.deepEqual(JSON.parse(r.body), { error: 'tailnet identity required' }, `${name} ${p} body`);
@@ -287,4 +295,60 @@ for (const mode of ['tailscale', 'token']) test(`mic:start-server and mic:reques
   const hostile = await tryWs(host.port, { ...proxied, Origin: 'https://evil.example' });
   assert.deepEqual(hostile, { outcome: 'rejected', status: 403 }, 'hostile Origin refused at the upgrade');
   assert.deepEqual(invoked, methods, 'no handler ran for the hostile Origin');
+});
+
+for (const operator of [true, false]) {
+  test('Tailscale Threads require the explicit operator, operator configured = ' + operator, async t => {
+    const args = operator ? [...TS_ARGS, '--operator-login', LOGIN] : TS_ARGS;
+    const host = await startHost(t, args, 'ws://127.0.0.1:1');
+    const connect = headers => tryWs(host.port, { ...VALID_V4, Origin: ORIGIN, ...headers });
+    const first = await connect({});
+    assert.equal(first.outcome, 'open');
+    t.after(() => first.ws.terminate());
+    const reply = await request(first.ws, 'thread-scope:get');
+    assert.equal(reply.ok, true);
+    if (!operator) return assert.equal(reply.result, null);
+    assert.match(reply.result?.namespace || '', /^[a-f0-9]{64}$/);
+    const second = await connect(VALID_V6);
+    assert.equal(second.outcome, 'open');
+    t.after(() => second.ws.terminate());
+    assert.deepEqual(await request(second.ws, 'thread-scope:get'), reply);
+    assert.equal((await connect({ 'tailscale-user-login': 'other@example.test' })).status, 401);
+    assert.equal((await connect({ Origin: 'https://other.example.test' })).status, 403);
+  });
+}
+
+for (const partial of [false, true]) test('shutdown closes idle browser, partial request = ' + partial, async t => {
+  const host = await startHost(t, TS_ARGS);
+  const accepted = require('node:events').once(host.server, 'connection');
+  const socket = require('node:net').connect(host.port, '127.0.0.1');
+  await require('node:events').once(socket, 'connect');
+  const [peer] = await accepted;
+  if (partial) {
+    const received = require('node:events').once(peer, 'data');
+    socket.write('GET / HTTP/1.1\r\n');
+    await received;
+  }
+  let timer;
+  try {
+    await Promise.race([host.close(), new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('shutdown blocked on silent connection')), 1500);
+    })]);
+  } finally { clearTimeout(timer); socket.destroy(); }
+});
+
+test('Funnel cannot reach a direct local host or its login page', async t => {
+  const headers = { 'Tailscale-Funnel-Request': '' };
+  const host = await startHost(t);
+  assert.equal((await get(host.port, '/', headers)).status, 403);
+  const result = await tryWs(host.port, { ...headers, Origin: host.url });
+  result.ws?.terminate();
+  assert.equal(result.status, 403);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-token-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'token');
+  fs.writeFileSync(file, 'fixture\n');
+  const login = await startHost(t, ['--token-file', file]);
+  assert.equal((await get(login.port, '/login')).status, 200);
+  assert.equal((await get(login.port, '/login', headers)).status, 403);
 });

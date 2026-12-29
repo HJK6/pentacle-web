@@ -64,7 +64,7 @@ const CONTENT_TYPES = {
 
 const { createOperatorViewer } = require('./operator_viewer');
 const { createLocalThreadPairing, registerThreadPairHandlers } = require('./local_thread_pair');
-const { approvedPrivateProfile, readThreadScope, createThreadScopeAuthority } = require('./thread_scope');
+const { selectThreadStorage, createThreadScopeAuthority } = require('./thread_scope');
 const { createThreadRpc } = require('./thread_rpc');
 const { createPrivateModules } = require('./private_modules');
 const upgradedViewers = new WeakMap();
@@ -291,10 +291,12 @@ function loopbackRequestAllowed(req) {
   return origins.length === 0 || (origins.length === 1 && origins[0] === target.origin);
 }
 
+const fromFunnel = req => headerValues(req, 'tailscale-funnel-request').length > 0;
+
 function createTailscaleAuth({ allowLogins, origin }) {
   const allowed = new Set(allowLogins);
   function verifiedLogin(req) {
-    if (!isLoopbackPeer(req.socket && req.socket.remoteAddress)) return null;
+    if (fromFunnel(req) || !isLoopbackPeer(req.socket && req.socket.remoteAddress)) return null;
     const login = singleHeader(req, 'tailscale-user-login');
     if (!login || !allowed.has(login)) return null;
     if (singleHeader(req, 'x-forwarded-proto') !== 'https') return null;
@@ -447,7 +449,11 @@ async function serveStatic(res, urlPath, configJson, frozen, accept = {}) {
     ));
   }
   const headers = { 'content-type': CONTENT_TYPES[ext] || 'application/octet-stream', 'cache-control': 'no-cache' };
-  if (ext === '.html') { res.writeHead(200, headers).end(body); return; }
+  if (ext === '.html') {
+    if (rel === 'next/index.html') headers['content-security-policy'] = "frame-ancestors 'self'";
+    res.writeHead(200, headers).end(body);
+    return;
+  }
   // The browser asks every time, so a new build shows at once; an unchanged file costs no download.
   const entry = packed(body);
   headers.etag = entry.etag;
@@ -529,10 +535,22 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     authorizeScopedResponse: (sender, method, args, result) =>
     threadScope?.isCurrent(sender, method === 'thread-scope:get' ? result?.namespace : args[0]) === true,
     authorizeThreadOrigins(event) {
-      const scope = threadScope?.get(event);
+      // A background history read cannot select a local draft store before
+      // an upgraded browser has had a chance to prove its old key.
+      const scope = localPair ? localPair.issuedScope(event) : threadScope?.get(event);
       return scope?.namespace ? Object.assign(() => threadScope.isCurrent(event.sender, scope.namespace),
         { namespace: scope.namespace }) : null;
     } });
+
+  const libraryRoot = CONFIG.dashboards?.designLibraryRoot || process.env.PENTACLE_DESIGN_LIBRARY_ROOT || null;
+  const configuredPath = desktop?.config.profile ?? process.env.PENTACLE_CONFIG;
+  const storage = identityAuth && args.operatorLogin ? selectThreadStorage({
+    profilePath: configPath, configuredPath: configuredPath ?? resolveProfilePath(args.profile),
+    appRoot: ROOT, servedRoots: [CONFIG.dashboards?.catalogRoot, libraryRoot],
+    operatorLogin: args.operatorLogin, allowLogins: args.allowLogins,
+    origin: auth.origin, endpoint: CONFIG.chatStream?.url,
+  }) : null;
+  if (storage) console.log('[desktop] Threads ' + storage.mode);
 
   // One daemon connection per host process, exactly as the desktop does; every
   // browser tab shares it and receives the frames as `chat-stream:frame` pushes.
@@ -549,7 +567,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     catalogRoot: CONFIG.dashboards?.catalogRoot || null,
     log: (line) => console.warn(line),
   });
-  const designs = createDesignRoutes({ libraryRoot: CONFIG.dashboards?.designLibraryRoot || process.env.PENTACLE_DESIGN_LIBRARY_ROOT || null, pollMs: CONFIG.dashboards?.designLibraryPollMs, sweepMs: CONFIG.dashboards?.designLibrarySweepMs });
+  const designs = createDesignRoutes({ libraryRoot, pollMs: CONFIG.dashboards?.designLibraryPollMs, sweepMs: CONFIG.dashboards?.designLibrarySweepMs });
   const localEvidence = identityAuth && desktop?.config.readback === 'local'
     ? localBuildEvidence(frozen, ROOT) : null;
   // Aggregate only, with no request, viewer or message data. Bound output
@@ -573,10 +591,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
       pendingCounts.unref();
     }
   }
-  // The CLI selected the profile through the validated descriptor. Only the
-  // embedded fixture host can select one through PENTACLE_CONFIG.
-  const configuredPath = desktop?.config.profile ?? process.env.PENTACLE_CONFIG;
-  if (!identityAuth && args.bind === '127.0.0.1' && !args.allowLogins.length && !args.origin
+  if (desktop?.token && auth?.mode === 'token' && args.bind === '127.0.0.1' && !args.allowLogins.length && !args.origin
     && configPath && configPath === configuredPath && CONFIG.chatStream?.url) {
     localPair = createLocalThreadPairing({ profilePath: configPath, appRoot: ROOT, terminal,
       operator: () => chatStreamClient.localThreadOperator(),
@@ -586,10 +601,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
   threadScope = localPair || createThreadScopeAuthority({ identityAuth,
     viewerForSender: sender => senderViewers.get(sender), isOperator: viewers.isOperator,
     isAuthorizedSender: sender => bridge.isAuthorizedSender(sender),
-    readScope: () => readThreadScope({ profilePath: configPath,
-      operatorLogin: args.operatorLogin, allowLogins: args.allowLogins,
-      isPrivateProfile: profile => approvedPrivateProfile({ configuredPath,
-        selectedPath: configPath, appRoot: ROOT }) && profile === configPath }),
+    readScope: storage?.readScope,
   });
   collector.handle('thread-scope:get', threadScope.get);
   const threadRpc = createThreadRpc({ client: chatStreamClient, authority: threadScope });
@@ -627,7 +639,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     const rawPath = req.url.split(/[?#]/, 1)[0].replace(/^https?:\/\/[^/\\]*/i, '');
     // The private-api namespace keeps its cache policy on every answer, denials included.
     if (privateModules.matches(rawPath)) privateModules.pin(res);
-    if (!auth && !loopbackRequestAllowed(req)) {
+    if (!identityAuth && (fromFunnel(req) || (!auth && !loopbackRequestAllowed(req)))) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' }).end('origin_refused');
       return;
     }
@@ -729,7 +741,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     // other origin cannot ride the operator's cookie or tailnet identity.
     verifyClient: auth
       ? (info, done) => {
-        if (!(identityAuth ? viewers.viewerFor(info.req, auth) : auth.isAuthed(info.req))) {
+        if (!(identityAuth ? viewers.viewerFor(info.req, auth) : !fromFunnel(info.req) && auth.isAuthed(info.req))) {
           count('refused');
           return done(false, 401, 'authentication required');
         }
@@ -744,7 +756,7 @@ async function startHost(args, snapshot, desktop, terminal = process) {
         }
         return done(true);
       }
-      : (info, done) => loopbackRequestAllowed(info.req)
+      : (info, done) => !fromFunnel(info.req) && loopbackRequestAllowed(info.req)
         ? done(true) : done(false, 403, 'origin_refused'),
   });
   wss.on('connection', (socket, req) => {
@@ -796,7 +808,10 @@ async function startHost(args, snapshot, desktop, terminal = process) {
     bridge.closeAll();
     for (const socket of wss.clients) { try { socket.terminate(); } catch {} }
     await new Promise((resolve) => wss.close(resolve));
-    await new Promise((resolve) => server.close(resolve));
+    await new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
   };
 
   const shutdown = () => {

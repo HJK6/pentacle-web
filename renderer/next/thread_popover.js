@@ -33,10 +33,10 @@ function createThreadPopover(cc) {
     return filings;
   }
   function cacheFor(initial) { filingsFor(initial); return cache; }
-  async function readScope(current = () => true, opening) {
+  async function readScope(current = () => true) {
     const ticket = ++scopeTicket;
     let scope;
-    try { scope = await cc.threadScopeGet?.(opening); } catch (_) {}
+    try { scope = await cc.threadScopeGet?.(); } catch (_) {}
     if (!current()) return null;
     const connection = cc.webConnectionState?.();
     // No answer on an open connection says nothing about the account. Open threads stay.
@@ -76,12 +76,9 @@ function createThreadPopover(cc) {
       host = destination;
       host.replaceChildren(root);
     }, recording() { return control?.recording?.(); }, cancelRecording() { return control?.cancelRecording?.(); }, invalidateFiling(id) { control?.invalidateFiling(id); }, getNamespace: () => boundary.current().scope };
-    let pairId;
-    const opening = options.allowPairing !== false && !options.initialThreadId && !options.switchFrom && !options.addressedScope
-      ? { current, onPair(id) { pairId = id; } } : undefined;
     const boundary = createThreadShellBoundary({ readScope: async () => {
       for (let failures = 1; ; failures++) {
-        const scope = await readScope(current, opening);
+        const scope = await readScope(current);
         if (scope !== undefined || !cc.threadScopeGet) return scope;
         if (current()) root.replaceChildren(message('Connection is slow. Trying again…'));
         await new Promise(resolve => env.setTimeout(resolve, retryPause(failures)));
@@ -118,20 +115,9 @@ function createThreadPopover(cc) {
     }
     function unavailable() {
       if (!current()) return;
-      if (pairId && host === popover) {
-        const line = message('Within two minutes, type this in the local terminal running the web server in the foreground.');
-        const command = doc.createElement('code');
-        command.dataset.threadPairCommand = '';
-        command.style.cssText = 'display:block;overflow-wrap:anywhere;user-select:all;margin:8px 0;color:var(--text)';
-        command.textContent = 'pair ' + pairId;
-        line.append(command, 'Press Enter, then reopen Threads after confirmation.');
-        root.replaceChildren(line);
-        onReady?.();
-        return;
-      }
       destroy();
       if (options.onScopeLost) options.onScopeLost();
-      else if (host === popover) popover.replaceChildren(message('Threads unavailable.'));
+      else if (host === popover) popover.replaceChildren(message('Threads unavailable. See the Web guide for setup.'));
       else onClose?.();
     }
     // Reopen waits for the authenticated scope, but never displays a second

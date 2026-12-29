@@ -8,7 +8,7 @@ const { buildCc, createTransport } = require('../renderer/web_cc');
 const { createThreadPopover } = require('../renderer/next/thread_popover');
 
 const origin = 'http://127.0.0.1:7823';
-const id = 'AB012345'.repeat(4);
+const { legacyKey } = require('./helpers/legacy_thread_binding');
 const namespace = 'c'.repeat(64);
 
 function browser(t) {
@@ -23,16 +23,15 @@ function browser(t) {
   const calls = [];
   const transport = {
     connectionState: { open: true, epoch: 1 },
-    enrollment: true,
     paired: false,
     challenge: 'a'.repeat(64),
     on() {}, fire() {},
     async call(method, ...args) {
       calls.push([method, ...args]);
       if (method === 'thread-scope:get') return this.paired ? { namespace } : null;
-      if (method === 'thread-pair:challenge') return { challenge: this.challenge, enroll: this.enrollment };
+      if (method === 'thread-pair:challenge') return { challenge: this.challenge, enroll: false };
       if (method === 'thread-pair:prove') {
-        if (this.enrollment) return args[2] === true ? { id } : null;
+        if (args[2] !== false) return null;
         this.paired = true;
         return { paired: true };
       }
@@ -40,22 +39,8 @@ function browser(t) {
     },
   };
   const connect = () => buildCc(transport, { env });
-  let control;
-  t.after(() => { control?.destroy(); env.close(); });
-  async function open() {
-    const mount = createThreadPopover(connect());
-    await new Promise(resolve => {
-      const observer = new env.MutationObserver(() => {
-        if (!host.textContent || host.textContent.includes('Loading threads')) return;
-        observer.disconnect();
-        resolve();
-      });
-      observer.observe(host, { childList: true, subtree: true });
-      control = mount(host, { env, initialThreadId: null });
-    });
-    return control;
-  }
-  return { host, env, transport, calls, stores, connect, open };
+  t.after(() => env.close());
+  return { host, env, transport, calls, stores, connect };
 }
 
 async function checkProof(call, challenge, enroll) {
@@ -73,38 +58,30 @@ async function checkProof(call, challenge, enroll) {
   return publicKey;
 }
 
-test('opening unpaired Threads shows the exact terminal command without reading drafts', { timeout: 5000 }, async t => {
-  const { host, open, calls, stores, transport } = browser(t);
-  const control = await open();
-  assert.equal(host.querySelector('[data-thread-pair-command]')?.textContent, 'pair ' + id, host.textContent);
-  assert.match(host.textContent, /terminal/i);
-  assert.match(host.textContent, /reopen Threads/i);
-  assert.equal(control.getNamespace(), undefined);
-  assert.deepEqual(calls.slice(0, 2), [['thread-scope:get'], ['thread-pair:challenge']]);
-  assert.equal(calls.length, 3);
-  await checkProof(calls[2], transport.challenge, true);
-  assert.equal(stores.includes('pentacle-thread-drafts-v1'), false);
-  control.destroy();
-  assert.equal(host.textContent.includes(id), false);
+test('a new local browser uses Web access without creating a key or requesting pairing', async t => {
+  const { calls, transport, connect } = browser(t);
+  transport.paired = true;
+  assert.equal((await connect().threadScopeGet()).namespace, namespace);
+  assert.deepEqual(calls, [['thread-scope:get']]);
 });
 
-test('a fresh connection proves the saved browser key once across simultaneous scope reads', { timeout: 5000 }, async t => {
-  const { connect, open, transport, calls } = browser(t);
-  (await open()).destroy();
-  const enrollment = calls.find(([method]) => method === 'thread-pair:prove');
-  assert.ok(enrollment, 'the first opening must enroll a browser key');
-  transport.enrollment = false;
+test('a saved key is proved once before choosing storage even when the login already grants Threads', async t => {
+  const { connect, env, transport, calls } = browser(t);
+  const saved = await legacyKey(env.indexedDB, origin);
+  const original = transport.call.bind(transport);
+  transport.call = async (method, ...args) => method === 'thread-scope:get' && !transport.paired
+    ? { namespace: 'd'.repeat(64) } : original(method, ...args);
   transport.challenge = 'b'.repeat(64);
   transport.connectionState = { open: true, epoch: 2 };
   calls.length = 0;
   const cc = connect();
   const scope = { namespace, connectionGeneration: '2' };
   assert.deepEqual(await Promise.all([cc.threadScopeGet(), cc.threadScopeGet()]), [scope, scope]);
-  assert.deepEqual(calls[0], ['thread-scope:get']);
+  assert.deepEqual(calls[0], ['thread-pair:challenge']);
   assert.equal(calls.filter(([method]) => method === 'thread-pair:challenge').length, 1);
   const proofs = calls.filter(([method]) => method === 'thread-pair:prove');
   assert.equal(proofs.length, 1);
-  assert.equal(await checkProof(proofs[0], transport.challenge, false), enrollment[1]);
+  assert.equal(await checkProof(proofs[0], transport.challenge, false), saved);
   assert.deepEqual(calls.at(-1), ['thread-scope:get']);
 });
 
@@ -134,13 +111,14 @@ test('passive reads and automatic mounts cannot request enrollment or open draft
   const { connect, stores, host, env, calls } = browser(t);
   const mount = createThreadPopover(connect());
   assert.equal(await mount.readBrowse(), null);
-  for (const options of [{ allowPairing: false }, { initialThreadId: 'fixture' }, { switchFrom: 'fixture' }]) {
+  for (const options of [{}, { initialThreadId: 'fixture' }, { switchFrom: 'fixture' }]) {
     const panel = mount(host, { env, ...options });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(host.textContent, 'Threads unavailable.');
+    for (let i = 0; i < 20 && !host.textContent.startsWith('Threads unavailable'); i++)
+      await new Promise(resolve => setImmediate(resolve));
+    assert.equal(host.textContent, 'Threads unavailable. See the Web guide for setup.');
     panel.destroy();
   }
-  assert.deepEqual(stores, []);
+  assert.ok(stores.every(name => name === 'pentacle-thread-pair-v1'));
   assert.equal(calls.some(([method]) => method === 'thread-pair:prove'), false);
 });
 
@@ -162,29 +140,30 @@ test('existing scope, malformed scope and failed requests never start local proo
     assert.equal(await connect().threadScopeGet(), result?.message === 'offline' ? undefined : null);
     assert.deepEqual(seen, ['thread-scope:get']);
   }
-  assert.deepEqual(stores, []);
+  assert.ok(stores.every(name => name === 'pentacle-thread-pair-v1'));
 });
 
 test('local proof requires secure origin, matching socket, durable storage and WebCrypto', async t => {
   const { env, transport, calls } = browser(t);
   const base = { isSecureContext: true, location: env.location, crypto: env.crypto, indexedDB: env.indexedDB };
-  const opening = { current: () => true, onPair() {} };
+  await legacyKey(env.indexedDB, origin);
   for (const change of [{ isSecureContext: false }, { crypto: null }, { indexedDB: null },
     { location: new URL('http://localhost:7823') }, { location: new URL('https://fixture.invalid') },
     { indexedDB: { open() { throw new Error('Storage denied'); } } }]) {
     const cc = buildCc(transport, { env: { ...base, ...change } });
-    assert.equal(await cc.threadScopeGet(opening), null);
+    assert.equal(await cc.threadScopeGet(), null);
   }
   transport.socket = { url: 'ws://127.0.0.1:7824/cc' };
-  assert.equal(await buildCc(transport, { env }).threadScopeGet(opening), null);
+  assert.equal(await buildCc(transport, { env }).threadScopeGet(), null);
   assert.equal(calls.some(([method]) => method === 'thread-pair:prove'), false);
 });
 
-test('invalid challenge, obsolete opening and lost epoch cannot authorize signatures', async t => {
-  const { connect, transport, stores, calls } = browser(t);
+test('invalid challenge, enrollment request and lost epoch cannot authorize signatures', async t => {
+  const { connect, transport, stores, calls, env } = browser(t);
+  await legacyKey(env.indexedDB, origin);
   const challenge = transport.challenge;
-  const valid = { challenge, enroll: true };
-  for (const reply of [null, { challenge }, { challenge, enroll: 1 }, { ...valid, extra: 1 },
+  const valid = { challenge, enroll: false };
+  for (const reply of [null, { challenge, enroll: true }, { challenge }, { challenge, enroll: 1 }, { ...valid, extra: 1 },
     { ...valid, challenge: challenge.toUpperCase() }, { ...valid, challenge: challenge.slice(1) }, valid]) {
     transport.call = async method => {
       calls.push([method]);
@@ -192,15 +171,15 @@ test('invalid challenge, obsolete opening and lost epoch cannot authorize signat
       if (reply === valid) transport.connectionState = { open: true, epoch: 2 };
       return reply;
     };
-    assert.equal(await connect().threadScopeGet({ current: () => true, onPair() {} }), null);
+    assert.equal(await connect().threadScopeGet(), null);
   }
-  assert.equal(await connect().threadScopeGet({ current: () => false, onPair() {} }), null);
-  assert.deepEqual(stores, []);
+  assert.ok(stores.every(name => name === 'pentacle-thread-pair-v1'));
   assert.equal(calls.some(([method]) => method === 'thread-pair:prove'), false);
 });
 
 test('signing uses a non-exportable key and a reconnect during signing drops the proof', async t => {
   const { env, connect, transport, calls } = browser(t);
+  await legacyKey(env.indexedDB, origin);
   let signingKey;
   const subtle = webcrypto.subtle;
   Object.defineProperty(env, 'crypto', { value: { subtle: {
@@ -211,30 +190,25 @@ test('signing uses a non-exportable key and a reconnect during signing drops the
       return subtle.sign(algorithm, key, bytes);
     },
   } } });
-  assert.equal(await connect().threadScopeGet({ current: () => true, onPair() {} }), null);
+  assert.equal(await connect().threadScopeGet(), null);
   assert.equal(signingKey?.extractable, false);
   assert.equal(signingKey.algorithm.namedCurve, 'P-256');
   assert.deepEqual(signingKey.usages, ['sign']);
-  assert.deepEqual(calls, [['thread-scope:get'], ['thread-pair:challenge']]);
+  assert.deepEqual(calls, [['thread-pair:challenge']]);
 });
 
-test('the pairing result alone grants no scope and only the exact public ID reaches the opening', async t => {
-  const { connect, transport } = browser(t);
-  const ids = [];
-  const cc = connect();
+test('a recovered key still needs the server to grant the scope', async t => {
+  const { connect, transport, env } = browser(t);
+  await legacyKey(env.indexedDB, origin);
   const original = transport.call.bind(transport);
-  for (const result of [{ id: id.toLowerCase() }, { id: id.slice(1) }, { id, extra: true }, { paired: true, id },
-    { paired: true }, { id }]) {
-    transport.call = async (method, ...args) => method === 'thread-pair:prove' ? result : original(method, ...args);
-    assert.equal(await cc.threadScopeGet({ current: () => true, onPair: value => ids.push(value) }), null);
-  }
-  assert.deepEqual(ids, [id]);
+  transport.call = async (method, ...args) => method === 'thread-scope:get' ? null : original(method, ...args);
+  assert.equal(await connect().threadScopeGet(), null);
+  assert.equal(transport.paired, true);
 });
 
 test('only verified local sockets identify their namespace on disconnect and 4003 revokes it', async t => {
-  const { connect, transport, open } = browser(t);
-  (await open()).destroy();
-  transport.enrollment = false;
+  const { connect, transport, env } = browser(t);
+  await legacyKey(env.indexedDB, origin);
   let close;
   transport.onDisconnect = callback => { close = callback; };
   const events = [];
@@ -250,7 +224,7 @@ test('only verified local sockets identify their namespace on disconnect and 400
   assert.deepEqual(await cc.threadScopeGet(), { namespace, connectionGeneration: '4' });
   close({ epoch: 4, code: 4003 });
   assert.deepEqual(events, [{ epoch: 2, localNamespace: namespace, revoked: false },
-    { epoch: 3, localNamespace: namespace, revoked: true }, { epoch: 4, revoked: true }]);
+    { epoch: 3, localNamespace: namespace, revoked: true }, { epoch: 4, localNamespace: namespace, revoked: true }]);
 });
 
 test('local disconnect hides native thread edits while keeping ordinary Chat drafts', () => {
@@ -296,15 +270,6 @@ test('revocation discards only the retired namespace previews and failed edits, 
   assert.equal((await queue(other).load('thread', outbox)).text, 'unsaved');
   assert.equal(pagePictures(env, other, 'opening').items.length, 1);
   mount.disconnect(env, other, true);
-});
-
-test('the pairing command gives the foreground terminal deadline and cannot survive a closed popover', async t => {
-  const { open, host } = browser(t);
-  const panel = await open();
-  assert.match(host.textContent, /within two minutes/i);
-  assert.match(host.textContent, /foreground/i);
-  panel.destroy();
-  assert.equal(host.querySelector('[data-thread-pair-command]'), null);
 });
 
 test('the transport preserves ordinary disconnect events and forwards explicit revocation', t => {

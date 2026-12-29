@@ -580,11 +580,9 @@ function navigateThread(control, id, picker, browseChoice = false, pending = fal
     openThreads();
   }
 }
-let pairingRequested = false;
-function openThreads(allowPairing = false) {
+function openThreads() {
   reconnectThread = null;
-  pairingRequested = allowPairing;
-  try { showPopover('threads'); } finally { pairingRequested = false; }
+  showPopover('threads');
   threadsButton.setAttribute('aria-expanded', 'true');
 }
 function disconnectLocalThreads(namespace, revoked) {
@@ -1220,7 +1218,6 @@ function renderPopover() {
   if (state.popover === 'threads') {
     popover.classList.toggle('next-chat-list-popover', !!threadSwitch);
     if (!threadsControl) threadsControl = mountThreadPopover(popover, {
-      allowPairing: pairingRequested,
       initialThreadId: ordinaryThreadLink,  env: window, recorderOptions: microphone.recorderOptions, onClose: closeThread, onReady: anchorPopover,
       onNavigate: navigateThread, onBinding: bindThread, onSummary: updateThreadSummary, jumpNativeSource, markLinks,
       questionController: () => questionsControl, onDeliveryStates: followRecords,
@@ -1878,7 +1875,7 @@ function showShellView(destination) {
   }
 }
 threadsButton.setAttribute('aria-controls', popover.id); threadsButton.setAttribute('aria-expanded', 'false');
-threadsButton.onclick = () => { if (state.popover === 'threads') closePopover(); else openThreads(true); };
+threadsButton.onclick = () => { if (state.popover === 'threads') closePopover(); else openThreads(); };
 questionsButton.onclick = () => seatButton('questions');
 limitsButton.onclick = () => togglePopover('limits');
 settingsButton.onclick = () => togglePopover('settings');

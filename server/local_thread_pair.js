@@ -8,10 +8,6 @@ const TTL = 120_000;
 const remoteMarkers = ['PENTACLE_STREAM_ID', 'AGENT_ORCH_STREAM_ID', 'AGENT_ORCH_INTERNAL_LEADER_STREAM_ID',
   'TMUX', 'TMUX_PANE', 'STY', 'SSH_TTY', 'SSH_CLIENT', 'SSH_CONNECTION'];
 
-// Said once, in the output of a host that cannot confirm a new browser. A paired browser keeps working there.
-const NO_TERMINAL = 'cannot pair a new browser here. This Web host runs in tmux, over SSH, in an agent session or in the background. '
-  + 'Stop it, open a terminal window on this machine, start it there with the same command and open Threads again.';
-
 function localTerminal({ stdin, stdout, env }) {
   return stdin?.isTTY === true && stdout?.isTTY === true && !stdin.destroyed
     && !remoteMarkers.some(key => Object.hasOwn(env, key));
@@ -41,17 +37,13 @@ function createLocalThreadPairing({ profilePath, appRoot, operator, authorized, 
   now = () => performance.now() }) {
   const store = localBindingStore(profilePath, appRoot);
   if (!store) return null;
-  const clients = new Map(), requests = new Map(), attempts = [];
-  let input, explained = false;
+  const clients = new Map();
+  let input;
   const log = outcome => terminal.stdout.write('[web] Threads ' + outcome + '\n');
-  const interactive = () => !!input && !input.closed && localTerminal(terminal);
-  function invalidate(sender) {
-    clients.delete(sender);
-    for (const [id, request] of requests) if (request.sender === sender) requests.delete(id);
-  }
+  function invalidate(sender) { clients.delete(sender); }
   // The browser removes what it saved only for a pairing that ended, never because the daemon went away.
   function revoke(sender) {
-    const client = clients.get(sender), ended = !!client?.proof && store.ended(client.proof.namespace);
+    const client = clients.get(sender), ended = !!client?.scope?.publicKey && store.ended(client.scope.namespace);
     invalidate(sender);
     client?.disconnect(ended);
   }
@@ -63,97 +55,74 @@ function createLocalThreadPairing({ profilePath, appRoot, operator, authorized, 
     if (!binding) return null;
     return { client, actor, ...binding };
   }
-  function live(sender) {
-    const proof = clients.get(sender)?.proof;
-    if (!proof) return null;
+  // Pin one namespace per authenticated socket. Only possession of the old
+  // browser key selects the old drafts. Login alone always selects the same
+  // independent default, whether or not a valid old record exists.
+  function live(sender, issue = false) {
+    const client = clients.get(sender);
+    if (!client || (!client.scope && !issue)) return null;
     const value = state(sender);
-    if (!value || proof.actor !== value.actor || proof.namespace !== value.record?.namespace
-      || proof.publicKey !== value.record.publicKey) {
+    if (!client.scope && value) {
+      client.pending = null;
+      client.scope = { actor: value.actor, namespace: digest(['local-threads-v1', value.binding]) };
+    }
+    const scope = client.scope;
+    if (!scope) return null;
+    if (!value || scope.actor !== value.actor || (scope.publicKey &&
+      (scope.publicKey !== value.record?.publicKey || scope.namespace !== value.record.namespace))) {
       revoke(sender);
       return null;
     }
-    return proof;
+    return scope;
   }
   function get(event) {
-    const proof = live(event?.sender);
-    if (!proof) return null;
-    proof.issued = true;
-    return { namespace: proof.namespace };
+    const scope = live(event?.sender, true);
+    if (!scope) return null;
+    scope.issued = true;
+    return { namespace: scope.namespace };
+  }
+  function issuedScope(event) {
+    const scope = live(event?.sender);
+    return scope?.issued ? { namespace: scope.namespace } : null;
   }
   function isCurrent(sender, namespace) {
-    const proof = live(sender);
-    return !!proof?.issued && proof.namespace === namespace;
+    const scope = live(sender);
+    return !!scope?.issued && scope.namespace === namespace;
   }
   function challenge({ sender }) {
     const value = state(sender);
     if (!value) return null;
-    if (!value.record && !interactive()) {
-      if (!explained) log(NO_TERMINAL);
-      explained = true;
-      return null;
-    }
     const challenge = crypto.randomBytes(32).toString('hex');
-    const enroll = !value.record;
     value.client.pending = { challenge, expires: now() + TTL, actor: value.actor,
       binding: value.binding, namespace: value.record?.namespace };
-    return { challenge, enroll };
+    return { challenge, enroll: false };
   }
   function prove({ sender }, key, signature, enroll) {
     const client = clients.get(sender), pending = client?.pending;
     if (!pending) return null;
     client.pending = null;
     const value = state(sender);
-    if (!value || pending.expires <= now() || pending.actor !== value.actor
-      || pending.binding !== value.binding || pending.namespace !== value.record?.namespace) return null;
-    if (value.record) {
-      if (enroll !== false || value.record.publicKey !== key || !signed(key, signature, client.origin, pending.challenge)) return null;
-      client.proof = { actor: value.actor, namespace: value.record.namespace, publicKey: key, issued: false };
-      return { paired: true };
-    }
-    if (enroll !== true || !interactive()) return null;
-    const time = now();
-    while (attempts.length && attempts[0] <= time - 60_000) attempts.shift();
-    if (attempts.length >= 5) { log('pairing refused'); return null; }
-    attempts.push(time);
-    if (!signed(key, signature, client.origin, pending.challenge)) { log('pairing refused'); return null; }
-    const id = digest(['pair-v1', pending.binding, client.origin, key, pending.challenge]).slice(0, 32).toUpperCase();
-    if (requests.has(id)) return null;
-    requests.set(id, { sender, key, ...pending });
-    log('pairing requested');
-    return { id };
-  }
-  function confirm(id) {
-    const request = requests.get(id);
-    requests.delete(id);
-    if (!request || request.expires <= now()) return false;
-    const value = state(request.sender);
-    if (!value || value.actor !== request.actor || value.binding !== request.binding || value.record
-      || !store.create(request.binding, request.key)) return false;
-    requests.clear();
-    return true;
+    if (client.scope || !value?.record || pending.expires <= now() || pending.actor !== value.actor
+      || pending.binding !== value.binding || pending.namespace !== value.record.namespace
+      || enroll !== false || value.record.publicKey !== key || !signed(key, signature, client.origin, pending.challenge)) return null;
+    client.scope = { actor: value.actor, namespace: value.record.namespace, publicKey: key };
+    return { paired: true };
   }
   if (localTerminal(terminal)) {
     input = readline.createInterface({ input: terminal.stdin, terminal: false });
     input.on('line', line => {
-      if (!interactive()) return;
-      if (line === 'unpair') {
-        const removed = store.remove();
-        requests.clear();
-        for (const [sender, client] of clients) {
-          client.pending = null;
-          if (client.proof) revoke(sender);
-        }
-        log(removed ? 'unpaired' : 'unpair refused');
-      } else {
-        const match = /^pair ([0-9A-F]{32})$/.exec(line);
-        log(match && confirm(match[1]) ? 'paired' : 'pairing refused');
+      if (line !== 'unpair' || input.closed || !localTerminal(terminal)) return;
+      const removed = store.remove();
+      if (removed) for (const [sender, client] of clients) {
+        client.pending = null;
+        if (client.scope?.publicKey) revoke(sender);
       }
+      log(removed ? 'old draft binding removed. Web login still grants access.' : 'no old draft binding removed.');
     });
   }
   // Also retire idle panels when the daemon disconnects or the binding changes.
   function revalidate() {
-    for (const [id, request] of requests) if (request.expires <= now()) requests.delete(id);
-    for (const [sender, client] of clients) if (client.proof) live(sender);
+    for (const [sender, client] of clients) if (client.scope) live(sender);
   }
   const watch = setInterval(revalidate, 1000);
   watch.unref();
@@ -163,10 +132,9 @@ function createLocalThreadPairing({ profilePath, appRoot, operator, authorized, 
   function close() {
     clearInterval(watch);
     input?.close();
-    requests.clear();
     clients.clear();
   }
-  return { attach, get, isCurrent, invalidate, revalidate, challenge, prove, close };
+  return { attach, get, issuedScope, isCurrent, invalidate, revalidate, challenge, prove, close };
 }
 
 function registerThreadPairHandlers(collector, pairing) {
