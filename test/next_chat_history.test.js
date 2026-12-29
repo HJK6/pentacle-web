@@ -592,3 +592,25 @@ for (const failure of ['timeout', 'incomplete', 'denied']) {
     assert.deepEqual(calls, denied ? [[3]] : [[3],[4],[3]], 'only an authorized redisplay can retry');
   });
 }
+
+test('a handover without quote text keeps its exact parent on later label refresh', async () => {
+  const stream = 'fixture:assistant', thread = 'thr-' + 'a'.repeat(32);
+  const parent = {stream_id:stream, message_id:'source', daemon_seq:1};
+  const post = {stream_id:stream, daemon_seq:3, kind:'ASSIST_TEXT', message_id:'answer',
+    reply_to_message_id:'source', raw:{assistant_composite:true}};
+  const item = {id:'answer', daemonSeq:3, messageId:'answer', threadOrigin:{
+    direction:'from', handover:true, threadId:thread, parent:{streamId:stream,messageId:'source',daemonSeq:1}}};
+  let refreshed;
+  const history = createChatHistory({
+    primary:()=>({stream_id:stream}), onChange(){}, visibleOriginSequences:()=>[3],
+    store:{selectSessionDetail:()=>({transcriptItems:[item]}),
+      getState:()=>({eventBucketsByStream:{[stream]:{events:[post]}}}),
+      replaceThreadOrigins:(_,page)=>{ refreshed = page?.[0]?.raw.thread_origin; }},
+    cc:{requestStreamEvents:async args=>({ok:true,complete:true,stream_id:stream,received:1,exhausted:true,
+      originEvents:args.originsOnly ? [{daemon_seq:3,message_id:'answer',
+        raw:{thread_origin:{direction:'from',thread_id:thread,handover:true,parent}}}] : [], labelCount:1})},
+  });
+  history.focus([stream]); history.setConnected(true); await flush();
+  history.invalidateOrigins(stream,true); await flush();
+  assert.deepEqual(refreshed.parent, parent, 'absent preview must stay absent, even for a matching prior parent');
+});

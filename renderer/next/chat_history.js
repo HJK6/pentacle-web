@@ -213,7 +213,8 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
         && held.threadIds.length === 1 && origin.thread_ids?.length === 1 && held.threadIds[0] === origin.thread_ids[0])
         proof.duty = held.duty;
       const parent = origin?.parent, prior = held?.parent;
-      if (parent && prior && held.threadId === origin.thread_id && prior.streamId === parent.stream_id
+      if (parent && !Object.hasOwn(parent, 'preview') && typeof prior?.preview === 'string'
+        && held.threadId === origin.thread_id && prior.streamId === parent.stream_id
         && prior.messageId === parent.message_id && prior.daemonSeq === parent.daemon_seq)
         proof.parent = { ...parent, preview:prior.preview };
       return [{ ...event, raw:{ ...event.raw, thread_origin:proof } }];
