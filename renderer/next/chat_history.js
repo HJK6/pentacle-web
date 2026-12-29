@@ -53,7 +53,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
   let originStream = null, originGeneration = null, originEpoch = 0, originJob = null, order = 0;
   // A hidden row owes a read only after a change. A reconnect needs the
   // history version (including duty), which takes precedence over a label.
-  const dirty = new Map();
+  const dirty = new Map(), deferred = new Set();
   // Only a refresh in this reader's current connection can repeat a page.
   // A new connection owns a separate walk, even when the generation matches.
   let readerEpoch = 0;
@@ -69,7 +69,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
     return !!id && state.connected && ticket === originEpoch && session?.stream_id === id && (session.session_generation ?? null) === originGeneration;
   }
   function loseOrigins() {
-    readerEpoch++; originEpoch++; dirty.clear();
+    readerEpoch++; originEpoch++; dirty.clear(); deferred.clear();
     clearOrigins(originStream);
   }
   function checkedPage(id, reply) {
@@ -184,7 +184,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
     if (!id) return;
     const issued = ++order;
     if (!withdrawal) {
-      live.clear(); acceptedAt.clear(); deniedAt.clear(); dirty.clear();
+      live.clear(); acceptedAt.clear(); deniedAt.clear(); dirty.clear(); deferred.clear();
     } else if (withdrawal.threadId) deniedAt.set(withdrawal.threadId, issued);
     else for (const seq of withdrawal.sequences) acceptedAt.set(seq, issued);
     replaceOrigins(id, null, withdrawal, () => onOriginsChanged(id, null, issued, withdrawal));
@@ -193,7 +193,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
     const session = primaryCurrent(), id = session?.stream_id ?? null, generation = session?.session_generation ?? null;
     if (id === originStream && generation === originGeneration) return;
     const previous = originStream;
-    originStream = id; originGeneration = generation; readerEpoch++; originEpoch++; dirty.clear();
+    originStream = id; originGeneration = generation; readerEpoch++; originEpoch++; dirty.clear(); deferred.clear();
     clearOrigins(previous);
     if (id && !gaps.has(id) && (id === previous || retainedEvents(id).length > lazy.HISTORY_PAGE_EVENTS)) readOrigins(id);
   }
@@ -219,6 +219,10 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
       return [{ ...event, raw:{ ...event.raw, thread_origin:proof } }];
     });
   }
+  function viewportChanged() {
+    deferred.clear();
+    runOriginRefresh();
+  }
   function runOriginRefresh() {
     if (!state.connected || originJob || !dirty.size || !originStream) return;
     // Coalesce a burst before looking at the viewport. A subsequent page is
@@ -227,19 +231,33 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
       while (state.connected && originStream && dirty.size) {
         const id = originStream, ticket = originEpoch, issued = ++order;
         const visible = visibleOriginSequences && new Set(visibleOriginSequences(id));
-        const pending = [...dirty.keys()].filter(seq => !visible || visible.has(seq)).sort((a,b) => a-b);
+        const pending = [...dirty.keys()].filter(seq => !deferred.has(seq) && (!visible || visible.has(seq))).sort((a,b) => a-b);
         if (!pending.length) return;
         const newest = pending.at(-1), history = dirty.get(newest);
         const rows = pending.filter(seq => dirty.get(seq) === history).slice(-lazy.HISTORY_PAGE_EVENTS);
         for (const seq of rows) dirty.delete(seq);
-        const reply = await cc.requestStreamEvents({ streamId:id, includeThreadOrigins:true, originsOnly:true,
-          beforeDaemonSeq:newest + 1, limit:rows.length, ...(!history && { originRows:rows }) });
+        let reply;
+        try {
+          reply = await cc.requestStreamEvents({ streamId:id, includeThreadOrigins:true, originsOnly:true,
+            beforeDaemonSeq:newest + 1, limit:rows.length, ...(!history && { originRows:rows }) });
+        } catch { /* A transport interruption grants no evidence. */ }
         if (!currentOrigin(id, ticket)) continue;
-        if (!checkedPage(id, reply) || !reply.ok) return;
-        const labels = Number.isSafeInteger(reply.labelCount);
-        const remaining = labels ? rows.slice(reply.labelCount) : !reply.exhausted && Number.isSafeInteger(reply.nextBeforeDaemonSeq)
-          ? rows.filter(seq => seq < reply.nextBeforeDaemonSeq) : [];
-        if (remaining.length >= rows.length) return;
+        const complete = checkedPage(id, reply) && reply.ok;
+        // A denial in checkedPage retires this reader and all outstanding work.
+        if (!currentOrigin(id, ticket)) continue;
+        const labels = Number.isSafeInteger(reply?.labelCount);
+        const remaining = !complete ? rows : labels ? rows.slice(reply.labelCount)
+          : !reply.exhausted && Number.isSafeInteger(reply.nextBeforeDaemonSeq)
+            ? rows.filter(seq => seq < reply.nextBeforeDaemonSeq) : [];
+        if (remaining.length === rows.length) {
+          // Another changed row can already be waiting. Retry only the failed
+          // rows on redisplay or a newer notice, never in this same drain.
+          for (const seq of rows) if (!dirty.has(seq)) {
+            dirty.set(seq, history);
+            deferred.add(seq);
+          }
+          continue;
+        }
         for (const seq of remaining) if (!dirty.has(seq)) dirty.set(seq, history);
         const page = reply.originEvents.filter(row => rows.includes(row.daemon_seq));
         acceptOrigins(id, { ...reply, originEvents:labels ? joinLabels(id, page) : page }, ticket, issued);
@@ -250,10 +268,12 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
     if (!id || id !== originStream) return;
     const held = new Set(retainedEvents(id).map(row => row.daemon_seq));
     for (const item of select(id, 'all')?.transcriptItems || []) held.add(item.daemonSeq);
-    for (const seq of dirty.keys()) if (!held.has(seq)) dirty.delete(seq);
+    for (const seq of dirty.keys()) if (!held.has(seq)) { dirty.delete(seq); deferred.delete(seq); }
     for (const seq of targets || held) {
-      if (Number.isSafeInteger(seq) && seq > 0 && held.has(seq) && (before == null || seq < before))
+      if (Number.isSafeInteger(seq) && seq > 0 && held.has(seq) && (before == null || seq < before)) {
         dirty.set(seq, history || dirty.get(seq) === true);
+        deferred.delete(seq);
+      }
     }
     runOriginRefresh();
   }
@@ -618,7 +638,7 @@ function createChatHistory({ cc, store, onChange, logger = console, setTimer, pr
         restart(); runOriginRefresh();
       }
     },
-    invalidateOrigins, applyLive, denyThread, loseOrigins, viewportChanged:runOriginRefresh,
+    invalidateOrigins, applyLive, denyThread, loseOrigins, viewportChanged,
     async recoverSend(id) {
       const { onPage, ...origins } = originOptions(id);
       const reply = await pages.requestStreamEvents({ streamId: id, limit: 1, ...origins });

@@ -564,3 +564,31 @@ test('label pages keep proven duty and quotes, accept changed landings and remov
     assert.equal(events[0].raw.thread_origin,undefined);
   } finally { client.destroy(); }
 });
+
+for (const failure of ['timeout', 'incomplete', 'denied']) {
+  test('a queued visible label survives a different read ending in ' + failure, async () => {
+    const id = 'fixture:assistant', calls = [], first = Promise.withResolvers();
+    let visible = [3,4];
+    const history = createChatHistory({ primary:()=>({stream_id:id}), onChange(){}, visibleOriginSequences:()=>visible,
+      store:{selectSessionDetail:()=>({transcriptItems:[{id:'a',daemonSeq:3},{id:'b',daemonSeq:4}]})},
+      cc:{requestStreamEvents(args) {
+        if (args.originsOnly) {
+          calls.push(args.originRows);
+          if (calls.length === 1) return first.promise;
+        }
+        return {ok:true,stream_id:id,complete:true,received:2,exhausted:true,originEvents:[]};
+      }}});
+    history.focus([id]); history.setConnected(true); await flush();
+    history.invalidateOrigins(id,false,{affected_seqs:[3]}); await flush();
+    history.invalidateOrigins(id,false,{affected_seqs:[4]}); history.viewportChanged(); await flush();
+    assert.deepEqual(calls, [[3]]);
+    if (failure === 'timeout') first.reject(new Error('timeout'));
+    else first.resolve({ok:false,complete:false,threadOriginsDenied:failure === 'denied'});
+    await flush(); await flush();
+    const denied = failure === 'denied';
+    assert.deepEqual(calls, denied ? [[3]] : [[3],[4]], 'drain pending work without retrying the failed row');
+    visible = []; history.viewportChanged(); await flush();
+    visible = [3,4]; history.viewportChanged(); await flush();
+    assert.deepEqual(calls, denied ? [[3]] : [[3],[4],[3]], 'only an authorized redisplay can retry');
+  });
+}
