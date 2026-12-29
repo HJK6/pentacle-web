@@ -43,7 +43,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   const status = host.ownerDocument.createElement('span'); status.setAttribute('aria-live', 'polite');
   const recovery = host.ownerDocument.createElement('div'); recovery.setAttribute('aria-label', 'Pending thread inputs');
   recovery.className = 'thread-recovery';
-  const saveAgain = host.ownerDocument.createElement('button'); saveAgain.type = 'button'; saveAgain.textContent = 'Try again';
+  const saveAgain = host.ownerDocument.createElement('button'); saveAgain.type = 'button'; saveAgain.textContent = 'Save draft';
   status.className = 'next-working';
   host.append(status, saveAgain, recovery);
   const sendAction = async event => {
@@ -67,7 +67,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   let voiceHandoff;
   let statusChecks = new Map(), recoveryRevision = 0;
   function announce() {
-    if (storageFailed) status.textContent = '';
+    if (storageFailed) status.textContent = 'Draft could not be saved.';
     else if (intentError) status.textContent = intentError;
     else status.textContent = sending ? 'Sending' : '';
   }

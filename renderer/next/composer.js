@@ -221,7 +221,7 @@ function mountComposer({
       || !env.isSecureContext || typeof env.navigator?.mediaDevices?.getUserMedia !== 'function';
     if (!scoped) sendButton.disabled = draftOnly || sendPending || !!draft.waits;
     const warn = draft.warnOnReload && pictures.items.some(item => !item.saved);
-    upload.textContent = draft.waits && (hasText || hasAttachments) ? 'Sending'
+    upload.textContent = draft.waits && (hasText || hasAttachments) ? 'Still sending'
       : warn ? 'Reloading during upload will lose this message.' : uploading ? 'Uploading' : '';
     upload.hidden = !upload.textContent;
   }

@@ -181,7 +181,7 @@ test('without an account a queued file holds the next send across a remount', as
   p.send();
   await flush();
   assert.equal(p.uploads.length, 1);
-  assert.equal(p.status(), 'Sending');
+  assert.equal(p.status(), 'Still sending');
   p.settle();
   p.send();
   await until(() => p.uploads.length === 2, 'second upload after acceptance');

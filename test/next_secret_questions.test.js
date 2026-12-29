@@ -316,6 +316,10 @@ test('"I don’t have it" answers at once with the decline, and Skip sends the s
   assert.equal(k.puts.length, 0);
 });
 
+test('a secret card says that secrets are entered only here', async t => {
+  assert.match(setup(t).$('#card').textContent, /Enter secrets only here\./);
+});
+
 test('Later keeps its presets but offers no "Something else" on a secret card', async t => {
   const s = setup(t);
   s.$$('#card .nq-footer-later button').find(button => button.textContent === 'Later').click();

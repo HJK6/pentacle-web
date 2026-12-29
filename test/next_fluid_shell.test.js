@@ -3127,7 +3127,7 @@ test('Rename and Delete in a registered thread act on the thread and never on it
   await eventually(() => !tool('Rename').disabled);
   assert.equal(card.querySelector('.next-chat-title').textContent, 'Garden plan');
   tool('Thread options').click(); tool('Delete').click();
-  assert.match(card.querySelector('.next-chat-question').textContent, /^Delete thread\?$/);
+  assert.match(card.querySelector('.next-chat-question').textContent, /history is kept/);
   assert.equal(tool('Close').hidden, true);
   card.querySelector('.next-chat-confirm').click();
   await eventually(() => card.hidden);
@@ -3389,7 +3389,7 @@ for (const [name, again] of [['parts.csv', 'parts.csv was not sent'], ['photo.pn
     assert.deepEqual(page.asked[0].slice(0, 2), ['fixture:a', request]);
     assert.deepEqual([page.box().value, saidIn(page), waitsIn(page)], ['', '', '']);
     await page.write('Next'); pressSend(page); await page.settle();
-    assert.deepEqual([page.box().value, waitsIn(page), page.sent().length], ['Next', 'Sending', 0]);
+    assert.deepEqual([page.box().value, waitsIn(page), page.sent().length], ['Next', 'Still sending', 0]);
     answer([{ request_id: request, to_stream_id: 'fixture:a', delivery: 'not_landed' }]); await page.settle();
     assert.deepEqual([page.box().value, saidIn(page), waitsIn(page)], ['See this\nNext', again, '']);
     page = await agentChat(world);
@@ -3466,7 +3466,7 @@ for (const name of ['two.csv', 'two.png', ''])
     await eventually(() => page.sent().length === 1); await page.settle();
     assert.deepEqual([page.box().value, waitsIn(page)], ['', ''], 'nothing is said while there is nothing to send');
     await page.write('Second'); if (name) await filePick(page, [name]);
-    assert.equal(waitsIn(page), 'Sending');
+    assert.equal(waitsIn(page), 'Still sending');
     pressSend(page); await page.settle();
     assert.deepEqual([page.sent().length, page.uploads.length, page.box().value], [1, 1, 'Second']);
     // Another chat does not wait.
@@ -3633,7 +3633,7 @@ for (const [how, reply] of [['lands', { ok: true, delivery: 'landed', provider_q
     await eventually(() => page.uploads.length); page.uploads[0].done();
     await eventually(() => sends.answers.length); await page.settle();
     await page.write('Second');
-    assert.equal(waitsIn(page), 'Sending');
+    assert.equal(waitsIn(page), 'Still sending');
     sends.answers[0](reply); await page.settle();
     assert.equal(waitsIn(page), '');
     pressSend(page); await eventually(() => sends.answers.length === 2);

@@ -87,14 +87,15 @@ test('failed draft save remains visible and recoverable on reopen without sendin
   dom.window.document.querySelector('#first [aria-label="Open Existing"]').click(); await flush(); await flush(); await flush();
   const input = dom.window.document.querySelector('#first [data-next-message]'); input.value = 'unsaved A';
   input.dispatchEvent(new dom.window.Event('input', { bubbles: true })); await flush(); await flush();
-  assert.ok([...dom.window.document.querySelectorAll('#first .composer-host button')].find(button => button.textContent === 'Try again' && !button.hidden));
+  assert.equal(dom.window.document.querySelector('#first [aria-live="polite"]').textContent, 'Draft could not be saved.');
   await first.destroy();
   const second = await mountThreadPanel(dom.window.document.querySelector('#second'), options);
   dom.window.document.querySelector('#second [aria-label="Open Existing"]').click(); await flush(); await flush(); await flush();
   assert.equal(dom.window.document.querySelector('#second [data-next-message]').value, 'unsaved A');
-  const buttons = [...dom.window.document.querySelectorAll('#second .composer-host button')];
+  assert.equal(dom.window.document.querySelector('#second [aria-live="polite"]').textContent, 'Draft could not be saved.');
+  const buttons = [...dom.window.document.querySelectorAll('#second button')];
   assert.equal(buttons.find(button => button.textContent === 'Send').disabled, true);
-  fail = false; buttons.find(button => button.textContent === 'Try again' && !button.hidden).click(); await flush(); await flush();
+  fail = false; buttons.find(button => button.textContent === 'Save draft').click(); await flush(); await flush();
   assert.equal(buttons.find(button => button.textContent === 'Send').disabled, false); assert.equal(sends, 0);
   t.after(async () => { await second.destroy(); dom.window.close(); });
 });

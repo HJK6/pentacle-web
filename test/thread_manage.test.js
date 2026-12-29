@@ -61,7 +61,7 @@ async function open(t, changes = {}) {
       const before = sent.length;
       this.again().click(); await settle();
       assert.equal(sent.length, before);
-      assert.equal(host.querySelector('.next-chat-question').textContent, 'Delete thread?');
+      assert.equal(host.querySelector('.next-chat-question').textContent, 'Archive this thread? Its history is kept.');
       host.querySelector('.next-chat-confirm').click(); await settle();
     } };
 }
@@ -119,7 +119,7 @@ test('an agent that changed while the question was open is never closed', async 
   assert.equal(s.closed(), 0);
   s.again().click();
   await s.settle();
-  assert.equal(s.host.querySelector('.next-chat-question').textContent, 'Delete thread?', 'the changed thread is asked about again');
+  assert.equal(s.host.querySelector('.next-chat-question').textContent, 'Archive this thread? Its history is kept.', 'the changed thread is asked about again');
   assert.deepEqual(s.sent, []);
 });
 

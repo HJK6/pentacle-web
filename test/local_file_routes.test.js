@@ -437,6 +437,17 @@ test('a drive-letter link reaches the reader with its drive mount and a POSIX li
   ]);
 });
 
+test('a file without a preview says so and offers the original', async t => {
+  const target = '/tmp/notes.txt';
+  const openReader = async () => ({ basename: 'notes.txt', size: 5, stream: Readable.from([Buffer.from('notes')]), close: async () => {} });
+  await withRoute(t, { text: `Open [file](${target})`, openReader }, async ({ base }) => {
+    const reply = await fetch(base + urlFor({ target })), html = await reply.text();
+    assert.equal(reply.status, 200);
+    assert.match(html, /Preview is not available for this file\. Download the original\./);
+    assert.match(html, />Download original<\/a>/);
+  });
+});
+
 test('CSV preview keeps comma-only records and cells beyond the header width', () => {
   const parsed = parseCsv(Buffer.from('a,b\n,\n1,2,3\n\n'));
   assert.deepEqual(parsed.rows, [['', ''], ['1', '2', '3']]);

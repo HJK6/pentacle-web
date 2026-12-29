@@ -448,7 +448,7 @@ function createLocalFileRoute({ CONFIG, chatStreamClient, authorize = () => fals
       const max = ext === '.csv' ? MAX_CSV_PREVIEW_BYTES : ext === '.xlsx' ? MAX_XLSX_PREVIEW_BYTES : 0;
       if (!max) {
         const name = reader.basename;
-        sendHtml(res, 200, renderPage(identity, name, '', 'Can’t open this file'));
+        sendHtml(res, 200, renderPage(identity, name, '', 'Preview is not available for this file. Download the original.'));
         return true;
       }
       if (reader.size > max) {
