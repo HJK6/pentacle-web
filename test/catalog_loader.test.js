@@ -288,9 +288,9 @@ test('hosted panel synchronizes loading/error/timeout/reload/success and cancels
  const refs = board.mount(container), flush = () => new Promise(r => setImmediate(r));
  assert.equal(container.dataset.boardState, 'loading'); await flush();
  container.querySelector('iframe').dispatchEvent(new h.root.Event('error'));
- assert.equal(container.dataset.boardState, 'error'); assert.match(container.textContent, /Could not open dashboard/);
+ assert.equal(container.dataset.boardState, 'error'); assert.match(container.textContent, /Try again/); assert.doesNotMatch(container.textContent, /Could not|timed out/);
  container.querySelector('[data-modeler-reload]').click(); await flush(); assert.equal(container.dataset.boardState, 'loading');
- [...timers.values()][0](); assert.equal(container.dataset.boardState, 'error'); assert.match(container.textContent, /timed out/);
+ [...timers.values()][0](); assert.equal(container.dataset.boardState, 'error'); assert.match(container.textContent, /Try again$/);
  container.querySelector('[data-modeler-reload]').click(); await flush(); const frame = container.querySelector('iframe'); frame.dispatchEvent(new h.root.Event('load'));
  assert.equal(container.dataset.boardState, 'ready');
  board.unmount(refs); frame.dispatchEvent(new h.root.Event('error')); assert.equal(container.querySelector('iframe'), null); assert.equal(timers.size, 0); h.root.close();

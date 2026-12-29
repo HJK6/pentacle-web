@@ -94,7 +94,7 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
   // ---- what follows a send: sending, checking, the receipt
   const status = make(doc, 'div', 'design-answer-status', bar);
   const statusText = make(doc, 'span', '', status);
-  const check = button(status, 'Check answer status', 'design-answer-button', () => { void api.reconcile(latest()); });
+  const check = button(status, 'Try again', 'design-answer-button', () => { void api.reconcile(latest()); });
   const receipt = make(doc, 'div', 'design-answer-receipt', bar);
   receipt.setAttribute('role', 'status');
   receipt.appendChild(icon(doc, 'ok', 17, 2.2));
@@ -176,7 +176,7 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     receipt.hidden = view !== 'receipt';
     receiptWord.textContent = sent === 'feedback' ? 'Feedback sent' : 'Approved';
     if (BUSY[phase]) statusText.replaceChildren(loadingRing(doc, BUSY[phase]));
-    else statusText.textContent = 'Answer status could not be checked.';
+    else statusText.replaceChildren();
     check.hidden = phase !== 'check_failed';
     notSent.hidden = phase !== 'not_sent';
     const changed = boardChanged();

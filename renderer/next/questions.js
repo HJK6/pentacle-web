@@ -1465,8 +1465,7 @@ function createQuestions(options = {}) {
     if (current.phase === 'not_sent') element('div', 'next-question-not-sent', parent, 'Not sent');
     if (current.phase === 'check_failed') {
       const row = element('div', 'next-question-check-failed', parent);
-      element('span', '', row, 'Answer status could not be checked.');
-      const check = element('button', 'next-question-check', row, 'Check answer status');
+      const check = element('button', 'next-question-check', row, 'Try again');
       check.type = 'button';
       check.addEventListener('click', () => { void reconcileAfterUncertain(item); });
     }

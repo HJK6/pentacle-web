@@ -37,8 +37,8 @@ test('timeout/error stays terminal until explicit Retry; delayed load cannot ove
  for (const timeout of [true, false]) {
   const h = setup(); t.after(h.close); await tick(); const frame = h.frame();
   if (timeout) h.timeout(); else frame.dispatchEvent(new h.root.Event('error'));
-  assert.equal(h.state(), 'blocked'); assert.match(h.container.textContent, /Could not open dashboard/);
-  assert.equal(h.container.querySelector('[data-modeler-reload]').textContent, 'Retry');
+  assert.equal(h.state(), 'blocked'); assert.match(h.container.textContent, /Try again/); assert.doesNotMatch(h.container.textContent, /Could not|timed out/);
+  assert.equal(h.container.querySelector('[data-modeler-reload]').textContent, 'Try again');
   frame.dispatchEvent(new h.root.Event('load')); assert.equal(h.state(), 'blocked');
   h.reload(); await tick(); assert.equal(h.state(), 'loading'); h.frame().dispatchEvent(new h.root.Event('load')); assert.equal(h.state(), 'loaded');
  }

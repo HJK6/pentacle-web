@@ -738,7 +738,7 @@ test('the bar leaves when its question is answered elsewhere, and the set stays'
   assert.equal(w.ui.$('.design-board-title').textContent, 'Big board');
 });
 
-test('Not sent, the ring and Check answer status show in the bar as on the card', async t => {
+test('Not sent, the ring and Try again show in the bar as on the card', async t => {
   let release;
   const w = workspace(t, [reviewNotice('q1', ['s1', 's2'])], {
     cc: {
@@ -751,7 +751,7 @@ test('Not sent, the ring and Check answer status show in the bar as on the card'
   w.bar('.design-answer-approve').click();
   await flush();
   assert.equal(w.bar('.design-answer-bar').dataset.view, 'status');
-  assert.equal(w.bar('.design-answer-status').textContent, 'Check answer status', 'only the hidden button has words');
+  assert.equal(w.bar('.design-answer-status').textContent, 'Try again', 'only the hidden button has words');
   assert.ok(w.bar('.design-answer-status button').hidden); assert.ok(w.bar('.design-answer-status [aria-label="Checking answer status"] .next-ring'));
   release({ ok: true, questions: [{ question_id: 'q1', state: 'open' }] });
   await flush();
@@ -766,9 +766,9 @@ test('Not sent, the ring and Check answer status show in the bar as on the card'
   await failed.ui.open({ ...big, view_ids: ['s1', 's2'] });
   failed.bar('.design-answer-approve').click();
   await flush();
-  assert.equal(failed.bar('.design-answer-status span').textContent, 'Answer status could not be checked.');
+  assert.equal(failed.bar('.design-answer-status span').textContent, '');
   const check = failed.bar('.design-answer-status button');
-  assert.equal(check.textContent, 'Check answer status');
+  assert.equal(check.textContent, 'Try again');
   assert.equal(check.hidden, false);
 });
 
