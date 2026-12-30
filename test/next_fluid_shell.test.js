@@ -5030,3 +5030,79 @@ test('browse updates combine bursts, follow a busy read and reset on daemon reco
   s.frame({ threadOriginsDenied: true });
   assert.equal(s.$('.popover .threads-row'), null);
 });
+
+for (const route of ['cached', 'older page', 'revoked']) test('a reader above the end keeps the same reply in view from Chat through a switch, ' + route, async t => {
+  const world = draftBrowser(t), page = world.page(), { window } = page;
+  useRealChatView(window);
+  const store = window.PentacleChatStore, detail = store.selectSessionDetail;
+  const words = 'An earlier reply';
+  store.selectSessionDetail = (id, options) => id !== binding.stream_id ? detail(id, options) : {
+    streamId: id, transcriptItems: [1, 2].map(daemonSeq => ({ id: 'native-' + daemonSeq, daemonSeq,
+      kind: 'ASSIST_TEXT', tone: 'assistant', displayRule: 'bubble:assistant', text: words })),
+  };
+  world.authors = [binding.stream_id, binding.stream_id];
+  const timeline = window.cc.threadTimeline;
+  let release, older = 0;
+  const held = new Promise(resolve => { release = resolve; });
+  window.cc.threadTimeline = async (...args) => {
+    if (world.replacement?.state === 'starting') await held;
+    const result = await timeline(...args);
+    for (const item of result.entries) if (item.subject_kind === 'direct_reply')
+      Object.assign(item, { opening_words: words, text: words, full_text: true });
+    if (route === 'revoked' && world.replacement) throw Object.assign(new Error(), { code: 'thread_direct_unauthorized' });
+    if (route === 'older page') {
+      const after = args[2];
+      const [first, second] = result.entries;
+      first.happened_at = '2026-12-25T00:00:02.000Z';
+      second.happened_at = '2026-12-25T00:00:01.000Z';
+      if (after) older++;
+      const row = after ? second : first;
+      return { ...result, entries: [row], has_more: !after,
+        next_key: [row.happened_at, row.subject_id, row.subject_kind, row.subject_stream] };
+    }
+    return result;
+  };
+  // The same reply appears at different heights in Chat and the full thread.
+  for (const [key, value] of [['clientHeight', 400], ['scrollHeight', 2000]]) {
+    const original = Object.getOwnPropertyDescriptor(window.Element.prototype, key);
+    Object.defineProperty(window.Element.prototype, key, { configurable: true, get() {
+      return this.classList.contains('threads-history') ? value : original.get.call(this);
+    } });
+  }
+  const rect = window.Element.prototype.getBoundingClientRect;
+  window.Element.prototype.getBoundingClientRect = function () {
+    if (this.classList.contains('thread')) return { top: 100, bottom: 500, width: 400, height: 400 };
+    if (!this.dataset.transcriptKey) return rect.call(this);
+    const [stream, key] = JSON.parse(this.dataset.transcriptKey);
+    const top = 100 + (stream ? key === 'native-2' ? 600 : 100 :
+      key.includes('direct_reply') && key.includes('"2"') ? 920 : 100) - this.closest('.thread').scrollTop;
+    return { top, bottom: top + 80, width: 400, height: 80 };
+  };
+  await page.open();
+  const chat = page.$('.chat-card:not([hidden]) .thread-inner');
+  assert.ok(chat.querySelector('[data-transcript-key]'));
+  const scroll = reader(page, chat.parentElement);
+  scroll(1600); scroll(580);
+  world.change('starting');
+  window.dispatchEvent(new window.Event('focus'));
+  await eventually(() => page.$('.thread-card:not([hidden]) .threads-history'));
+  await page.settle();
+  const ledger = () => page.$('.thread-card:not([hidden]) .threads-history');
+  assert.equal(ledger().textContent.split(words).length, route === 'older page' ? 2 : 3, 'the earlier verified replies remain visible while the next timeline waits');
+  release();
+  await page.settle();
+  if (route === 'revoked') {
+    assert.equal(ledger()?.textContent.includes(words) || false, false);
+    assert.deepEqual(page.appends, []);
+    return;
+  }
+  if (route === 'older page') assert.equal(older, 1);
+  assert.equal(ledger().textContent.split(words).length, 3);
+  assert.equal(ledger().scrollTop, 900);
+  world.change('complete');
+  window.dispatchEvent(new window.Event('focus'));
+  await page.settle();
+  assert.equal(ledger().textContent.split(words).length, 3);
+  assert.equal(ledger().scrollTop, 900, 'completion keeps the reading position');
+  assert.deepEqual(page.appends, []);
+});

@@ -551,8 +551,24 @@ const threadDrafts = {
   returned: id => store.dropUnsentThreadMessage(id),
   watch: look => store.subscribe(look),
 };
+function rememberNativeThreadPosition(control, id) {
+  const seat = threadSeat(), stream = threadContext?.chat?.stream_id;
+  if (!seat || !stream || threadContext?.id !== id || cards[seat].id !== stream) return;
+  const host = cards[seat].transcript, place = transcriptPlace(host, true);
+  if (!place) { control.setNativePosition?.(id, { pinned: true }); return; }
+  let key; try { key = JSON.parse(place.key); } catch (_) { return; }
+  if (!Array.isArray(key) || key[0] !== stream) return;
+  const items = store.selectSessionDetail(stream, { visibleCount: 'all', includeDraft: false })?.transcriptItems || [];
+  const matches = items.filter(item => item.id === key[1]);
+  if (matches.length !== 1) return;
+  const item = matches[0];
+  control.setNativePosition?.(id, { stream, top: place.top, offset: place.offset,
+    item: { id: item.id, isUser: item.isUser, kind: item.kind, daemonSeq: item.daemonSeq,
+      messageId: item.messageId, threadSourceRequestId: item.threadSourceRequestId } });
+}
 function bindThread(control, id, chat, receipts) {
   if (control !== activeThread || id !== threadContext?.id) return;
+  if (threadContext.chat && !chat) rememberNativeThreadPosition(control, id);
   const prior = threadContext.receipts;
   if (threadContext.chat?.stream_id !== chat?.stream_id || threadContext.chat?.generation !== chat?.generation) {
     threadContext.summaryModel = null;
@@ -593,6 +609,7 @@ function colorThreadMark(control, id, hue) {
 }
 function navigateThread(control, id, picker, browseChoice = false, pending = false) {
   if (control !== threadsControl && control !== activeThread) return;
+  if (control === activeThread && id && id === threadContext?.id && threadContext.chat) rememberNativeThreadPosition(control, id);
   threadContext = { id, picker, chat: null, namespace: control.getNamespace() };
   if ((id || picker || pending) && control === threadsControl) {
     activeThread?.destroy();

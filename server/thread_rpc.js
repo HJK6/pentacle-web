@@ -3,7 +3,7 @@
 const { decodeThreadShow, decodeThreadTimeline, decodeAssistantHomeHistory,
   decodeThreadTimelineKey, hasThreadAppendTarget } = require('../pentacle-chat-core/src/services/threadTimeline.ts');
 const { acceptsThreadMedia, canWriteThreadRecord, threadRecordLookup, threadPendingLookup, startLookup, openingRefusal,
-  closedRevision, matchesRecordTarget } = require('../pentacle-chat-core/src/services/threadRecord.ts');
+  closedRevision, matchesRecordTarget } = require('./thread_record');
 const { runScopedThreadOperation } = require('./thread_scope');
 const { dispatchAuthorizedAppend } = require('./thread_append_guard');
 const { isCurrentCommandTimeout } = require('../main/command_timeout');

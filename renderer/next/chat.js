@@ -218,10 +218,16 @@ async function revealChatRow(body, findRow, current) {
   return bounds && bounds.height > 0 && viewport.height > 0 && bounds.bottom > viewport.top && bounds.top < viewport.bottom ? row : null;
 }
 
+// The composer can return before ResizeObserver runs. Follow the bottom
+// only if the last paint ended there and the reader has not moved since.
+function pinnedBeforeResize(scroller, pane) {
+  return pane.pinned && scroller.clientHeight < pane.pinnedHeight && scroller.scrollTop === pane.lastTop;
+}
+
 // Lines from a status change must not move the reader.
 function holdingPlace(scroller, host, change) {
   const top = scroller.getBoundingClientRect().top, height = scroller.scrollHeight;
-  const pinned = height - scroller.clientHeight - scroller.scrollTop <= 2;
+  const pinned = height - scroller.clientHeight - scroller.scrollTop <= 2 || pinnedBeforeResize(scroller, paneFor(host));
   const anchor = [...host.querySelectorAll('[data-transcript-key]')].find(row => row.getBoundingClientRect().bottom > top);
   const before = anchor?.getBoundingClientRect().top;
   change();
@@ -423,7 +429,9 @@ function mountChat(host, conversation = {}) {
     },
     setScroll(control) { scroll = control; },
     ledger(thread, preservePlace = true, position = null) {
-      if (position && !restoredPosition) pendingPosition = position;
+      // The current reading position takes precedence over the cached page.
+      if (thread.switchPosition) pendingPosition = thread.switchPosition;
+      else if (position && !restoredPosition) pendingPosition = position;
       paintLedger(thread, preservePlace);
     },
     position() {
@@ -889,8 +897,10 @@ function createChatWindow({ source, actions, extras, env }) {
       if (event.target.closest('summary, [data-summary-flip]')) pane.touched = Date.now();
     });
     return {
-      atLatest: () => scroller.clientHeight ? atLatest(scroller) : pane.pinned,
+      atLatest: () => scroller.clientHeight ? atLatest(scroller) || pinnedBeforeResize(scroller, pane) : pane.pinned,
       sync(pinned, added, reset) {
+        pane.pinnedHeight = pinned && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2
+          ? scroller.clientHeight : 0;
         pane.pinned = pinned;
         pane.lastTop = scroller.scrollTop;
         unread = reset ? 0 : unread + added;

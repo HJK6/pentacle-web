@@ -346,6 +346,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     },
     // The same thread again, with the composer that now fits it.
     reopen(id) { if (selected === id) select(id); },
+    historyPosition(id) { if (historyThreadId === id) return historyChat?.position(); },
     open(id) {
       if (threads.some(row => row.id === id)) select(id);
     },

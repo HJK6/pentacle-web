@@ -22,6 +22,7 @@ const { promiseMarkers } = require('./promise_markers');
 const { createThreadDraftQueue } = require('./thread_draft_queue');
 const { pagePictures, threadDraftKey } = require('./draft_records');
 const { isDocument } = require('./composer_documents');
+const { ledgerPosition } = require('./thread_switch_anchor');
 const { createThreadChat } = require('./thread_chat');
 const { threadOpeningView } = require('./thread_opening');
 const { replyRoute } = require('./assistant_thread_labels');
@@ -316,7 +317,13 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     if (replace.observe(id, show) && session.snapshot().context) refresh(session.snapshot());
     if (!rerouted(routeShow, show)) { routeShow = show; return false; }
     // A recording belongs to its composer. Look again with the next show.
-    if (!activeComposer?.recording?.()) view.reopen(id);
+    if (!activeComposer?.recording?.()) {
+      if (!native && !pendingAnchor) {
+        const position = view.historyPosition(id);
+        if (position?.key || position?.pinned) pendingAnchor = { id, position };
+      }
+      view.reopen(id);
+    }
     return true;
   }
   const summaryActions = {
@@ -675,6 +682,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   }
   const chat = createThreadChat({ namespace, store: scopedStore, cc });
   let native = false, change = null;
+  let pendingAnchor = null;
   const currentChange = () => change && leadChange(boundary.current().threadId, change);
   async function startChat(choice) {
     try {
@@ -866,6 +874,27 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       }
       return;
     }
+    if (state.denied || state.historyHidden || native) pendingAnchor = null;
+    let switchPosition = null;
+    const anchor = pendingAnchor;
+    if (!filingOnly && anchor && anchor.id === state.selected && selectedAuthorized(state.selected)) {
+      switchPosition = ledgerPosition(state.history, anchor.position);
+      if (switchPosition) {
+        pendingAnchor = null;
+        session.rememberPosition(state.selected, switchPosition);
+      } else if (state.timelineComplete || state.error) {
+        pendingAnchor = null;
+      } else if (state.hasOlder && state.nextKey && !state.loading) {
+        // Continue through the normal authorized reader. Never repeat a stalled cursor.
+        const cursor = JSON.stringify(state.nextKey);
+        if (cursor !== anchor.cursor) {
+          anchor.cursor = cursor;
+          void Promise.resolve().then(() => {
+            if (anchor === pendingAnchor && selectedAuthorized(anchor.id)) return session.loadOlder();
+          }).catch(() => {});
+        }
+      }
+    }
     if (!state.selected && boundary.current().threadId) { boundary.select(null); lastShow = null; clearSummary(); }
     if (state.selected && selectedAuthorized(state.selected) && summaryBinding !== filingBinding) {
       summaryBinding = filingBinding; void summarySession.load(); void refreshQuestions(); void refreshCatalog();
@@ -888,7 +917,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       history: native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
       historyError: !!state.error && !combined, historyWaiting: !state.started && !state.error && !state.denied,
-      historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
+      historyRevoked: state.denied, switchPosition, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
     }), { filingOnly, waiting: state.listWaiting, denied: state.listDenied });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
   }
@@ -1020,6 +1049,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   }
   const markers = promiseMarkers(cc, env);
   function selectThread(id) {
+      if (pendingAnchor?.id !== id) pendingAnchor = null;
       stopRefresh(); markers.clear(); sends = new Map(); native = false; change = null; failures = 0;
       selectionLead = null; selectionRecord = false; selectionObserved = false; selectionLocked = false; preparationTail = Promise.resolve();
       factsShowEpoch++; factsAcceptedShow = null;
@@ -1132,7 +1162,10 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   }
   if (!initialThreadId) scheduleBrowse();
   void opening.restore().then(() => { if (boundary.current().threadId) refresh(session.snapshot()); });
-  return { refreshReview, listChanged, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
+  function setNativePosition(id, position) {
+    if (!disposed && id && position) pendingAnchor = { id, position };
+  }
+  return { refreshReview, listChanged, setNativePosition, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
     if (disposed) return; view.rememberHistoryPosition(); disposed = true; unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); markers.clear(); opening.dispose(); boundary.invalidate();
     host.ownerDocument.removeEventListener('visibilitychange', visibilityChanged);
     host.ownerDocument.defaultView?.removeEventListener('focus', refreshOnFocus);
