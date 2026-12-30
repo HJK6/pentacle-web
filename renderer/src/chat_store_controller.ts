@@ -157,7 +157,7 @@ export type ChatStoreDiagnosticsHook = (info: {
 type VoiceMeta = { voice: { duration_s: number } };
 // `waits`: verify itself waits for the present connection, so a send may outlive the one it began on.
 // Only a thread's own Chat has a `registration`; it names the agent the message was written to.
-type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => void };
+type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => boolean | void };
 
 /** A thread message that left its box and certainly did not reach the agent. */
 type UnsentThreadMessage = { id: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
@@ -1405,7 +1405,7 @@ export class ChatStoreController {
     if (this.disposed || !this.sendBridge || this.sendDispatches.has(requestId)) return;
     this.sendDispatches.add(requestId);
     if (reconciling) this.reconcilingDispatches.add(requestId);
-    let refused: RegisteredSend['onRefused'], registered: RegisteredSend | undefined;
+    let returned = false, refused: RegisteredSend['onRefused'], registered: RegisteredSend | undefined;
     const firstWrite = !reconciling && !reconnectReplay && !this.unprovedSends.has(optimisticId);
     Promise.resolve()
       .then(async () => {
@@ -1423,7 +1423,7 @@ export class ChatStoreController {
             if (registered.waits) generation = this.socketGeneration;
             else if (this.socketGeneration !== generation) throw new Error('Not sent');
           } catch (error) {
-            try { registered.onRefused?.(error); } catch (_) { /* The delivery state still records the refusal. */ }
+            try { returned = registered.onRefused?.(error) === true; } catch (_) { /* The delivery state still records the refusal. */ }
             delete registered.onRefused;
             if (eligible()) this.setComposerNotice(streamId, error instanceof Error ? error.message : String(error));
             throw Object.assign(error instanceof Error ? error : new Error(String(error)), { registeredRefusal: true });
@@ -1481,7 +1481,9 @@ export class ChatStoreController {
           && Number.isInteger(transport.webEpoch) && error instanceof Error
           && error.message === 'pentacle web host connection lost' ? Number(transport.webEpoch) : undefined;
         this.resolveSendDispatchError(streamId, optimisticId, requestId,
-          error instanceof Error ? error.message : String(error || 'send_error'), reconciling || (reconnectReplay && transport?.registeredRefusal === true), lostEpoch, transport?.registeredRefusal === true);
+          error instanceof Error ? error.message : String(error || 'send_error'), reconciling || (reconnectReplay && transport?.registeredRefusal === true), lostEpoch, transport?.registeredRefusal === true, returned);
+        // The pre-write check gave these words back. No second Retry copy.
+        if (returned) this.discardFailedOptimisticSend(optimisticId);
       })
       .finally(() => {
         this.sendDispatches.delete(requestId);

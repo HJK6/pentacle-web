@@ -468,7 +468,7 @@ async function heldPhoto(t) {
   const reopened = mountComposer({ host: u.document.querySelector('#host'), transcript: u.thread, streamId: 'fixture:chat',
     drafts: u.drafts, cc: u.cc, chatStore: u.chatStore, env: u.env, recorder: u.recorder });
   t.after(() => reopened.dispose());
-  assert.equal(u.input.value, 'with a photo', 'the words stay until the message is accepted');
+  assert.equal(u.input.value, '', 'the caption belongs to the active upload');
   return { ...u, get input() { return u.input; }, get send() { return u.send; }, type, finish: () => finish(),
     sent: () => u.calls.filter(row => row.type === 'sendTurn'), photos: () => u.document.querySelectorAll('.next-composer-attachment').length };
 }

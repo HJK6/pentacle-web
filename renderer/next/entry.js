@@ -557,7 +557,7 @@ const threadDrafts = {
   open(namespace, id, kept) {
     drafts.name(namespace);
     const draft = draftRecord(drafts, threadDraftKey(id), window), { text, ...rest } = kept;
-    if (draft.text !== text) { draft.text = text; draft.version++; }
+    if (!draft.claim.held && draft.text !== text) { draft.text = text; draft.version++; }
     return Object.assign(draft, rest);
   },
   // Messages that were refused after their box was empty.
