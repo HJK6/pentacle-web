@@ -1,6 +1,6 @@
 'use strict';
 
-const { threadRecordAppend, startMessage } = require('../pentacle-chat-core/src/services/threadRecord.ts');
+const { threadRecordAppend, startMessage } = require('./thread_record');
 
 function snapshotAppend(payload) {
   if (payload?.type === 'thread_ledger.thread.start.v2') {
