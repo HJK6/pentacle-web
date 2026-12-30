@@ -65,7 +65,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   let draftVersion = 0, attemptedVersion = -1, sendGeneration = 0, intentError = '';
   let submittingVersion;
   let voiceHandoff;
-  let statusChecks = new Map(), recoveryRevision = 0;
+  let statusChecks = new Map(), recoveryRevision = 0, onTheirWay = 0;
   function announce() {
     if (storageFailed) status.textContent = 'Draft could not be saved.';
     else if (intentError) status.textContent = intentError;
@@ -161,7 +161,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   }
   async function retryRecord(intent) {
     if (!usable() || sending) return;
-    sending = true; intentError = ''; update();
+    sending = true; onTheirWay++; intentError = ''; update();
     let release = () => {};
     try {
       release = await acquirePreparation();
@@ -175,7 +175,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       if (readable()) { intentError = ''; announce(); }
     }
     finally {
-      release(); sending = false;
+      release(); sending = false; onTheirWay--;
       if (readable()) { announce(); update(); await records.reload().catch(() => {}); }
     }
   }
@@ -269,7 +269,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       || (!text.trim() && !media?.attachments && !resumedIntent?.attachments)) return false;
     const releaseDraft = recordingId ? () => {} : claimed || claim.take();
     if (!releaseDraft) { await settleDuplicate(); return false; }
-    sending = true; intentError = ''; announce(); update();
+    sending = true; onTheirWay++; intentError = ''; announce(); update();
     if (recordingId && recordEnabled) voiceHandoff = { id: recordingId, complete: consumeImages };
     const version = draftVersion, generation = ++sendGeneration;
     submittingVersion = version;
@@ -342,7 +342,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       }
     }
     finally {
-      release(); releaseDraft();
+      release(); releaseDraft(); onTheirWay--;
       if (!committed && voiceHandoff?.id === recordingId) voiceHandoff = null;
       if (committed && readable()) {
         try {
@@ -373,7 +373,8 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     if (row || (confirmedAfter !== undefined && latestAccepted > confirmedAfter)) {
       voiceHandoff = null; complete?.();
     }
-  }, setPlaceholder: composer.setPlaceholder, recording: composer.recording, cancelRecording: composer.cancelRecording, async dispose() { disposed = true; voiceHandoff = null;
+  }, setPlaceholder: composer.setPlaceholder, recording: composer.recording, cancelRecording: composer.cancelRecording,
+  leaving: () => composer.leaving() || onTheirWay > 0, async dispose() { disposed = true; voiceHandoff = null;
     working.dispose();
     transcript?.removeEventListener('click', sendAction);
     input.removeEventListener('input', changed);

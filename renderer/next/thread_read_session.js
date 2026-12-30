@@ -78,8 +78,9 @@ function createThreadReadCache() {
       }
       publish('list', ticket, undefined, rows); return true;
     },
-    // A finished thread leaves the list at once. Its page and history stay readable.
+    // A finished thread leaves the list at once, and its page is not shown again.
     finish(threadId, ticket) {
+      dropPage(threadId, ticket);
       if (retired || !list || ticket <= listTicket) return;
       listTicket = ticket;
       list = { ...list, ticket, reply: { ...list.reply, threads: list.reply.threads.filter(row => row.thread_id !== threadId) } };

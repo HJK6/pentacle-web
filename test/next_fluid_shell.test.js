@@ -2176,7 +2176,7 @@ test('a listed binding opens Chat once, keeps its draft and restores saved histo
   assert.equal(input, null);
 });
 
-test('a plain finished thread link reads the original outside browse, without opening a home alias', async t => {
+test('a plain link to a finished thread opens nothing', async t => {
   const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
   const calls = [], id = wire.show.thread_id;
   const s = openShell(t, 1440, null, false, window => {
@@ -2191,10 +2191,11 @@ test('a plain finished thread link reads the original outside browse, without op
       async threadTimeline(scope, key) { calls.push(['timeline', key]); return wire.timeline; },
     });
   });
-  for (let i = 0; i < 80 && calls.length < 3; i++) await flush();
-  assert.deepEqual(calls, ['open_attention', ['show', id], ['timeline', id]]);
-  assert.ok(s.$('.stage .threads-detail'));
-  assert.equal(s.$('.stage .threads-detail .next-chat-title').textContent, wire.show.title);
+  for (let i = 0; i < 80; i++) await flush();
+  assert.deepEqual(calls.filter(call => call[0] === 'show'), [['show', id]]);
+  assert.ok(!calls.some(call => call[0] === 'timeline'));
+  assert.equal(s.$('.stage .threads-detail'), null);
+  assert.equal(s.$('.popover').hidden, true);
 });
 
 function useRealChatView(window) {
@@ -2206,7 +2207,7 @@ function useRealChatView(window) {
   Object.assign(window.PentacleChatView, window.fixtureChatView);
 }
 
-for (const entry of ['ordinary Chat', 'finished thread link']) {
+for (const entry of ['ordinary Chat', 'thread link']) {
   test(entry + ' shares copy and message presentation without opening a lead stream', async t => {
     const wire = threadWire, copies = [], calls = [], linked = entry !== 'ordinary Chat';
     const [answerWire, questionWire] = wire.timeline.entries;
@@ -2240,7 +2241,7 @@ for (const entry of ['ordinary Chat', 'finished thread link']) {
         async threadList() { return { ...wire.list, threads: [] }; },
         async threadShow(scope, threadId) {
           calls.push(['show', scope, threadId]);
-          return { ...wire.show, state: 'finished', closed_protocol: 'composite_v2', revision: 'fixture-revision' };
+          return wire.show;
         },
         async threadTimeline(scope, threadId) {
           calls.push(['timeline', scope, threadId]);
@@ -2266,7 +2267,7 @@ for (const entry of ['ordinary Chat', 'finished thread link']) {
     if (linked) {
       assert.equal(s.shown()[0].querySelector('select'), null);
       assert.equal(s.focused.some(ids => ids.includes('fixture:a')), false);
-      assert.deepEqual(calls, ['show', 'timeline'].map(type => [type, 'a'.repeat(64), wire.show.thread_id]));
+      assert.deepEqual(calls, ['show', 'show', 'timeline'].map(type => [type, 'a'.repeat(64), wire.show.thread_id]));
     } else {
       assert.ok(s.focused.at(-1).includes('fixture:a'));
       assert.deepEqual(calls, []);
@@ -2889,7 +2890,7 @@ test('Threads popover immediately reprojects lane titles from authorized shell i
 });
 
 for (const closed of [false, true]) {
-  test(`thread Design preview opens the exact screen ${closed ? 'from a finished thread link' : 'after a live history refresh'}`, async t => {
+  test(`thread Design preview opens the exact screen ${closed ? 'from a thread link' : 'after a live history refresh'}`, async t => {
     const wire = threadWire, id = wire.show.thread_id, sha = 'b'.repeat(64), revision = 'a'.repeat(64);
     const row = { ...wire.timeline.entries[0], text: 'Review the phone screen', opening_words: 'Review the phone screen',
       dashboard_link: { dashboard: 'design', target: { project_id: 'example', design_id: 'orders', view_id: 'phone' },
@@ -2920,7 +2921,7 @@ for (const closed of [false, true]) {
         async threadScopeGet() { return { namespace: 'a'.repeat(64), connectionGeneration: '1' }; },
         async threadHomeResolve() { throw new Error('thread_not_found'); },
         async threadList(scope, view) { return closed ? { ...wire.list, view, threads: [] } : wire.list; },
-        async threadShow() { return closed ? { ...wire.show, state: 'finished' } : wire.show; },
+        async threadShow() { return wire.show; },
         async threadTimeline(_scope, _id, after) {
           const rows = after ? [] : entries, last = rows.at(-1);
           return { ...wire.timeline, entries: rows, next_key: last ? [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] : null };
@@ -3327,6 +3328,45 @@ const filePick = (page, names) => {
   input.dispatchEvent(new page.window.Event('change'));
   return eventually(() => card.querySelectorAll('.next-composer-attachment-name').length === names.length);
 };
+// The first thread of `world` finishes. The page hears of it with the next look at the thread.
+function finishable(world, page) {
+  const id = threadWire.show.thread_id, { threadShow } = page.window.cc;
+  page.window.cc.threadShow = async (ns, key, ...rest) => ({ ...await threadShow(ns, key, ...rest), media_protocol: 'thread_media_v1',
+    ...(world.finished && key === id && { state: 'finished', chat: null }) });
+  return { main: () => page.$('[data-pane=assistant] [data-next-message]').value,
+    async look() { page.window.dispatchEvent(new page.window.Event('focus')); await page.settle(); await page.settle(); } };
+}
+for (const face of ['record', 'agent chat']) for (const files of [[], ['photo.png']])
+  test(`a finished thread closes and has its draft again once the assistant reopens it (${face}${files.length ? ', with a photo' : ''})`, async t => {
+    const world = draftBrowser(t); let page = world.page(), at = finishable(world, page);
+    if (face === 'record') world.change('complete');
+    await page.settle(); draft(page, '[data-pane=assistant]', 'Main words');
+    await page.open(); if (files.length) await filePick(page, files); await page.write('Half written');
+    world.finished = true; await at.look();
+    assert.equal(page.shown().length, 0);
+    assert.equal(at.main(), 'Main words');
+    // A row that is out of date shows neither the draft nor a message, at no moment.
+    await flush(); page.$('[aria-label=Threads]').click();
+    const row = await eventually(() => [...page.window.document.querySelectorAll('.popover .threads-row')].find(item => item.textContent.includes('Existing')));
+    const seen = new Set(); row.click();
+    for (let i = 0; i < 120; i++) {
+      for (const card of page.shown()) {
+        seen.add(card.querySelector('[data-next-message]')?.value || '');
+        if (card.querySelector('.slot-chat-row, .next-composer-attachment')) seen.add('content');
+      }
+      await flush();
+    }
+    assert.deepEqual([...seen].filter(Boolean), []);
+    assert.equal(page.shown().length, 0);
+    world.finished = false; await page.open();
+    assert.equal(page.box().value, 'Half written');
+    assert.equal(page.shown()[0].querySelectorAll('.next-composer-attachment').length, files.length);
+    assert.deepEqual([page.appends, page.calls.filter(call => call[0] === 'send'), at.main()], [[], [], 'Main words']);
+    await page.leave();
+    page = world.page(); at = finishable(world, page); await page.open();
+    assert.equal(page.box().value, 'Half written', 'also after a reload');
+  });
+
 const saidIn = page => page.box().closest('.card').querySelector('.next-composer-error').textContent;
 const waitsIn = page => { const row = page.box().closest('.card').querySelector('[data-next-upload]'); return row.hidden ? '' : row.textContent; };
 const pressSend = page => page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
@@ -3671,6 +3711,24 @@ test('a refused message stays a row with its agent while that one leads the thre
   await page.open(); await page.write('Send me once'); sends.send();
   await eventually(() => sends.answers.length); sends.refuse(0); await page.settle(); page.update(); await page.settle();
   assert.equal(page.box().value, ''); assert.deepEqual(sends.rows(), ['Send me once']);
+});
+
+test("a message on its way in the agent's chat of a finished thread is refused first and stays where it is kept", async t => {
+  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page), at = finishable(world, page);
+  const { getState } = page.window.PentacleChatStore;
+  page.window.PentacleChatStore.getState = () => ({ ...getState(), optimisticSends: sends.real.getState().optimisticSends });
+  await page.open(); await page.write('Send me once'); sends.send();
+  await eventually(() => sends.answers.length); await page.write('Written since');
+  world.finished = true; await at.look();
+  assert.equal(page.shown().length, 1, 'the answer is still due');
+  sends.refuse(0); await page.settle(); await at.look();
+  assert.equal(page.shown().length, 0);
+  assert.equal(at.main(), '');
+  assert.equal(sends.rows().length, 1);
+  world.finished = false; await page.open();
+  assert.equal(page.box().value, 'Written since');
+  assert.equal(sends.rows().length, 1);
+  assert.equal(sends.answers.length, 1);
 });
 
 test('a refused message comes back only after the next message has left the box', async t => {
@@ -4517,7 +4575,7 @@ test('a catalog board link in a thread card draws once the catalog arrives and o
       async threadScopeGet() { return { namespace: 'a'.repeat(64), connectionGeneration: '1' }; },
       async threadHomeResolve() { throw new Error('thread_not_found'); },
       async threadList(scope, view) { return { ...wire.list, view, threads: [] }; },
-      async threadShow() { return { ...wire.show, state: 'finished' }; },
+      async threadShow() { return wire.show; },
       async threadTimeline(_scope, _id, after) {
         const rows = after ? [] : [row], last = rows.at(-1);
         return { ...wire.timeline, entries: rows, next_key: last ? [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] : null };

@@ -684,26 +684,6 @@ test('a missing append recovers only the immutable frame after backoff', async t
   assert.equal(attempts, 2);
 });
 
-test('recovery requires a correlated miss and the same Closed revision', async t => {
-  let now = Date.now(), revision = 'original', valid = false;
-  t.mock.method(Date, 'now', () => now);
-  const page = await recordPanel(t, {
-    show: () => ({ ...noLead, state: 'finished', revision, closed_protocol: 'composite_v2',
-      append_protocol: 'composite_v1', pending_protocol: 'composite_v2' }),
-    reply(frame) {
-      if (frame.type === lookupV2) return {original_request_id: valid ? frame.original_request_id : 'wrong', state:'unknown'};
-      if (frame.type === appendV2) throw new Error('lost');
-    },
-  });
-  await page.send('Private local text');
-  await page.refresh(); now += 60000; await page.refresh();
-  assert.equal(page.calls(appendV2).length, 1);
-  valid = true;
-  await page.refresh(); revision = 'changed'; now += 60000; await page.refresh();
-  assert.equal(page.calls(appendV2).length, 1);
-  assert.equal(page.calls(startV2).length, 0);
-});
-
 test('a lost acknowledgment survives restart and account switch. Only fresh status reads follow', async t => {
   const first = await recordPanel(t, { reply(frame) {
     if (frame.type === appendV2) throw new Error('connection lost');
@@ -792,282 +772,8 @@ test('Chat discard removes only the unsent turn and cannot race a retry into a s
 
 const finished = (revision = 'rev') => ({ ...noLead, state: 'finished', revision, closed_protocol: 'composite_v2',
   append_protocol: 'composite_v1', pending_protocol: 'composite_v2', media_protocol: 'thread_media_v1' });
-const openAgain = () => ({ ...noLead, pending_protocol: 'composite_v2', media_protocol: 'thread_media_v1' });
 const reopens = revision => ({ route: 'reopen', expected_revision: revision });
 
-// The service checks the revision and reopens in the transaction that saves the message.
-function lifecycleService(state = finished()) {
-  const service = { state, saved: [], beforeAppend() {}, show: () => service.state,
-    timeline: () => timelinePage(service.saved.map((sent, n) => ({ ...wire.timeline.entries[1], subject_id: sent.request_id,
-      request_id: sent.request_id, text: sent.input, opening_words: sent.input,
-      happened_at: `2026-12-20T03:00:${10 + n}Z` })).reverse()),
-    media: { chatUploadBlob: async () => uploaded, chatTranscribeBlob: async () => ({ ok: true, text: 'Spoken words' }) },
-    reply(frame) {
-      if (frame.type === lookupV2) {
-        const found = service.saved.find(item => item.request_id === frame.original_request_id);
-        return { original_request_id: frame.original_request_id, state: found ? 'saved' : 'unknown',
-          ...(found && { dispatch_id: 'route', ...(found.closed_decision && { destination_thread_id: threadId }) }) };
-      }
-      if (frame.type !== appendV2) return {};
-      service.beforeAppend();
-      const decision = frame.closed_decision;
-      if (decision ? service.state.state !== 'finished' || service.state.revision !== decision.expected_revision
-        : service.state.state === 'finished')
-        throw { type: appendV2 + '.error', request_id: frame.request_id,
-          error_code: decision ? 'thread_revision_conflict' : 'thread_transition_invalid' };
-      service.saved.push(frame); service.state = openAgain();
-      return { state: 'saved', dispatch_id: 'route', ...(decision && { destination_thread_id: threadId }) };
-    } };
-  return service;
-}
-const threadUsers = page => [...page.doc.querySelectorAll('.threads-history .slot-chat-row.is-user')];
-
-for (const kind of ['text', 'photo', 'voice']) {
-  test(`${kind} sent in a finished thread continues that thread without a choice`, async t => {
-    const service = lifecycleService();
-    const page = await recordPanel(t, { ...service });
-    assert.equal(page.doc.querySelector('select'), null);
-    if (kind === 'voice') {
-      const env = installVoiceCapture(page);
-      page.input.dispatchEvent(new env.Event('input')); await flush();
-      page.doc.querySelector('[data-next-mic]').click(); await flush();
-      page.doc.querySelector('[data-next-voice-send]').click();
-      for (let i = 0; i < 30 && !page.calls(appendV2).length; i++) await flush();
-    } else {
-      if (kind === 'photo') await pickPhoto(page);
-      await page.send('One more thing');
-      for (let i = 0; i < 30 && !page.calls(appendV2).length; i++) await flush();
-    }
-    await flush();
-    const [sent, ...rest] = page.calls(appendV2);
-    assert.deepEqual(rest, []);
-    assert.equal(sent.thread_id, threadId);
-    assert.equal(sent.input, kind === 'voice' ? 'Spoken words' : 'One more thing');
-    assert.deepEqual(sent.closed_decision, reopens('rev'));
-    assert.deepEqual(sent.attachments, kind === 'photo' ? [savedImage] : undefined);
-    assert.equal(!!sent.voice, kind === 'voice');
-    assert.equal(service.saved.length, 1);
-    const [stored] = await page.box.records.list(threadId);
-    assert.deepEqual([stored.state, stored.intent.request_id], ['saved', sent.request_id]);
-    assert.equal(threadUsers(page).length, 1);
-    assert.match(threadUsers(page)[0].textContent, /Sent/);
-    assert.equal(page.input.value, '');
-    await page.send('And this');
-    assert.equal(page.calls(appendV2).at(-1).closed_decision, undefined, 'the thread is open again');
-    assert.equal(service.saved.length, 2);
-  });
-}
-
-test('a finished send interrupted before its receipt is recovered once by its own ID', async t => {
-  const service = lifecycleService();
-  const page = await recordPanel(t, { ...service, reply(frame) {
-    const saved = service.reply(frame);
-    if (frame.type === appendV2) throw Error('Lost reply');
-    return saved;
-  } });
-  await page.send('Continue here');
-  const [sent] = page.calls(appendV2);
-  assert.deepEqual(sent.closed_decision, reopens('rev'));
-  await page.close();
-  const next = await recordPanel(t, { ...service, store: page.store });
-  assert.equal(next.calls(appendV2).length, 0);
-  assert.equal(next.calls(lookupV2)[0].original_request_id, sent.request_id);
-  assert.match(next.doc.body.textContent, /Sent/);
-  assert.equal(service.saved.length, 1);
-});
-
-for (const [name, state, decision] of [['finished again', finished('rev-2'), reopens('rev-2')], ['open', openAgain(), undefined]]) {
-  test(`a thread that is ${name} when a finished send arrives gets the same request once more`, async t => {
-    const service = lifecycleService(); let raced = false;
-    service.beforeAppend = () => { if (!raced) { raced = true; service.state = state; } };
-    const page = await recordPanel(t, { ...service });
-    await page.send('Continue here');
-    for (let i = 0; i < 10 && page.calls(appendV2).length < 2; i++) await flush();
-    const [first, second, ...rest] = page.calls(appendV2);
-    assert.deepEqual(rest, []);
-    assert.deepEqual(first.closed_decision, reopens('rev'));
-    assert.equal(second.request_id, first.request_id);
-    assert.equal(second.input, first.input);
-    assert.deepEqual(second.closed_decision, decision);
-    await flush();
-    assert.equal(service.saved.length, 1);
-    assert.equal((await page.box.records.list(threadId)).length, 1);
-    assert.equal(threadUsers(page).length, 1);
-    assert.match(threadUsers(page)[0].textContent, /Sent/);
-    assert.equal(page.button('Resume'), undefined);
-  });
-}
-
-test('a second refusal keeps the words with Resume and sends nothing more', async t => {
-  const service = lifecycleService(); let change = 1;
-  service.beforeAppend = () => { if (change < 3) service.state = finished('rev-' + ++change); };
-  const page = await recordPanel(t, { ...service });
-  await page.send('Keep these words');
-  for (let i = 0; i < 10; i++) await flush();
-  await page.refresh();
-  const sent = page.calls(appendV2);
-  assert.deepEqual(sent.map(frame => frame.closed_decision), [reopens('rev'), reopens('rev-2')]);
-  assert.equal(new Set(sent.map(frame => frame.request_id)).size, 1);
-  assert.equal(service.saved.length, 0);
-  assert.match(page.doc.querySelector('.thread-recovery-card').textContent, /Keep these words/);
-  page.button('Resume').click(); await flush();
-  assert.equal(page.input.value, 'Keep these words');
-  page.button('Send').click(); await flush();
-  assert.equal(service.saved.length, 1);
-  assert.equal(service.saved[0].request_id, sent[0].request_id);
-  assert.deepEqual(service.saved[0].closed_decision, reopens('rev-3'));
-});
-
-for (const restart of [false, true]) {
-  test(`a request is repeated once in its life${restart ? ', also after a restart' : ''}, and then each explicit Send is one append`, async t => {
-    const service = lifecycleService(); let change = 1;
-    service.beforeAppend = () => { service.state = finished('rev-' + ++change); };
-    let page = await recordPanel(t, { ...service });
-    await page.send('Keep these words');
-    for (let i = 0; i < 8; i++) await flush();
-    const sent = page.calls(appendV2);
-    assert.equal(sent.length, 2);
-    if (restart) { await page.close(); page = await recordPanel(t, { ...service, store: page.store }); }
-    for (let sends = 1; sends <= 2; sends++) {
-      const before = page.calls(appendV2).length;
-      page.button('Resume').click(); await flush();
-      page.button('Send').click();
-      for (let i = 0; i < 8; i++) await flush();
-      assert.equal(page.calls(appendV2).length, before + 1);
-      assert.equal(page.calls(appendV2).at(-1).request_id, sent[0].request_id);
-    }
-    assert.equal(service.saved.length, 0);
-    service.beforeAppend = () => {};
-    page.button('Resume').click(); await flush();
-    page.button('Send').click(); await flush();
-    assert.deepEqual(service.saved.map(frame => frame.request_id), [sent[0].request_id]);
-  });
-}
-
-test('a repeat that cannot be claimed keeps both the refused words and the newer draft', async t => {
-  let refused = false, release;
-  const store = storeFixture((next, data) => {
-    for (const [key, value] of next) if (value?.state === 'unknown' && data.get(key)?.conflict) { refused = true; throw Error('Write refused'); }
-  });
-  const service = lifecycleService();
-  service.beforeAppend = () => { service.state = finished('rev-2'); };
-  const page = await recordPanel(t, { ...service, store, reply: frame => {
-    if (frame.type !== appendV2 || release) return service.reply(frame);
-    return new Promise((resolve, reject) => { release = () => { try { resolve(service.reply(frame)); } catch (error) { reject(error); } }; });
-  } });
-  await page.send('First words');
-  page.input.value = 'Newer words'; page.input.dispatchEvent(new page.doc.defaultView.Event('input', { bubbles: true }));
-  await flush();
-  release();
-  for (let i = 0; i < 8; i++) await flush();
-  assert.equal(refused, true);
-  assert.equal(page.calls(appendV2).length, 1);
-  const [saved] = await page.box.records.list(threadId);
-  assert.deepEqual([saved.state, saved.intent.input, await page.box.readDraft(threadId)], ['draft', 'First words', 'Newer words']);
-});
-
-test('a replay refused after a reconnect leaves the request unknown', async t => {
-  let now = Date.now(); t.mock.method(Date, 'now', () => now);
-  const service = lifecycleService();
-  const first = await recordPanel(t, { ...service, reply(frame) {
-    if (frame.type === appendV2) throw Error('Lost reply');
-    return service.reply(frame);
-  } });
-  await first.send('Keep waiting');
-  await first.close();
-  service.beforeAppend = () => { service.state = finished('rev-2'); };
-  const page = await recordPanel(t, { ...service, store: first.store });
-  for (let i = 0; i < 4 && !page.calls(appendV2).length; i++) { now += 60_000; await page.refresh(); }
-  assert.equal(page.calls(appendV2).length, 1);
-  const [saved] = await page.box.records.list(threadId);
-  assert.deepEqual([saved.state, saved.conflict, saved.intent.closed_decision], ['unknown', undefined, reopens('rev')]);
-});
-
-test('a finished send that was never saved comes back with Resume once the thread has changed', async t => {
-  let now = Date.now(), lost = true; t.mock.method(Date, 'now', () => now);
-  const service = lifecycleService();
-  const page = await recordPanel(t, { ...service, reply(frame) {
-    if (frame.type === appendV2 && lost) throw Error('Lost reply');
-    return service.reply(frame);
-  } });
-  await page.send('Keep these words');
-  const [sent] = page.calls(appendV2);
-  service.state = finished('rev-2'); lost = false;
-  for (let i = 0; i < 4 && !page.button('Resume'); i++) { now += 60_000; await page.refresh(); }
-  const [row] = await page.box.records.list(threadId);
-  assert.deepEqual([row.state, row.conflict, row.intent], ['draft', undefined, sent]);
-  assert.match(page.doc.querySelector('.thread-recovery-card').textContent, /Keep these words/);
-  for (let i = 0; i < 3; i++) { now += 60_000; await page.refresh(); }
-  assert.equal(page.calls(appendV2).length, 1, 'nothing is submitted without Send');
-  page.button('Resume').click(); await flush();
-  assert.equal(page.input.value, 'Keep these words');
-  page.button('Send').click();
-  for (let i = 0; i < 10 && !service.saved.length; i++) await flush();
-  assert.deepEqual(service.saved, [{ ...sent, closed_decision: reopens('rev-2') }]);
-  assert.equal(page.calls(appendV2).length, 2);
-});
-
-for (const kind of ['photo', 'voice']) {
-  test(`a ${kind} that was never saved in a changed finished thread keeps its media and ID through Resume`, async t => {
-    let now = Date.now(); t.mock.method(Date, 'now', () => now);
-    const store = storeFixture(), box = createThreadOutbox({ store, scope: 'a'.repeat(64), clientId: 'web-profile' });
-    const intent = await box.records.persist({ thread_id: threadId, request_id: 'lost-' + kind, input: 'With media',
-      ...(kind === 'photo' ? { attachments: [savedImage] } : { voice: { duration_s: 2 } }), closed_decision: reopens('rev') },
-      await box.saveDraft(threadId, 'With media'));
-    await box.records.start(intent);
-    const service = lifecycleService(finished('rev-2'));
-    const page = await recordPanel(t, { ...service, store });
-    for (let i = 0; i < 4 && !page.button('Resume'); i++) { now += 60_000; await page.refresh(); }
-    assert.equal(page.calls(appendV2).length, 0);
-    page.button('Resume').click(); await flush();
-    page.button('Send').click();
-    for (let i = 0; i < 10 && !service.saved.length; i++) await flush();
-    assert.deepEqual(service.saved, [{ ...intent, closed_decision: reopens('rev-2') }]);
-  });
-}
-
-test('a message that lands between the lookup and the read of its thread ends as sent, never as a draft', async t => {
-  let now = Date.now(), misses = 0, late; t.mock.method(Date, 'now', () => now);
-  const service = lifecycleService();
-  const page = await recordPanel(t, { ...service, show() {
-    // The second miss is due for recovery. The read behind it is the first to see the message's own change.
-    if (misses === 2 && !service.saved.length) { service.saved.push(late); service.state = { ...openAgain(), revision: 'rev-2' }; }
-    return service.state;
-  }, reply(frame) {
-    if (frame.type === appendV2) { late = frame; throw Error('Lost reply'); }
-    const answer = service.reply(frame);
-    if (frame.type === lookupV2 && answer.state === 'unknown') misses++;
-    return answer;
-  } });
-  await page.send('On its way');
-  for (let i = 0; i < 4 && !service.saved.length; i++) { now += 60_000; await page.refresh(); }
-  const [row] = await page.box.records.list(threadId);
-  assert.deepEqual([service.saved.length, misses, row.state], [1, 2, 'saved']);
-  assert.equal(page.button('Resume'), undefined);
-  assert.equal(page.calls(appendV2).length, 1);
-});
-
-for (const [name, fail] of [
-  ['fails', () => { throw Error('Lookup failed'); }],
-  ['answers another request', () => ({ original_request_id: 'another', state: 'unknown' })],
-  ['ends on another connection', (page, frame) => { page.connectionState.epoch++; return { original_request_id: frame.original_request_id, state: 'unknown' }; }]]) {
-  test(`a second lookup that ${name} leaves a finished send as it is`, async t => {
-    let now = Date.now(), lookups = 0, page; t.mock.method(Date, 'now', () => now);
-    const service = lifecycleService();
-    page = await recordPanel(t, { ...service, reply(frame) {
-      if (frame.type === appendV2) throw Error('Lost reply');
-      return frame.type === lookupV2 && ++lookups > 2 ? fail(page, frame) : service.reply(frame);
-    } });
-    await page.send('Still unclear');
-    service.state = finished('rev-2');
-    for (let i = 0; i < 4 && lookups < 3; i++) { now += 60_000; await page.refresh(); }
-    assert.equal(lookups, 3);
-    const [row] = await page.box.records.list(threadId);
-    assert.deepEqual([row.state, row.intent.closed_decision], ['unknown', reopens('rev')]);
-    assert.equal(page.button('Resume'), undefined);
-    assert.equal(page.calls(appendV2).length, 1);
-  });
-}
 
 test('words that come back unsaved keep the mark of their one repeat and never replace a newer claim', async () => {
   const box = createThreadOutbox({ store: storeFixture(), scope: 'a'.repeat(64), clientId: 'web-profile' });
@@ -1082,174 +788,70 @@ test('words that come back unsaved keep the mark of their one repeat and never r
   assert.deepEqual(await box.records.list(threadId), [row]);
 });
 
-test('a late refusal of the first copy leaves a finished send that went out again as it is', async t => {
-  let now = Date.now(); const held = []; t.mock.method(Date, 'now', () => now);
-  const service = lifecycleService();
-  const page = await recordPanel(t, { ...service, reply: frame => frame.type !== appendV2 ? service.reply(frame)
-    : new Promise((resolve, reject) => held.push(() => { try { resolve(service.reply(frame)); } catch (error) { reject(error); } })) });
-  await page.send('Slow words');
-  service.state = finished('rev-2');
-  for (let i = 0; i < 4 && !page.button('Resume'); i++) { now += 60_000; await page.refresh(); }
-  page.button('Resume').click(); await flush();
-  page.button('Send').click();
-  for (let i = 0; i < 10 && held.length < 2; i++) await flush();
-  held[0]();
-  for (let i = 0; i < 8; i++) await flush();
-  let [row] = await page.box.records.list(threadId);
-  assert.deepEqual([held.length, row.state, row.conflict, row.intent.closed_decision], [2, 'unknown', undefined, reopens('rev-2')]);
-  held[1]();
-  for (let i = 0; i < 8; i++) await flush();
-  [row] = await page.box.records.list(threadId);
-  assert.deepEqual([held.length, service.saved.length, row.state], [2, 1, 'saved']);
-  assert.equal(page.button('Resume'), undefined);
-});
+for (const seen of ['before it opens', 'while it is open', 'by the check before Send'])
+  test(`a finished thread closes its view and takes no message, seen ${seen}`, async t => {
+    let show = seen === 'before it opens' ? finished() : noLead;
+    const closed = [];
+    const page = await recordPanel(t, { show: () => show, mount: (host, options) => mountThreadPanel(host, { ...options, onClose: () => closed.push(threadId) }) });
+    if (seen !== 'before it opens') {
+      assert.deepEqual(closed, []);
+      show = finished();
+      if (seen === 'while it is open') await page.refresh(); else await page.send('Too late here');
+      for (let i = 0; i < 4 && !closed.length; i++) await page.refresh();
+    }
+    assert.ok(closed.length); assert.deepEqual([...new Set(closed)], [threadId]);
+    assert.equal(page.calls(appendV2).length, 0);
+    if (seen === 'by the check before Send') assert.equal(await page.box.readDraft(threadId), 'Too late here');
+  });
 
-test('a repeated finished send leaves a newer draft alone', async t => {
-  const service = lifecycleService(); let raced = false, release;
-  service.beforeAppend = () => { if (!raced) { raced = true; service.state = finished('rev-2'); } };
-  const page = await recordPanel(t, { ...service, reply: frame => {
-    if (frame.type !== appendV2 || release) return service.reply(frame);
-    return new Promise((resolve, reject) => { release = () => { try { resolve(service.reply(frame)); } catch (error) { reject(error); } }; });
-  } });
-  await page.send('First words');
-  page.input.value = 'Newer words'; page.input.dispatchEvent(new page.doc.defaultView.Event('input', { bubbles: true }));
-  await flush();
-  release();
-  for (let i = 0; i < 10 && page.calls(appendV2).length < 2; i++) await flush();
-  await flush();
-  assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['First words', 'First words']);
-  assert.equal(service.saved.length, 1);
-  assert.equal(page.input.value, 'Newer words');
-  assert.equal(await page.box.readDraft(threadId), 'Newer words');
-});
-
-for (const saved of [true, false]) {
-  test(`voice interrupted after its changed decision ${saved ? 'was saved' : 'was lost'} recovers that same request`, async t => {
-    const service = lifecycleService(); let appends = 0;
-    service.beforeAppend = () => { if (!appends++) service.state = openAgain(); };
-    const page = await recordPanel(t, { ...service, reply(frame) {
-      if (frame.type === appendV2 && appends === 1) {
-        if (saved) service.reply(frame);
-        throw Error('App closed');
-      }
-      return service.reply(frame);
-    } });
+for (const [name, transcribe] of [['while it runs', async () => ({ ok: true, text: 'Spoken words' })],
+  ['while it becomes text', () => new Promise(resolve => setTimeout(() => resolve({ ok: true, text: 'Spoken words' }), 20))],
+  ['when it first fails to become text', (failed => async () => { if (!failed) { failed = true; throw new Error('unavailable'); } return { ok: true, text: 'Spoken words' }; })(false)]])
+  test(`a thread that finishes during a recording keeps its words as a draft and then closes, ${name}`, async t => {
+    let show = { ...noLead, media_protocol: 'thread_media_v1' };
+    const closed = [], wait = async () => { for (let i = 0; i < 60; i++) await flush(); await new Promise(resolve => setTimeout(resolve, 30)); };
+    const page = await recordPanel(t, { show: () => show, mount: (host, options) => mountThreadPanel(host, { ...options, onClose: () => closed.push(threadId) }),
+      media: { chatUploadBlob: async () => uploaded, chatTranscribeBlob: transcribe } });
     const env = installVoiceCapture(page);
-    page.input.dispatchEvent(new env.Event('input')); await flush();
+    page.input.value = 'Typed'; page.input.dispatchEvent(new env.Event('input', { bubbles: true })); await flush();
     page.doc.querySelector('[data-next-mic]').click(); await flush();
-    page.doc.querySelector('[data-next-voice-send]').click();
-    for (let i = 0; i < 40 && page.calls(appendV2).length < 2; i++) await flush();
+    assert.ok(page.doc.querySelector('[data-next-voice-send]'), 'the recording runs');
+    if (name !== 'while it runs') page.doc.querySelector('[data-next-voice-send]').click();
+    show = finished(); await page.refresh();
+    if (name === 'while it runs') { assert.deepEqual(closed, []); page.doc.querySelector('[data-next-voice-send]').click(); }
+    for (let i = 0; i < 4 && !closed.length; i++) { await wait(); await page.refresh(); }
     await flush();
-    const [first, second] = page.calls(appendV2);
-    assert.deepEqual([first.closed_decision, second.closed_decision], [reopens('rev'), undefined]);
-    const [stored] = await page.box.records.list(threadId);
-    assert.deepEqual([stored.state, stored.intent.request_id, stored.intent.closed_decision], ['unknown', first.request_id, undefined]);
-    await page.close();
-    const next = await recordPanel(t, { ...service, store: page.store });
-    for (let i = 0; i < 6; i++) await next.refresh();
-    for (const frame of next.calls(appendV2)) assert.deepEqual(frame, second);
-    assert.ok(service.saved.length <= 1);
-    assert.match(next.doc.body.textContent, saved ? /Sent/ : /Spoken words/);
-    if (saved) assert.equal(next.calls(appendV2).length, 0);
+    assert.ok(closed.length);
+    assert.equal(await page.box.readDraft(threadId), 'Typed\nSpoken words');
+    assert.equal(page.calls(appendV2).length, 0);
   });
-}
 
-for (const [name, choice] of [['new', { route: 'new' }], ['existing', { route: 'existing', destination_id: 'thr-' + '1'.repeat(32) }]]) {
-  test(`Resume repeats a refused older ${name} choice and never moves it to this thread`, async t => {
-    const store = storeFixture(), box = createThreadOutbox({ store, scope: 'a'.repeat(64), clientId: 'web-profile' });
-    const intent = await box.records.persist({ thread_id: threadId, request_id: 'older-choice', input: 'Chosen elsewhere',
-      closed_decision: { ...choice, expected_revision: 'old' } }, await box.saveDraft(threadId, 'Chosen elsewhere'));
-    await box.records.start(intent);
-    await box.records.accept(intent, { type: appendV2 + '.error', thread_id: threadId, request_id: intent.request_id, refused: true });
-    const page = await recordPanel(t, { store, show: () => finished(), reply: frame => {
-      if (frame.type === appendV2) throw { type: appendV2 + '.error', request_id: frame.request_id, error_code: 'thread_not_found' };
-      return {};
-    } });
-    page.button('Resume').click(); await flush();
-    page.button('Send').click(); await flush(); await flush();
-    assert.deepEqual(page.calls(appendV2), [{ ...intent, closed_decision: { ...choice, expected_revision: 'rev' } }]);
-    assert.match(page.doc.querySelector('.thread-recovery-card').textContent, /Chosen elsewhere/);
-    page.button('Resume').click(); await flush();
-    await page.send('Chosen elsewhere, edited');
-    const edited = page.calls(appendV2).at(-1);
-    assert.notEqual(edited.request_id, intent.request_id);
-    assert.deepEqual(edited.closed_decision, reopens('rev'));
-  });
-}
-
-test('a refusal other than a changed revision keeps the words without another append', async t => {
-  const page = await recordPanel(t, { show: () => finished(), reply: frame => {
-    if (frame.type === appendV2) throw { type: appendV2 + '.error', request_id: frame.request_id, error_code: 'thread_evolution_disabled' };
-    return {};
-  } });
-  await page.send('Not available yet');
-  for (let i = 0; i < 5; i++) await flush();
+test('a message on its way when its thread finishes is refused first and stays with the thread', async t => {
+  let show = noLead, refuse;
+  const closed = [];
+  const page = await recordPanel(t, { show: () => show, mount: (host, options) => mountThreadPanel(host, { ...options, onClose: () => closed.push(threadId) }),
+    reply(frame) { if (frame.type === appendV2) return new Promise((_, reject) => { refuse = () => reject({ type: appendV2 + '.error', request_id: frame.request_id, error_code: 'thread_transition_invalid' }); }); } });
+  await page.send('Too late');
+  assert.equal(typeof refuse, 'function');
+  show = finished(); await page.refresh(); assert.deepEqual(closed, []);
+  refuse(); await flush(); await flush(); await page.refresh(); await flush();
+  assert.ok(closed.length);
+  const [row] = await page.box.records.list(threadId);
+  assert.deepEqual([row.state, row.intent.input], ['draft', 'Too late']);
   assert.equal(page.calls(appendV2).length, 1);
-  assert.match(page.doc.querySelector('.thread-recovery-card').textContent, /Not available yet/);
-  assert.ok(page.button('Resume'));
 });
 
-for (const [name, before, after, decision] of [
-  ['reopened elsewhere', finished(), openAgain(), undefined], ['finished elsewhere', openAgain(), finished('late'), reopens('late')]]) {
-  test(`a thread ${name} before Send uses the state from its fresh read`, async t => {
-    const service = lifecycleService(before);
-    const page = await recordPanel(t, { ...service });
-    service.state = after;
-    await page.send('Current state');
-    const [sent, ...rest] = page.calls(appendV2);
-    assert.deepEqual(rest, []);
-    assert.deepEqual(sent.closed_decision, decision);
-    assert.equal(service.saved.length, 1);
-  });
-}
-
-test('a finished send made offline waits for Retry with its exact request', async t => {
-  const service = lifecycleService();
-  const page = await recordPanel(t, { ...service });
-  let online = false;
-  Object.defineProperty(page.doc.defaultView.navigator, 'onLine', { get: () => online });
-  await page.send('Written offline');
-  assert.equal(page.calls(appendV2).length, 0);
-  const [stored] = await page.box.records.list(threadId);
-  assert.deepEqual([stored.state, stored.intent.closed_decision], ['not_submitted', reopens('rev')]);
-  online = true;
-  page.button('Retry').click(); await flush();
-  assert.deepEqual(page.calls(appendV2), [stored.intent]);
-  assert.equal(service.saved.length, 1);
-});
-
-test('Retry after the finished thread changed uses the fresh revision with the same ID', async t => {
-  const service = lifecycleService();
-  const page = await recordPanel(t, { ...service });
-  let online = false;
-  Object.defineProperty(page.doc.defaultView.navigator, 'onLine', { get: () => online });
-  await page.send('Written offline');
-  const [stored] = await page.box.records.list(threadId);
-  service.state = finished('later'); online = true;
-  page.button('Retry').click(); await flush();
-  assert.deepEqual(page.calls(appendV2), [{ ...stored.intent, closed_decision: reopens('later') }]);
-  assert.equal(service.saved.length, 1);
-});
-
-test('a refused draft resumed in a finished thread keeps its request ID', async t => {
-  const page = await recordPanel(t, { reply(frame) {
-    if (frame.type === appendV2) throw { type: appendV2 + '.error', request_id: frame.request_id,
-      error_code: 'thread_transition_invalid' };
-  } });
-  await page.send('After closure');
-  const [original] = page.calls(appendV2);
-  await page.close();
-  const service = lifecycleService();
-  const resumed = await recordPanel(t, { ...service, store: page.store });
-  resumed.button('Resume').click(); await flush();
-  await resumed.close();
-  const next = await recordPanel(t, { ...service, store: page.store });
-  assert.equal(next.input.value, 'After closure');
-  next.button('Send').click(); await flush();
-  const [sent] = next.calls(appendV2);
-  assert.equal(sent.request_id, original.request_id);
-  assert.deepEqual(sent.closed_decision, reopens('rev'));
-  assert.equal(service.saved.length, 1);
+test('closing a finished thread leaves an unconfirmed message as it is stored', async t => {
+  let show = noLead;
+  const closed = [], reply = frame => {
+    if (frame.type === appendV2) throw new Error('Connection lost');
+    if (frame.type === lookupV2) return { original_request_id: frame.original_request_id, state: 'unknown' };
+  };
+  const page = await recordPanel(t, { show: () => show, reply, mount: (host, options) => mountThreadPanel(host, { ...options, onClose: () => closed.push(threadId) }) });
+  await page.send('Unconfirmed'); show = finished(); await page.refresh(); await flush();
+  assert.ok(closed.length);
+  assert.deepEqual((await page.box.records.list(threadId)).map(row => [row.state, row.intent.input]), [['unknown', 'Unconfirmed']]);
+  assert.equal(page.calls(appendV2).length, 1);
 });
 
 test('a merged finished thread refuses Send and keeps the words', async t => {
@@ -1266,24 +868,6 @@ test('a merged finished thread refuses Send and keeps the words', async t => {
   assert.equal(await box.readDraft(other), null);
 });
 
-for (const state of ['not_submitted', 'unknown']) {
-  test(`a saved ${state} request to another thread completes with its original destination`, async t => {
-    const destination = 'thr-' + '1'.repeat(32), store = storeFixture();
-    const box = createThreadOutbox({ store, scope: 'a'.repeat(64), clientId: 'web-profile' });
-    const version = await box.saveDraft(threadId, 'Follow up');
-    const intent = await box.records.persist({ thread_id: threadId, request_id: 'older-choice', input: 'Follow up',
-      closed_decision: { route: 'existing', expected_revision: 'rev', destination_id: destination } }, version?.version ?? version);
-    if (state === 'unknown') await box.records.start(intent);
-    const page = await recordPanel(t, { store, show: () => finished(), reply: frame => frame.type === lookupV2
-      ? { original_request_id: frame.original_request_id, state: 'saved', dispatch_id: 'r', destination_thread_id: destination }
-      : { state: 'saved', dispatch_id: 'r', destination_thread_id: destination } });
-    if (state === 'not_submitted') { page.button('Retry').click(); await flush(); }
-    assert.deepEqual(page.calls(appendV2), state === 'not_submitted' ? [intent] : []);
-    const [stored] = await page.box.records.list(threadId);
-    assert.deepEqual([stored.state, stored.destinationThreadId], ['saved', destination]);
-  });
-}
-
 test('the client carries no destination labels', () => {
   const fs = require('node:fs'), path = require('node:path'), root = path.join(__dirname, '..');
   const files = ['renderer/next', 'renderer/src', 'pentacle-chat-core/src', 'server'].flatMap(dir =>
@@ -1292,27 +876,6 @@ test('the client carries no destination labels', () => {
   assert.ok(files.length > 100);
   const labels = /Send destination|Choose a destination|Reopen this thread|Start a new thread|Post in another thread|'Post in '/;
   assert.deepEqual(files.filter(file => labels.test(fs.readFileSync(file, 'utf8'))).map(file => path.relative(root, file)), []);
-});
-
-test('a definitive closed refusal leaves an account-local draft without automatic submission', async t => {
-  const first = await recordPanel(t, { reply(frame) {
-    if (frame.type === appendV2) throw { type: appendV2 + '.error', request_id: frame.request_id,
-      error_code: 'thread_transition_invalid', message: 'internal detail' };
-  } });
-  await first.send('keep this text');
-  assert.match(first.doc.body.textContent, /Draft/);
-  assert.match(first.doc.body.textContent, /keep this text/);
-  assert.doesNotMatch(first.doc.body.textContent, /internal detail|Sending/);
-  assert.equal(first.button('Retry'), undefined);
-  await first.close();
-  const closed = await recordPanel(t, { store: first.store, show: () => ({ ...wire.show, state: 'finished',
-    pending_protocol: 'composite_v2' }) });
-  assert.match(closed.doc.body.textContent, /keep this text/);
-  assert.equal(closed.calls(lookupV2).length, 0);
-  assert.equal(closed.calls(appendV2).length, 0);
-  const send = closed.doc.querySelector('[data-next-send]');
-  assert.equal(send.disabled, true);
-  assert.equal(send.hidden, true);
 });
 
 test('legacy capability keeps the V1 fixture and a mid-send downgrade leaves the draft in place', async t => {
@@ -1962,18 +1525,21 @@ for (const opening of [false, true]) {
 }
 
 for (const state of ['finished', 'parked', 'open']) {
-  test('direct link loads ' + state + ' by ID without adding it to browsing', async t => {
+  test(state === 'finished' ? 'direct link to a finished thread closes once' : 'direct link loads ' + state + ' by ID without adding it to browsing', async t => {
     const dom = new JSDOM('<div id="host"></div>'), namespace = 'a'.repeat(64), calls = [];
     const boundary = createThreadShellBoundary({ readScope: async () => ({ namespace, connectionGeneration: '1' }) });
     const id = wire.show.thread_id;
+    let closes = 0;
     const cc = { async threadScopeGet() { return { namespace, connectionGeneration: '1' }; },
       async threadList(scope, view) { calls.push(['list', view]); return { ...wire.list, view, threads: [] }; },
       async threadShow(scope, key) { calls.push(['show', key]); return { ...wire.show, state }; },
       async threadTimeline(scope, key) { calls.push(['timeline', key]); return wire.timeline; } };
     const panel = await mountThreadPanel(dom.window.document.querySelector('#host'), { cc, boundary, env: dom.window,
-      initialThreadId: id, openStore: async () => storeFixture() });
+      initialThreadId: id, openStore: async () => storeFixture(), onClose: () => closes++ });
     t.after(() => { panel.destroy(); dom.window.close(); });
     await flush(); await flush();
+    if (state === 'finished') { assert.equal(closes, 1); return; }
+    assert.equal(closes, 0);
     assert.deepEqual(calls, [['list', 'open_attention'], ['show', id], ['timeline', id]]);
     assert.ok(dom.window.document.querySelector('.threads-detail'));
     assert.match(dom.window.document.body.textContent, /Existing/);
@@ -2383,34 +1949,6 @@ test('a replaced check-in read cannot resurrect a delayed, closed or revoked rec
 
 const originalChat = { stream_id: 'fixture:alex', generation: 'first' };
 const newRecordLead = { ...wire.show, append_protocol: 'composite_v2', pending_protocol: 'composite_v2', append_target: null };
-test('a draft in a registered Chat finished elsewhere reopens that thread exactly once', async t => {
-  const { threadDraftKey, draftRecord, createAccountDrafts } = require('../renderer/next/draft_records');
-  const store = storeFixture(), words = 'Half written';
-  const service = lifecycleService({ ...wire.show, lead: originalChat, chat: originalChat, append_target: null });
-  let draft;
-  const mount = (host, options) => mountThreadPanel(host, { ...options, threadDrafts: {
-    take: () => [], sending: () => null, unsent: () => [],
-    open(namespace, id, kept) {
-      draft = Object.assign(draftRecord(createAccountDrafts(), threadDraftKey(id), options.env), kept);
-      return draft;
-    },
-  } });
-  const first = await recordPanel(t, { ...service, store, mount });
-  draft.text = words; draft.version++; draft.save(); await flush();
-  assert.equal(await first.box.readDraft(threadDraftKey(threadId)), words);
-  await first.close();
-  service.state = finished('elsewhere');
-  const page = await recordPanel(t, { ...service, store, mount });
-  assert.equal(page.input.value, words);
-  assert.equal(page.calls(appendV2).length, 0);
-  page.button('Send').click(); await flush(); await flush();
-  assert.equal(page.calls(appendV2).length, 1);
-  assert.equal(service.saved.length, 1);
-  assert.equal(service.saved[0].input, words);
-  assert.equal(service.saved[0].thread_id, threadId);
-  assert.deepEqual(service.saved[0].closed_decision, reopens('elsewhere'));
-});
-
 async function priorChatStore(t) {
   const page = await recordPanel(t, { show: () => ({ ...wire.show, lead: originalChat, chat: originalChat, append_target: null }) });
   assert.equal(page.input, null);
@@ -3181,24 +2719,6 @@ test('QA history: a new exact open question appears in mounted saved Chat on reg
   console.log('Explicit Status refresh as positive control',{appearedAfterStatus,listReads,statusReads});
   assert.equal(appearedAfterStatus,'q-new','fixture status reply and card match exactly');
   assert.equal(appearedOnPoll,'q-new','ordinary refresh must discover the question');
-});
-
-test('QA history: finished read-only Chat hides meaningless Activity while retaining event log', async t => {
-  const event=threadEvent('finished',99,'Activity','2026-12-23T01:00:00Z');
-  const meaningful=threadEvent('parked',98,'Thread parked','2026-12-23T00:00:00Z');
-  const page=await recordPanel(t,{
-    show:()=>({...noLead,state:'finished',append_protocol:undefined}),
-    timeline:()=>timelinePage([event,meaningful,...wire.timeline.entries])
-  });
-  const history=page.doc.querySelector('.threads-history');
-  assert.ok(history);
-  const labels=[...history.querySelectorAll('[data-transcript-key]')].map(row=>row.textContent.trim());
-  console.log('Finished read-only chat rows',labels);
-  const activity=labels.some(s=>s==='Activity');
-  page.doc.querySelector('.thread-status-chip').click();await flush();
-  const log=page.doc.querySelector('.thread-status-content').textContent;
-  assert.match(log,/Activity/);
-  assert.equal(activity,false,'wordless placeholder belongs in Event log only');
 });
 
 test('QA history: mounted thread Design revocation leaves no scoped review/dashboard', async t => {

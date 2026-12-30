@@ -1602,6 +1602,29 @@ test('a tap on a thread label opens that thread and it stays open', async t => {
   assert.equal(await tap(OTHER), 'Second');
 });
 
+for (const finished of [false, true])
+  test(`an open thread that ${finished ? 'finished while the connection was away stays closed' : 'is still open comes back after a reconnect'}`, async t => {
+    const s = await shell(t, { route: 'record' }), { threadShow } = s.window.cc;
+    let away = false;
+    s.window.cc.threadShow = async (...args) => ({ ...await threadShow(...args), ...(away && finished && { state: 'finished' }) });
+    s.$(`[data-assistant-thread-open="${THREAD}"]`).click(); await settle();
+    const box = s.$('.thread-card [data-next-message]');
+    box.value = 'Half written'; box.dispatchEvent(new s.window.Event('input', { bubbles: true })); await settle();
+    s.disconnect(); away = true; await settle(); assert.ok(!page(s));
+    s.reconnect(); await settle(); await settle(); await settle();
+    assert.equal(page(s), !finished);
+    assert.equal(s.box().value, '');
+    if (!finished) assert.equal(s.$('.thread-card [data-next-message]').value, 'Half written');
+    assert.deepEqual(s.appends, []);
+  });
+
+test('a thread label opens nothing when its thread is finished', async t => {
+  const s = await shell(t, { route: 'record' }), { threadShow } = s.window.cc;
+  s.window.cc.threadShow = async (...args) => ({ ...await threadShow(...args), state: 'finished' });
+  s.$(`[data-assistant-thread-open="${THREAD}"]`).click(); await settle();
+  assert.ok(!page(s)); assert.equal(s.$('.popover').hidden, true);
+});
+
 test('the Open Threads button of a question opens the list and it stays open', async t => {
   const s = await shell(t, { capabilities: { thread_home_v2: true } });
   s.window.cc.promptSnooze = async () => ({ ok: true });

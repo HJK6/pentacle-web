@@ -371,6 +371,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     // After a layout pass: take a saved place that was waiting for final widths.
     settle() { if (restoredScroll !== null) render(); },
     writeTerminal(data) { terminal?.term.write(data); }, setConnected,
+    leaving: () => !!composer?.leaving?.(),
     focus() { composer?.focus(); }, get id() { return selected; } };
 }
 

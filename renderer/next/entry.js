@@ -41,6 +41,7 @@ const { trackScroll } = require('./scroll_activity');
 const { createShellBridge } = require('./shell_bridge');
 const { promiseMarkers } = require('./promise_markers');
 const { createThreadPopover } = require('./thread_popover');
+const { isFinishedThread } = require('./thread_panel');
 const { retryPause } = require('./thread_read_session');
 const { rememberBoundary } = require('./history_boundary');
 const { decodeThreadTimelineKey, readAssistantHistoryPage } = require('./threads_read_model');
@@ -509,6 +510,19 @@ threadCard.addEventListener('click', event => {
 function closeThread() {
   const key = threadSeat();
   if (key) closeCard(key);
+}
+// A finished thread is not opened again. Without an answer the thread opens and finds out by itself.
+async function threadFinished(id) {
+  try {
+    const scope = await cc.threadScopeGet();
+    return isFinishedThread(decodeThreadShow(await cc.threadShow(scope.namespace, id, 'composite_v2', 'refresh'), id));
+  } catch (_) { return false; }
+}
+// The agent's chat of the open thread still records or sends.
+function threadChatLeaving() {
+  const stream = threadStream(), onItsWay = send => send.stream_id === stream && ['queued', 'dispatched'].includes(send.status)
+    && send.action_committed !== true && send.provider_queued !== true;
+  return !!stream && (cards[threadSeat()].leaving() || Object.values(store.getState().optimisticSends || {}).some(onItsWay));
 }
 function revokeThreadPicture(control, id) {
   if (control !== activeThread || id !== threadContext?.id || !currentPicture?.thread) return;
@@ -1201,14 +1215,22 @@ function copyChatText(copy) {
   copy.textContent = 'Copied';
   setTimeout(() => { copy.textContent = 'Copy'; }, 1200);
 }
+let namedThread = null;
+// The next click takes back a name that is still being looked up.
+document.addEventListener('click', () => { namedThread = null; }, true);
+async function openNamedThread(id) {
+  const asked = namedThread = {}, before = activeThread;
+  if (await threadFinished(id) || asked !== namedThread || before !== activeThread || !assistantLabels.labels().has(id)) return;
+  ordinaryThreadLink = id;
+  try { if (state.popover === 'threads') closePopover(); openThreads(); } finally { ordinaryThreadLink = null; }
+}
 function attachTranscript(transcript, source) {
   attachTranscriptScroll(transcript, () => paintTranscript(transcript, transcript.dataset.streamId));
   transcript.addEventListener('click', event => {
   if (transcript === assistantInner) {
     const origin = event.target.closest('[data-assistant-thread-open]');
     if (origin && assistantLabels.labels().has(origin.dataset.assistantThreadOpen)) {
-      ordinaryThreadLink = origin.dataset.assistantThreadOpen;
-      try { if (state.popover === 'threads') closePopover(); openThreads(); } finally { ordinaryThreadLink = null; }
+      void openNamedThread(origin.dataset.assistantThreadOpen);
       return;
     }
     const quote = event.target.closest('[data-assistant-thread-source]');
@@ -1282,7 +1304,7 @@ function renderPopover() {
         const chat = chatFor(cards[seat].transcript);
         if (!chat.openQuestion(id)) return false;
         return control.jump(() => chat.findQuestion(id), () => valid() && threadContext === context && cards[seat].id === stream);
-      }, onFiling: colorThreadMark, leadChange, threadDrafts, replaceView, onRevoke: revokeThreadPicture, onSwitch: openThreadSwitch, switchFrom: threadSwitch?.id, attachTranscriptScroll, onFullScreen: () => toggleChatFullScreen(threadSeat()), icons,
+      }, onFiling: colorThreadMark, leadChange, threadDrafts, replaceView, onRevoke: revokeThreadPicture, nativeLeaving: threadChatLeaving, onSwitch: openThreadSwitch, switchFrom: threadSwitch?.id, attachTranscriptScroll, onFullScreen: () => toggleChatFullScreen(threadSeat()), icons,
       getInventory: () => ({ inventory: laneInventory, inventoryCurrent: laneInventoryCurrent }),
       subscribeInventory: listener => { laneListeners.add(listener); return () => laneListeners.delete(listener); },
     });
@@ -1838,6 +1860,7 @@ async function openProtectedThreadLink(session) {
         && (!resolved || resolved.type === 'thread_ledger.assistant.home.resolve.error')
         && current?.namespace === scope.namespace && current.connectionGeneration === scope.connectionGeneration
         && assistantSession()?.stream_id === session.stream_id && !activeThread && !state.popover) {
+      if (await threadFinished(threadId) || activeThread || state.popover) return;
       ordinaryThreadLink = threadId;
       try { openThreads(); } finally { ordinaryThreadLink = null; }
       return;
@@ -2155,7 +2178,7 @@ async function restoreThread({ id, namespace, layout: place }, epoch) {
       await new Promise(resolve => setTimeout(resolve, retryPause(failures)));
       continue;
     }
-    if (due() && scope?.namespace === namespace && scope.connectionGeneration === String(epoch)) {
+    if (due() && scope?.namespace === namespace && scope.connectionGeneration === String(epoch) && !await threadFinished(id) && due()) {
       ordinaryThreadLink = id;
       try { openThreads(); } finally { ordinaryThreadLink = null; }
     }
