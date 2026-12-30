@@ -94,7 +94,7 @@ test('failed draft save remains visible and recoverable on reopen without sendin
   assert.equal(dom.window.document.querySelector('#second [data-next-message]').value, 'unsaved A');
   assert.equal(dom.window.document.querySelector('#second [aria-live="polite"]').textContent, 'Draft could not be saved.');
   const buttons = [...dom.window.document.querySelectorAll('#second button')];
-  assert.equal(buttons.find(button => button.textContent === 'Send').disabled, true);
+  assert.equal(buttons.find(button => button.textContent === 'Send').disabled, false);
   fail = false; buttons.find(button => button.textContent === 'Save draft').click(); await flush(); await flush();
   assert.equal(buttons.find(button => button.textContent === 'Send').disabled, false); assert.equal(sends, 0);
   t.after(async () => { await second.destroy(); dom.window.close(); });
@@ -571,8 +571,9 @@ test('two tabs and rapid Enter plus click claim one restored draft, a later edit
   const options = { store, reply: () => ({ state: 'saved', dispatch_id: 'one' }) };
   const a = await recordPanel(t, options), b = await recordPanel(t, options);
   for (const tab of [a, b]) {
+    const button = tab.button('Send');
     tab.input.dispatchEvent(new tab.doc.defaultView.KeyboardEvent('keydown', {key: 'Enter'}));
-    tab.button('Send').click();
+    button.click();
   }
   await flush();
   assert.equal(a.calls(appendV2).length + b.calls(appendV2).length, 1);
@@ -598,7 +599,7 @@ test('a burst of typing saves the submitted revision and the next draft without 
   page.button('Send').click();
   edit('next draft');
   await flush();
-  assert.deepEqual(drafts, ['answer', 'next draft']);
+  assert.deepEqual(drafts, ['answer', 'answer\nnext draft'], 'pending words remain saved until admission');
   assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['answer']);
   assert.equal(page.input.value, 'next draft');
   assert.equal(await page.box.readDraft(threadId), 'next draft');
@@ -2859,7 +2860,7 @@ test('Back during a held thread send leaves one claim, the words and one later S
   typeIn(page, 'say it once'); await flush();
   held = true; page.button('Send').click(); await flush();
   assert.equal(typeof release, 'function'); const first = release; held = false;
-  assert.equal(box(page).value, 'say it once', 'words stay while nothing is saved');
+  assert.equal(box(page).value, '', 'the editor is free before the read finishes');
   await backAndReopen(page);
   assert.equal(page.doc.querySelectorAll('[data-next-message]').length, 1);
   assert.equal(page.doc.querySelectorAll('.voice-host').length, 1);
@@ -2875,7 +2876,7 @@ test('Back during a held thread send leaves one claim, the words and one later S
   assert.equal(box(page).value, ''); assert.equal(await page.box.readDraft(threadId), '');
 });
 
-test('the box keeps its words until the thread message is saved on this device', async t => {
+test('the box accepts the next words before the thread message is saved on this device', async t => {
   let commit, blocked = false; const seen = [];
   const store = storeFixture(async next => {
     if (blocked || ![...next.values()].some(row => row?.state === 'not_submitted')) return;
@@ -2884,7 +2885,7 @@ test('the box keeps its words until the thread message is saved on this device',
   const page = await recordPanel(t, { store, reply: () => { seen.push(box(page).value); return { state: 'saved', dispatch_id: 'one' }; } });
   await page.send('kept until saved');
   for (let i = 0; i < 20 && !commit; i++) await flush();
-  assert.ok(commit); assert.equal(box(page).value, 'kept until saved'); assert.equal(page.calls(appendV2).length, 0);
+  assert.ok(commit); assert.equal(box(page).value, ''); assert.equal(page.calls(appendV2).length, 0);
   typeIn(page, 'and a newer thought');
   commit(); await flush(); await flush();
   assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['kept until saved']);
@@ -3401,3 +3402,263 @@ for (const down of ['the list and the status', 'only the status'])
     assert.ok(back.calls(startStatus).length);
     assert.ok(back.calls(startStatus).every(frame => frame.original_request_id === original.request_id));
   });
+
+for (const refused of [false, true]) test(`a slow thread check separates the next edit at tap (${refused ? 'refusal' : 'success'})`, async t => {
+  let wait = false, release;
+  const page = await recordPanel(t, {
+    show: () => wait ? new Promise((resolve, reject) => {
+      release = () => refused ? reject(new Error('unavailable')) : resolve(noLead);
+    }) : noLead,
+    reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }),
+  });
+  typeIn(page, 'First'); await flush();
+  wait = true; page.button('Send').click();
+  assert.equal(box(page).value, '');
+  await flush(); assert.ok(release);
+  typeIn(page, box(page).value + 'Second'); await flush();
+  assert.equal(page.button('Send').disabled, false);
+  if (!refused) {
+    page.button('Send').click();
+    assert.equal(box(page).value, '');
+    assert.equal(page.calls(appendV2).length, 0);
+  }
+  wait = false; release(); await flush(); await flush(); await flush();
+  assert.deepEqual(page.calls(appendV2).map(frame => frame.input), refused ? [] : ['First', 'Second']);
+  assert.equal(box(page).value, refused ? 'First\nSecond' : '');
+});
+
+test('a refused thread photo returns its caption even if the next edit is identical', async t => {
+  let reject;
+  const page = await recordPanel(t, { show: withMedia,
+    media: { chatUploadBlob: () => new Promise((_, fail) => { reject = fail; }) } });
+  await pickPhoto(page); await page.send('Again');
+  assert.equal(page.input.value, '');
+  typeIn(page, 'Again');
+  reject(new Error('unavailable')); await flush();
+  assert.equal(page.input.value, 'Again\nAgain');
+  assert.equal(await page.box.readDraft(threadId), 'Again\nAgain');
+  assert.equal(page.calls(appendV2).length, 0);
+  assert.equal(page.doc.querySelectorAll('[data-next-remove-attachment]').length, 1);
+});
+
+for (const photo of [false, true]) test('Back keeps both edits during a pending ' + (photo ? 'upload' : 'thread check'), async t => {
+  let wait = false, release;
+  const page = await recordPanel(t, photo ? {
+    show: withMedia, reply: savedMedia,
+    media: { chatUploadBlob: () => new Promise(resolve => { release = () => resolve(uploaded); }) },
+  } : {
+    show: () => wait ? new Promise(resolve => { release = () => resolve(noLead); }) : noLead,
+    reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }),
+  });
+  if (photo) await pickPhoto(page);
+  typeIn(page, 'First'); await flush();
+  wait = true; page.button('Send').click(); await flush();
+  assert.equal(typeof release, 'function'); wait = false;
+  typeIn(page, box(page).value + 'Second'); await flush();
+  await backAndReopen(page);
+  release(); await flush(); await flush(); await flush();
+  assert.deepEqual(page.calls(appendV2), []);
+  assert.deepEqual(await page.box.records.list(threadId), []);
+  assert.equal(box(page).value, 'First\nSecond');
+  assert.equal(await page.box.readDraft(threadId), 'First\nSecond');
+  assert.equal(page.doc.querySelectorAll('[data-next-remove-attachment]').length, Number(photo));
+});
+
+test('two refused sends stay in tap order before later edits', async t => {
+  let wait = false, reject;
+  const page = await recordPanel(t, {
+    show: () => wait ? new Promise((_, fail) => { reject = () => fail(new Error('unavailable')); }) : noLead,
+  });
+  typeIn(page, 'First'); await flush();
+  wait = true; page.button('Send').click(); await flush();
+  typeIn(page, box(page).value + 'Second'); await flush(); page.button('Send').click(); await flush();
+  typeIn(page, box(page).value + 'Third'); await flush();
+  const first = reject;
+  first(); await flush(); await flush();
+  if (reject !== first) reject();
+  await flush(); await flush();
+  assert.equal(box(page).value, 'First\nSecond\nThird');
+  assert.equal(await page.box.readDraft(threadId), box(page).value);
+  assert.deepEqual(page.calls(appendV2), []);
+});
+
+test('Back after the outbox takes the message keeps only the next edit in the box', async t => {
+  let resolve;
+  const page = await recordPanel(t, { reply: frame => frame.type === appendV2
+    ? new Promise(done => { resolve = () => done({ state: 'saved', dispatch_id: frame.request_id }); })
+    : { state: 'unknown', original_request_id: frame.original_request_id } });
+  await page.send('First'); await flush();
+  assert.equal(typeof resolve, 'function');
+  typeIn(page, 'Second'); await flush();
+  await backAndReopen(page);
+  resolve(); await flush(); await flush();
+  assert.equal(box(page).value, 'Second');
+  assert.equal(await page.box.readDraft(threadId), 'Second');
+  assert.deepEqual((await page.box.records.list(threadId)).map(row => row.intent.input), ['First']);
+  assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['First']);
+});
+
+test('Back with another tap waiting behind a thread read keeps each edit once', async t => {
+  let wait = false, reject;
+  const page = await recordPanel(t, {
+    show: () => wait ? new Promise((_, fail) => { reject = fail; }) : noLead,
+  });
+  typeIn(page, 'First'); await flush(); wait = true;
+  page.button('Send').click(); await flush(); wait = false;
+  typeIn(page, 'Second'); page.button('Send').click();
+  typeIn(page, 'Third'); await flush();
+  await backAndReopen(page);
+  reject(new Error('unavailable')); await flush(); await flush();
+  assert.deepEqual(page.calls(appendV2), []);
+  assert.equal(box(page).value, 'First\nSecond\nThird');
+});
+
+for (const photo of [false, true]) for (const point of ['scope', 'claim', 'record', 'commit', 'receipt', 'lost receipt'])
+  for (const back of [false, true]) test(`the saved ${photo ? 'caption' : 'text'} at ${point} with ${back ? 'Back' : 'later typing'}`, async t => {
+    let release, ready = false, checks = 0;
+    const refusal = !point.endsWith('receipt');
+    async function pause(step) {
+      if (step !== point || !ready || release) return;
+      await new Promise(resolve => { release = resolve; });
+      if (point !== 'receipt') throw new Error('refused');
+    }
+    const base = storeFixture(async next => {
+      if ([...next.values()].some(row => row?.state === 'not_submitted')) await pause('commit');
+    });
+    const store = { close() {}, async transact(fn) {
+      let admission = false;
+      const value = await base.transact(tx => fn({ ...tx, async put(key, row) {
+        if (JSON.parse(key)[3] === 'draft-claim') await pause('claim');
+        if (row?.state === 'not_submitted') { admission = true; await pause('record'); }
+        return tx.put(key, row);
+      } }));
+      if (admission) await pause(point === 'lost receipt' ? point : 'receipt');
+      return value;
+    } };
+    let tapping = false;
+    const page = await recordPanel(t, { store, show() { if (tapping) ready = true; return photo ? withMedia() : noLead; },
+      reply: photo ? savedMedia : frame => ({ state: 'saved', dispatch_id: frame.request_id }),
+      media: { chatUploadBlob: async () => uploaded, async threadScopeGet() {
+        // The two checks around binding resolution precede the outbox write.
+        if (ready && ++checks === 3) await pause('scope');
+        return { namespace: 'a'.repeat(64), connectionGeneration: '1' };
+      } } });
+    if (photo) await pickPhoto(page);
+    typeIn(page, 'First'); await flush();
+    tapping = true; page.button('Send').click(); await flush(); await flush(); tapping = false;
+    assert.equal(typeof release, 'function');
+    typeIn(page, box(page).value + 'Second'); await flush();
+    if (back) { page.doc.querySelector('.threads-detail .next-chat-title').click(); await flush(); }
+    release(); await flush(); await flush();
+    if (back) { page.doc.querySelector('[aria-label="Open Existing"]').click(); await flush(); await flush(); await flush(); }
+    const persisted = await page.box.readDraft(threadId), records = (await page.box.records.list(threadId)).map(row => row.intent.input);
+    const files = page.doc.querySelectorAll('[data-next-remove-attachment]').length;
+    assert.deepEqual(records, refusal ? [] : ['First']);
+    assert.equal(box(page).value, refusal ? 'First\nSecond' : 'Second');
+    assert.equal(persisted, box(page).value);
+    assert.equal(files, Number(photo && refusal));
+  });
+
+for (const edit of [false, true]) test('the reopened draft sends both words once' + (edit ? ' with another edit before the check returns' : ''), async t => {
+  let reject, hold = false;
+  const page = await recordPanel(t, {
+    show: () => hold ? new Promise((_, fail) => { reject = fail; }) : noLead,
+    reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }),
+  });
+  typeIn(page, 'First'); await flush();
+  hold = true; page.button('Send').click(); await flush(); hold = false;
+  typeIn(page, 'Second'); await flush(); await backAndReopen(page);
+  const expected = edit ? 'First\nSecond again' : 'First\nSecond';
+  if (edit) { typeIn(page, box(page).value + ' again'); await flush(); }
+  reject(new Error('unavailable')); await flush(); await flush();
+  assert.equal(await page.box.readDraft(threadId), expected);
+  page.button('Send').click(); await flush(); await flush();
+  assert.deepEqual(page.calls(appendV2).map(frame => frame.input), [expected]);
+  assert.equal(box(page).value, '');
+  assert.equal(await page.box.readDraft(threadId), '');
+});
+
+for (const refused of [1, 2, 0]) test('only the admitted tap leaves the saved words with identical text and refusal ' + refused, async t => {
+  let release, calls = 0;
+  const page = await recordPanel(t, {
+    show: () => !calls ? noLead : new Promise((resolve, reject) => {
+      const call = calls++;
+      release = () => call === refused ? reject(new Error('unavailable')) : resolve(noLead);
+    }),
+    reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }),
+  });
+  typeIn(page, 'Repeat'); await flush();
+  calls = 1; page.button('Send').click(); await flush();
+  typeIn(page, 'Repeat'); page.button('Send').click();
+  typeIn(page, 'Repeat'); await flush();
+  assert.equal(await page.box.readDraft(threadId), 'Repeat\nRepeat\nRepeat');
+  const first = release;
+  first(); await flush(); await flush();
+  if (first !== release) release();
+  await flush(); await flush();
+  assert.equal(page.calls(appendV2).length, refused ? 1 : 2);
+  assert.equal(box(page).value, refused ? 'Repeat\nRepeat' : 'Repeat');
+  assert.equal(await page.box.readDraft(threadId), box(page).value);
+});
+
+test('a failed save of the next draft after admission never brings the admitted words back', async t => {
+  let release, fail = false;
+  const store = storeFixture(async (next, old) => {
+    if (fail && [...next].some(([key, row]) => row?.text?.includes('Second') && row.version !== old.get(key)?.version)) {
+      fail = false; throw new Error('storage unavailable');
+    }
+    if (!release && [...next.values()].some(row => row?.state === 'not_submitted'))
+      await new Promise(resolve => { release = resolve; });
+  });
+  const page = await recordPanel(t, { store, reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }) });
+  await page.send('First'); await flush();
+  fail = true; typeIn(page, 'Second'); await flush();
+  release(); await flush(); await flush();
+  await backAndReopen(page);
+  assert.equal(box(page).value, 'Second');
+  assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['First']);
+});
+
+test('a refused first tap survives Back and remains sendable after the second commits', async t => {
+  let release, fail, waiting = false;
+  const base = storeFixture();
+  const store = { close() {}, async transact(fn) {
+    let admission = false;
+    const value = await base.transact(tx => fn({ ...tx, async put(key, row) {
+      if (row?.state === 'not_submitted') admission = true;
+      return tx.put(key, row);
+    } }));
+    if (admission && !release) await new Promise(resolve => { release = resolve; });
+    return value;
+  } };
+  const page = await recordPanel(t, { store, show: () => waiting ? new Promise((_, reject) => { fail = reject; }) : noLead,
+    reply: frame => ({ state: 'saved', dispatch_id: frame.request_id }) });
+  typeIn(page, 'First'); await flush();
+  waiting = true; page.button('Send').click(); await flush(); waiting = false;
+  typeIn(page, 'Second'); page.button('Send').click(); await flush();
+  fail(new Error('unavailable')); await flush(); await flush();
+  assert.equal(typeof release, 'function');
+  await backAndReopen(page);
+  release(); await flush(); await flush();
+  assert.equal(box(page).value, 'First');
+  page.button('Send').click(); await flush(); await flush();
+  assert.deepEqual((await page.box.records.list(threadId)).map(row => row.intent.input), ['Second', 'First']);
+});
+
+test('Back while saving the tapped revision preserves both edits if the save fails', async t => {
+  let reject;
+  const store = storeFixture(async next => {
+    if (!reject && [...next.values()].some(row => row?.text === 'First'))
+      await new Promise((_, fail) => { reject = fail; });
+  });
+  const page = await recordPanel(t, { store });
+  typeIn(page, 'First'); page.button('Send').click(); await flush();
+  assert.equal(typeof reject, 'function');
+  typeIn(page, box(page).value + 'Second');
+  page.doc.querySelector('.threads-detail .next-chat-title').click(); await flush();
+  reject(new Error('unavailable')); await flush(); await flush();
+  page.doc.querySelector('[aria-label="Open Existing"]').click(); await flush(); await flush(); await flush();
+  assert.equal(box(page).value, 'First\nSecond');
+  assert.equal(await page.box.readDraft(threadId), box(page).value);
+  assert.deepEqual(page.calls(appendV2), []);
+});

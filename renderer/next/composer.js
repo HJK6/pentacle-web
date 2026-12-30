@@ -316,19 +316,26 @@ function mountComposer({
         if (input.value.trim()) await submitText(input.value);
         return;
       }
-      const images = pictures.items.slice(), version = draft.version;
-      const release = claimSubmission();
+      const images = pictures.items.slice(), version = draft.version, caption = input.value;
+      const release = claimSubmission(caption);
       if (!release) { await onClaimUnavailable(); return; }
       sendPending = true;
       setError('');
       if (images.some(item => !item.saved)) { pictures.trySend(); onMissingChanged?.(); }
+      input.value = draft.text = '';
+      fitInput();
       try {
         const attachments = await uploadAttachments(images);
         if (disposed || version !== draft.version || images.some(item => !pictures.items.includes(item))) throw new Error(DRAFT_CHANGED);
-        const saved = await submitMedia(input.value, { attachments }, undefined,
+        const saved = await submitMedia(caption, { attachments }, undefined,
           message => pictures.carry(images, message), release);
         if (!saved) throw new Error(NOT_SENT);
       } catch (reason) {
+        release();
+        if (!disposed && caption) {
+          input.value = [caption, input.value].filter(Boolean).join('\n');
+          input.dispatchEvent(new document.defaultView.Event('input'));
+        }
         setError(reason.message || NOT_SENT);
       } finally { release(); sendPending = false; }
       return;
@@ -350,35 +357,50 @@ function mountComposer({
     const session = chatStore.getState?.()?.sessions?.find(item => item.stream_id === stream);
     const generation = session?.session_generation;
     const text = session?.session_kind === 'assistant_composite' ? literal : literal.trim();
-    const textAtSend = literal;
-    const versionAtSend = draft.version;
-    const { claim } = draft, release = claim.take();
+    const { claim } = own;
+    const turn = (!attachments.length || !claim.held) && claim.reserve(literal);
+    const release = turn?.release;
     if (!release) {
       setError(ALREADY_SENDING);
       await claim.settled();
       if (error.textContent === ALREADY_SENDING) setError('');
       return;
     }
-    let handedOff = false, optimisticId, kept = null;
-    sendPending = true;
+    // Detach just this tap. A late answer must never clear the next edit.
+    own.text = ''; own.version++;
+    const versionAtSend = own.version;
+    own.pictures.say();
+    let handedOff = false, optimisticId, kept = null, settled = false;
+    sendPending = !!attachments.length;
     setError('');
     updateControls();
-    const finish = () => {
-      release();
+    const finish = accepted => {
+      const refused = release(accepted);
+      if (refused) {
+        own.text = [refused, own.text].filter(Boolean).join('\n');
+        own.version++; own.pictures.say();
+      }
+      own.save?.();
       if (own !== draft) return;
       sendPending = false;
       if (!disposed) updateControls();
     };
     const admitted = () => {
-      const unchanged = own.text === textAtSend && versionAtSend === own.version;
-      if (unchanged) { own.text = ''; own.version++; }
+      if (settled) return;
+      settled = true;
       own.pictures.drop(attachments, true);
       if (own === draft) draftGone(); else own.pictures.forgetLeftOut();
-      own.save?.();
-      finish();
+      finish(true);
       queueMicrotask(() => onSent?.(optimisticId, isClear(), reply));
     };
+    const putBack = () => {
+      if (settled) return;
+      settled = true;
+      finish(false);
+      return true;
+    };
     try {
+      if (turn?.ahead) await turn.ahead;
       if (registered) await registered.verify();
       if (reply && !await reply.check()) { reply.connected(); return; }
       if (attachments.some(item => !item.saved)) {
@@ -393,13 +415,13 @@ function mountComposer({
       optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered: {
         verify: registered.verify,
         onAdmitted: admitted,
-        onRefused(error) { refuse(error?.message || NOT_SENT); finish(); },
+        onRefused(error) { const returned = putBack(); refuse(error?.message || NOT_SENT); return returned; },
       } }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
         : chatStore.sendTurn(stream, text, descriptors, ...(kept?.request ? [{ identity: { requestId: kept.request } }] : []));
       if (!optimisticId) throw new Error(NOT_SENT);
       if (registered) handedOff = true;
       else {
-        kept?.leaves(literal, attachments.map(({ name }) => ({ name })), own.text === textAtSend && versionAtSend === own.version
+        kept?.leaves(literal, attachments.map(({ name }) => ({ name })), versionAtSend === own.version
           && attachments.every(item => own.pictures.items.includes(item)));
         admitted(); kept?.follow(optimisticId); kept = null;
       }
@@ -407,7 +429,7 @@ function mountComposer({
       kept?.failed();
       refuse(reason instanceof Error ? reason.message : String(reason || NOT_SENT));
     } finally {
-      if (!handedOff) finish();
+      if (!handedOff) putBack();
     }
   }
 

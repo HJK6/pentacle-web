@@ -17,13 +17,17 @@ function createThreadDraftQueue({ namespace, outbox } = {}) {
     if (!value) { value = { tail: Promise.resolve(), sequence: 0, edit: null, failed: false, claim: createDraftClaim() }; threads.set(threadId, value); }
     return value;
   }
-  function save(threadId, text, resumeId, images, superseded, missing) {
+  function save(threadId, text, resumeId, images, superseded, missing, ahead = []) {
     if (typeof text !== 'string') throw new TypeError('Draft text required');
-    const value = item(threadId), sequence = ++value.sequence; value.edit = { text, ...(resumeId && {resumeId}), ...(images?.length && {attachments: images}), ...(missing?.length && {missing}) };
+    const value = item(threadId), sequence = ++value.sequence, parts = [];
+    value.edit = { text, parts, ...(resumeId && {resumeId}), ...(images?.length && {attachments: images}), ...(missing?.length && {missing}) };
     // Skip obsolete edits still waiting behind a write. The editor pins the
     // revision captured by Send even if another draft has already begun.
-    const work = value.tail.catch(() => {}).then(() => {
-      if (!superseded?.()) return outbox.saveDraft(threadId, text, resumeId, images, missing);
+    const work = value.tail.catch(() => {}).then(async () => {
+      if (superseded?.()) return;
+      // Earlier revisions are ahead of us on this same queue.
+      for (const part of ahead) parts.push({ text: part.text, version: await part.version?.catch(() => null) });
+      return outbox.saveDraft(threadId, text, resumeId, images, missing, parts);
     });
     value.tail = work; own.add(work);
     work.then(() => { if (value.sequence === sequence) { value.failed = false; value.edit = null; } },
@@ -39,7 +43,14 @@ function createThreadDraftQueue({ namespace, outbox } = {}) {
       // write left a recoverable in-memory edit.
       const persisted = await readOutbox.readDraftSnapshot(threadId);
       if (observed !== value.tail) continue;
-      if (value.failed) return { ...value.edit, version: 0, failed: true };
+      if (value.failed) {
+        const { parts, ...edit } = value.edit, before = [];
+        for (const part of parts) {
+          if (!part.version || !await readOutbox.draftOwner(threadId, part.version)) before.push(part.text);
+        }
+        if (observed !== value.tail) continue;
+        return { ...edit, text: [...before, edit.text].filter(Boolean).join('\n'), version: 0, failed: true };
+      }
       return { ...persisted, failed: false };
     }
   }

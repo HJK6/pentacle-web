@@ -58,8 +58,20 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
     if (!value || typeof value.text !== 'string' || !Number.isSafeInteger(value.version) || value.version < 1) throw new Error('Stored thread draft is invalid');
     return { text: value.text, version: value.version, ...threadMedia({ attachments: value.attachments }), ...(value.resumeId && {resumeId: value.resumeId}), ...missingFiles(value.missing) };
   }
+  async function draftOwner(threadId, version) {
+    check();
+    const owner = await store.transact(tx => tx.get(key('draft-claim', threadKey(threadId), version)));
+    check(); return owner;
+  }
   async function readDraft(threadId) { return (await readDraftSnapshot(threadId)).text; }
-  async function saveDraft(threadId, text, resumeId, images, missing) {
+  // The ordinary draft remains readable as one string. While earlier taps
+  // are pending, remember their boundaries by revision, never by wording.
+  function draftWords(parts) {
+    const words = parts.filter(part => part.text);
+    return { text: words.map(part => part.text).join('\n'),
+      ...(words.length && { portions: words.map(part => [part.version, part.text.length]) }) };
+  }
+  async function saveDraft(threadId, text, resumeId, images, missing, ahead = []) {
     check(); const id = threadKey(threadId);
     if (typeof text !== 'string') throw new TypeError('Draft text must be a string');
     const result = await store.transact(async tx => {
@@ -67,7 +79,12 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
       if (previous != null && (typeof previous.text !== 'string' || !Number.isSafeInteger(previous.version) || previous.version < 1)) throw new Error('Stored thread draft is invalid');
       const version = (previous?.version || 0) + 1;
       if (!Number.isSafeInteger(version)) throw new Error('Thread draft version exhausted');
-      await tx.put(key('draft', id), { text, version,
+      const pending = [];
+      for (const part of ahead) {
+        if (!part.version || !await tx.get(key('draft-claim', id, part.version))) pending.push(part);
+      }
+      const words = pending.length ? draftWords([...pending, { version, text }]) : { text };
+      await tx.put(key('draft', id), { ...words, version,
         ...(images?.length && threadMedia({ attachments: images })), ...(resumeId && {resumeId}), ...missingFiles(missing) }); check(); return version;
     });
     check(); return result;
@@ -82,11 +99,31 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
     const claim = key('draft-claim', intent.thread_id, draftVersion);
     if (await tx.get(claim)) throw Object.assign(new Error('Draft already sent'), { code: 'draft_claimed' });
     await tx.put(claim, intent.request_id);
-    if (current.version === draftVersion) {
-      if (current.text !== intent.input) throw new Error('Thread draft does not match intent');
-      if (!Number.isSafeInteger(current.version + 1)) throw new Error('Thread draft version exhausted');
-      await tx.put(draftKey, { text: '', version: current.version + 1 }); check();
+    const latest = current.version === draftVersion;
+    // A reopened editor can submit the entire revision as one message.
+    let kept;
+    if (latest && current.text === intent.input) kept = { text: '' };
+    else {
+      let offset = 0;
+      const words = (current.portions || []).map(([version, length]) => {
+        const text = current.text.slice(offset, offset + length);
+        offset += length + 1;
+        return { version, text };
+      });
+      const submitted = words.find(part => part.version === draftVersion);
+      if (!submitted && !latest) return; // An independent newer edit.
+      if (submitted?.text !== intent.input) throw new Error('Thread draft does not match intent');
+      kept = draftWords(words.filter(part => part !== submitted));
     }
+    if (latest) {
+      // An earlier refusal left behind gets its own unclaimed revision.
+      if (!Number.isSafeInteger(current.version + 1)) throw new Error('Thread draft version exhausted');
+      await tx.put(draftKey, { text: kept.text, version: current.version + 1 });
+    } else {
+      const { portions, ...rest } = current;
+      await tx.put(draftKey, { ...rest, ...kept });
+    }
+    check();
   }
   const records = createThreadRecordOutbox({ key, check, store, consumeDraft });
   async function persistConfirmedIntent(source, { confirmed = false, requireNew = false, draftVersion } = {}) {
@@ -335,7 +372,7 @@ function createThreadOutbox({ store, scope, clientId } = {}) {
     });
     check(); return freeze(result);
   }
-  return { records, readDraft, readDraftSnapshot, saveDraft, persistConfirmedIntent, readIntent, readUnstarted, listIntents, markTransportStarted, readStatus, reserveStatusRead, recordAppend, recordRefusal, recordStatus,
+  return { records, draftOwner, readDraft, readDraftSnapshot, saveDraft, persistConfirmedIntent, readIntent, readUnstarted, listIntents, markTransportStarted, readStatus, reserveStatusRead, recordAppend, recordRefusal, recordStatus,
     persistConfirmedRetry, invalidate() { active = false; } };
 }
 module.exports = { createThreadOutbox };

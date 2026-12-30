@@ -46,7 +46,8 @@ function createDirectDrafts({ cc, env, drafts, chatStore }) {
   function save(at, stream, own) {
     const { entry } = own;
     if (!entry) return Promise.resolve();
-    const { text, missing } = entry.left || { text: own.text, missing: own.pictures.missing() };
+    const words = own.pictures.items.length ? own.claim.words(own.text) : own.text;
+    const { text, missing } = entry.left || { text: words, missing: own.pictures.missing() };
     if (!text && !missing.length) { own.entry = null; own.save = undefined; }
     return at.queue.save(key(stream), text, own.entry?.request, undefined, undefined, missing);
   }

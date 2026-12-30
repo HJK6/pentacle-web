@@ -3313,7 +3313,8 @@ test('a document of a former agent whose chat is closed is named in the thread a
   await page.leave(); await page.open();
   assert.match(said(), /were not moved/, 'closing the thread does not take the line away');
   sendKey();
-  await eventually(() => page.box().value === '');
+  await eventually(() => page.appends.length); await page.settle();
+  assert.equal(page.box().value, '');
   assert.equal(said(), '');
   await page.leave(); await page.open();
   assert.equal(said(), '');
@@ -3641,9 +3642,9 @@ for (const refused of [false, true])
     await page.write('Next words');
     if (refused) sends[0].onRefused(new Error('Not sent')); else sends[0].onAdmitted();
     await page.settle();
-    assert.equal(page.box().value, refused ? 'Next words\nSend me once' : 'Next words');
+    assert.equal(page.box().value, refused ? 'Send me once\nNext words' : 'Next words');
     const after = world.page(); await after.open();
-    assert.equal(after.box().value, refused ? 'Next words\nSend me once' : 'Next words');
+    assert.equal(after.box().value, refused ? 'Send me once\nNext words' : 'Next words');
     assert.equal(sends.length, 1);
   });
 
@@ -3697,7 +3698,7 @@ for (const how of ['refused while closed', 'refused while open', 'its agent is g
     if (how === 'its agent is gone') sends.real.applyFrame({ type: 'session.inventory', sessions: page.rows.filter(row => row.stream_id !== binding.stream_id) });
     sends.refuse(0); await page.settle(); page.update(); await page.settle();
     if (how === 'refused while closed') await page.open();
-    const kept = how === 'refused while closed' ? 'Send me once' : 'Next words\nSend me once';
+    const kept = how === 'refused while closed' ? 'Send me once' : 'Send me once\nNext words';
     assert.equal(page.box().value, kept);
     assert.equal(page.shown()[0].querySelectorAll('.next-composer-attachment').length, how === 'refused while open' ? 1 : 0);
     assert.deepEqual(sends.rows(), []);
@@ -3742,7 +3743,7 @@ test('a refused message comes back only after the next message has left the box'
   page.window.cc.threadAppend = async (_ns, payload) => { written.push(payload.input); throw new Error('lost'); };
   sends.send(); await page.settle();
   sends.refuse(0); await page.settle();
-  assert.equal(page.box().value, 'Second message');
+  assert.equal(page.box().value, '');
   release(); await eventually(() => written.length); await page.settle();
   assert.equal(page.box().value, 'Send me once');
   assert.deepEqual(written, ['Second message']);
@@ -4192,7 +4193,7 @@ test('Home, an agent, saved, registered and new threads share one mounted compos
     ['pending voice', [1, 1]],
     ['voice after Back', 0],
     ['draft after Back', 'unsent words'],
-    ['held', ['unsent words', [], 1]],
+    ['held', ['', [], 1]],
     ['sent once', [[[true, 'unsent words', 1]], '', 0]],
     ['next draft after Back', 'the next one'],
     ['second message', [[[true, 'the next one', 0]], '']],
@@ -5163,4 +5164,117 @@ for (const route of ['cached', 'older page', 'revoked']) test('a reader above th
   assert.equal(ledger().textContent.split(words).length, 3);
   assert.equal(ledger().scrollTop, 900, 'completion keeps the reading position');
   assert.deepEqual(page.appends, []);
+});
+
+test('a registered check leaves a fresh box immediately and puts a refusal before later typing', async t => {
+  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+  await page.open(); await page.write('First');
+  const show = page.window.cc.threadShow;
+  let reject;
+  page.window.cc.threadShow = () => new Promise((_, fail) => { reject = fail; });
+  sends.send();
+  assert.equal(page.box().value, '');
+  await eventually(() => reject);
+  await page.write(page.box().value + 'Second');
+  assert.equal(page.shown()[0].querySelector('[data-next-send]').disabled, false);
+  page.window.cc.threadShow = show;
+  reject(new Error('unavailable')); await page.settle();
+  assert.equal(sends.answers.length, 0);
+  assert.equal(page.box().value, 'First\nSecond');
+});
+
+test('a registered check keeps two quick taps separate and in order', async t => {
+  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+  await page.open(); await page.write('First');
+  const show = page.window.cc.threadShow;
+  let release;
+  page.window.cc.threadShow = (...args) => new Promise(resolve => { release = () => resolve(show(...args)); });
+  sends.send();
+  await eventually(() => release);
+  await page.write(page.box().value + 'Second'); sends.send();
+  assert.equal(page.box().value, '');
+  assert.equal(sends.answers.length, 0);
+  page.window.cc.threadShow = show; release(); await page.settle();
+  assert.equal(sends.answers.length, 2);
+  assert.deepEqual(sends.rows(), ['First', 'Second']);
+});
+
+test('a refused photo upload puts the caption before a later edit and keeps the photo', async t => {
+  const page = await agentChat(draftBrowser(t));
+  await filePick(page, ['photo.png']); await page.write('First'); pressSend(page);
+  assert.equal(page.box().value, '');
+  await eventually(() => page.uploads.length);
+  await page.write(page.box().value + 'Second');
+  page.uploads[0].reject(new Error('Upload interrupted.')); await page.settle();
+  assert.equal(page.box().value, 'First\nSecond');
+  assert.equal(page.shown()[0].querySelectorAll('.next-composer-attachment-name').length, 1);
+  assert.equal(page.sent().length, 0);
+});
+
+test('two registered checks refused in succession keep tap order', async t => {
+  const page = draftBrowser(t).page(), sends = realSends(t, page);
+  await page.open(); await page.write('First');
+  const failures = [];
+  page.window.cc.threadShow = () => new Promise((_, fail) => failures.push(fail));
+  sends.send(); await eventually(() => failures.length);
+  await page.write('Second'); sends.send();
+  await page.write('Third');
+  failures.shift()(new Error('refused')); await eventually(() => failures.length);
+  failures.shift()(new Error('refused')); await page.settle();
+  assert.equal(page.box().value, 'First\nSecond\nThird');
+  assert.deepEqual(sends.answers, []);
+});
+
+test('Back during a registered check keeps later typing and returns the refused words once', async t => {
+  const page = draftBrowser(t).page(), sends = realSends(t, page);
+  await page.open(); await page.write('First');
+  const show = page.window.cc.threadShow;
+  let reject;
+  page.window.cc.threadShow = () => new Promise((_, fail) => { reject = fail; });
+  sends.send(); await eventually(() => reject);
+  page.window.cc.threadShow = show;
+  await page.write('Second'); await page.leave(); await page.open();
+  assert.equal(page.box().value, 'Second');
+  reject(new Error('unavailable')); await page.settle();
+  assert.equal(page.box().value, 'First\nSecond');
+  assert.deepEqual(sends.answers, []);
+});
+
+for (const photo of [false, true]) for (const step of ['first check', 'last check', 'admitted', ...(photo ? ['upload'] : [])])
+  test(`registered ${photo ? 'caption' : 'text'} during Back at ${step}`, async t => {
+    const page = draftBrowser(t).page(), sends = realSends(t, page);
+    await page.open();
+    let reject, calls = 0;
+    const show = page.window.cc.threadShow;
+    page.window.cc.threadShow = (...args) => ++calls === (step === 'first check' ? 1 : step === 'last check' ? 2 : -1)
+      ? new Promise((_, fail) => { reject = fail; }) : show(...args);
+    if (photo) {
+      page.window.cc.chatUploadBlob = () => step === 'upload' ? new Promise((_, fail) => { reject = fail; })
+        : Promise.resolve({ ok: true, blob_sha: 'b'.repeat(64) });
+      await filePick(page, ['photo.png']);
+    }
+    await page.write('First'); sends.send();
+    await eventually(() => reject || sends.answers.length);
+    page.window.cc.threadShow = show;
+    await page.write(page.box().value + 'Second'); await page.leave(); await page.open();
+    if (reject) reject(new Error('unavailable')); else sends.refuse(0);
+    await page.settle();
+    const later = step === 'admitted';
+    const files = page.shown()[0].querySelectorAll('.next-composer-attachment').length;
+    assert.equal(page.box().value, later ? 'Second' : 'First\nSecond');
+    assert.deepEqual(sends.rows(), later ? ['First'] : []);
+    assert.equal(files, Number(photo && !later));
+  });
+
+test('a direct photo upload keeps the caption with the later edit through Back and refusal', async t => {
+  const world = draftBrowser(t), page = await agentChat(world);
+  await filePick(page, ['photo.png']); await page.write('First'); pressSend(page);
+  await eventually(() => page.uploads.length); await page.write(page.box().value + 'Second');
+  await page.leave(); page.choose('a'); await page.settle();
+  const saved = await agentChat(world);
+  assert.equal(saved.box().value, 'First\nSecond');
+  page.uploads[0].reject(new Error('unavailable')); await page.settle();
+  assert.equal(page.box().value, 'First\nSecond');
+  assert.equal(page.shown()[0].querySelectorAll('.next-composer-attachment').length, 1);
+  assert.deepEqual(page.sent(), []);
 });

@@ -678,7 +678,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     pictures.restore(images); pictures.leaveOut(kept.missing);
     chatDraft = threadDrafts.open(namespace, id, { text, pictures, save() {
       const { version } = this;
-      draftQueue.save(key, this.text, undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version, pictures.missing())
+      draftQueue.save(key, this.claim.words(this.text), undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version, pictures.missing())
         .catch(() => { /* The queue keeps the words for this page. */ });
     } });
   }

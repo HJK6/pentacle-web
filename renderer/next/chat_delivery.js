@@ -36,7 +36,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   if (ownVoice) ownVoice.className = 'voice-host';
   const composer = compose({ host, transcript: transcriptHost || (transcript ? ownVoice : undefined), cc, streamId: mediaEnabled ? `thread:${thread.id}` : '', draftKey: `thread:${thread.id}`, drafts,
     placeholder: `Message ${thread.title}`, env, recorderOptions, submitText: submit,
-    submitMedia: mediaEnabled ? submit : undefined, claimSubmission: claim.take, onClaimUnavailable: settleDuplicate, onImagesChanged: () => update(), onSavedImageRemoved: () => changed(), onMissingChanged: () => void saveMissing() });
+    submitMedia: mediaEnabled ? submit : undefined, claimSubmission: claimPhoto, onClaimUnavailable: settleDuplicate, onImagesChanged: () => update(), onSavedImageRemoved: () => changed(), onMissingChanged: () => void saveMissing() });
   if (ownVoice) transcript?.append(ownVoice);
   const input = host.querySelector('[data-next-message]');
   const send = host.querySelector('[data-next-send]');
@@ -63,7 +63,15 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   // The stored revision a Send takes. None is left once a message has taken it.
   let pending = draft.version ? Promise.resolve(draft.version) : null, disposed = false, sending = false, storageFailed = draft.failed === true;
   let draftVersion = 0, attemptedVersion = -1, sendGeneration = 0, intentError = '';
-  let submittingVersion;
+  const submitting = new Set();
+  function claimPhoto(text) {
+    if (claim.held) return null;
+    if (pending && pictures.items.some(item => !item.saved)) {
+      pictures.trySend();
+      saveCurrent();
+    }
+    return claim.reserve(text, pending, host).release;
+  }
   let voiceHandoff;
   let statusChecks = new Map(), recoveryRevision = 0, onTheirWay = 0;
   function announce() {
@@ -222,7 +230,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   }
   host.append(composer.element);
   renderRecovery(restored, true);
-  const update = () => { send.disabled = !usable() || sending || attemptedVersion === draftVersion || storageFailed || (!input.value.trim() && !composer.snapshot().attachmentCount && !resumedIntent?.attachments);
+  const update = () => { send.disabled = !usable() || (sending && !!composer.snapshot().attachmentCount) || attemptedVersion === draftVersion || (!input.value.trim() && !composer.snapshot().attachmentCount && !resumedIntent?.attachments);
     if (notice && !usable()) notice.remove();
     else if (notice && !notice.parentNode) host.insertBefore(notice, composer.element);
     if (restore) restore.disabled = restoring || !usable() || sending || !!input.value || !!composer.snapshot().attachmentCount;
@@ -232,7 +240,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     const value = input.value, localVersion = draftVersion;
     const id = resumedIntent?.type === 'thread_ledger.thread.append.v2' ? resumedIntent.request_id : undefined;
     pending = draftQueue.save(thread.id, value, id, composer.savedImages(),
-      () => localVersion !== draftVersion && localVersion !== submittingVersion, pictures.missing());
+      () => localVersion !== draftVersion && !submitting.has(localVersion), pictures.missing(), claim.pending(host));
     pending.then(() => {
       if (localVersion === draftVersion) { storageFailed = false; if (!disposed) {
         announce(); update();
@@ -242,6 +250,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   };
   // A box that has stored no words of its own never writes over those of another one.
   async function saveMissing() {
+    if (claim.held && pending) return;
     if (!pending && (await draftQueue.load(thread.id, outbox).catch(() => ({ text: 'unread' }))).text) return;
     if (!sending) saveCurrent();
   }
@@ -265,17 +274,31 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     } catch (_) { /* The original draft remains available for a later explicit send. */ }
   }
   async function submit(text, media, recordingId, consumeImages, claimed) {
-    if (!usable() || sending || storageFailed || (!recordingId && attemptedVersion === draftVersion)
+    const plain = !media && !recordingId && !resumedIntent;
+    if (!usable() || (sending && !plain) || (!recordingId && attemptedVersion === draftVersion)
       || (!text.trim() && !media?.attachments && !resumedIntent?.attachments)) return false;
-    const releaseDraft = recordingId ? () => {} : claimed || claim.take();
+    if (plain && (!pending || storageFailed)) saveCurrent();
+    const turn = plain && (!claim.held || sending) && claim.reserve(text, pending, host);
+    const releaseDraft = recordingId ? () => {} : claimed || turn?.release || claim.take();
     if (!releaseDraft) { await settleDuplicate(); return false; }
     sending = true; onTheirWay++; intentError = ''; announce(); update();
     if (recordingId && recordEnabled) voiceHandoff = { id: recordingId, complete: consumeImages };
     const version = draftVersion, generation = ++sendGeneration;
-    submittingVersion = version;
+    submitting.add(version);
+    if (plain) {
+      composer.setText('');
+      update();
+    }
     const same = !media || JSON.stringify(threadMedia(media)) === JSON.stringify(threadMedia({ attachments: resumedIntent?.attachments }));
     const prior = resumedIntent?.input === text && !recordingId && same ? resumedIntent : null;
-    let intent, result, record = false, committed = false, persisting = false, release = () => {};
+    let intent, result, persistedVersion, record = false, committed = false, release = () => {};
+    function complete(accepted) {
+      const returned = releaseDraft(accepted);
+      if (plain && returned && readable()) {
+        composer.setText([returned, input.value].filter(Boolean).join('\n'));
+        changed();
+      }
+    }
     const delivery = left => onDelivery({ id: intent.request_id, left, result, clear: composer.isClear(recordingId), closeBox: composer.dispose });
     try {
       if (!recordingId && !prior && !pending) {
@@ -288,7 +311,9 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         if (draftVersion !== version) throw new Error(DRAFT_CHANGED);
         saveCurrent();
       }
-      const persistedVersion = await pending;
+      const submitted = pending;
+      if (turn?.ahead) await turn.ahead;
+      persistedVersion = await submitted;
       if (!usable()) throw new Error('Thread scope unavailable');
       release = await acquirePreparation();
       if (!usable()) throw new Error('Thread scope unavailable');
@@ -303,14 +328,14 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       if (!recordingId) await storedMessages();
       if (!recordingId && consumeImages?.(intent.request_id) === false) throw new Error(DRAFT_CHANGED);
       const callbacks = {
-        onBeforePersist() { persisting = true; },
         onCommitted() {
-          committed = true; releaseDraft();
+          committed = true;
           if (!recordingId) pictures.left([intent.request_id]);
           else if (!record) consumeImages?.();
           if (!recordingId) { attemptedVersion = version; resumedIntent = null; }
           if (record) records.track(intent.request_id);
           if (!recordingId && readable() && draftVersion === version) { composer.setText(''); draftVersion++; pending = null; }
+          complete(true);
           if (sendGeneration === generation) { sending = false; update(); }
           announce();
           if (!record) void refreshRecovery().catch(() => {});
@@ -326,23 +351,27 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       if (result?.state === 'answered' && readable()) onReply(intent.request_id);
       else if (record && result?.state === 'saved' && readable()) onSaved();
     } catch (error) {
-      if (error?.message === DRAFT_CHANGED) throw error;
-      const stored = !committed && !recordingId && (await storedMessages()).includes(intent?.request_id);
+      if (!plain && error?.message === DRAFT_CHANGED) throw error;
+      // The account check after a transaction can fail even though the
+      // outbox has already taken this exact revision.
+      const stored = !committed && !recordingId && intent && ((await storedMessages()).includes(intent.request_id)
+        || (persistedVersion && await outbox.draftOwner(thread.id, persistedVersion).catch(() => null) === intent.request_id));
       if (stored) committed = true;
       if (readable() && (stored || error?.code === 'draft_claimed')) {
         if (draftVersion === version) {
           composer.setSavedImages(); composer.setText(''); draftVersion++; pending = null; resumedIntent = null;
         }
+        complete(true);
         void records?.reload().catch(() => {});
         onSaved();
       } else if (readable() && !committed) {
-        if (persisting) intentError = NOT_SENT;
-        else intentError = NOT_SENT;
+        complete(false);
+        intentError = NOT_SENT;
         announce();
       }
     }
     finally {
-      release(); releaseDraft(); onTheirWay--;
+      submitting.delete(version); release(); releaseDraft(); onTheirWay--;
       if (!committed && voiceHandoff?.id === recordingId) voiceHandoff = null;
       if (committed && readable()) {
         try {
@@ -363,7 +392,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     if (!usable()) return false;
     pictures.adopt(items);
     composer.setSavedImages([...composer.savedImages(), ...attachments.filter(image => !composer.savedImages().some(saved => saved.key === image.key))]);
-    composer.setText([input.value, text].filter(Boolean).join('\n')); changed();
+    composer.setText([text, input.value].filter(Boolean).join('\n')); changed();
     await pending; return true;
   }, historyRendered(node, latestAccepted) {
     if (!voiceHandoff) return;
