@@ -78,7 +78,7 @@ function createThreadPopover(cc) {
       if (control) control.listChanged();
       else listChangedWhileOpening = true;
     }
-    const handle = { destroy, listChanged, refreshReview: () => control?.refreshReview?.(), moveTo(destination) {
+    const handle = { destroy, listChanged, refreshReview: () => control?.refreshReview?.(), setNativePosition: (id, position) => control?.setNativePosition?.(id, position), moveTo(destination) {
       host = destination;
       host.replaceChildren(root);
     }, recording() { return control?.recording?.(); }, cancelRecording() { return control?.cancelRecording?.(); }, invalidateFiling(id) { control?.invalidateFiling(id); }, getNamespace: () => boundary.current().scope };
