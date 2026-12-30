@@ -165,13 +165,11 @@ test('a question that is checked shows a ring, and a failed check one Try again 
   assert.ok(get('.threads-pending-answer .next-question-form'));
 });
 
-test('a finished thread allows only its live exact question on either surface', async t => {
+test('a finished thread still allows its live exact question under All pending', async t => {
   const { state, get, click } = await panel(t);
   await click(pending);
   await click(select('ask-finished'));
   assert.equal(get('.next-question-card').dataset.questionId, 'ask-finished');
-  await click('[aria-label="Open Finished work in chat"]');
-  assert.equal(get('.chat-inline-questions .next-question-card').dataset.questionId, 'ask-finished');
   await click(choice('iphone'));
   await click('.next-question-send');
   assert.equal(state.answers.length, 1);
@@ -268,44 +266,6 @@ test('a merge with a changed destination refreshes instead of sending the displa
   await click('.next-question-send');
   assert.deepEqual(state.calls, []);
   assert.equal(get('.threads-review-notice').textContent, 'Not sent');
-});
-
-test('finished chat rechecks the exact open question before delivery', async t => {
-  const { state, host, get, click, typeNote } = await panel(t);
-  await click('[data-thread-id="finished"]');
-  assert.equal(get('.chat-inline-questions .next-question-card').dataset.questionId, 'ask-finished');
-  await click(choice('pixel'));
-  typeNote('Keep this note');
-  state.refusal = 'moved';
-  await click('.next-question-send');
-  assert.deepEqual(state.answers, []);
-  assert.deepEqual(state.appends, []);
-  assert.deepEqual(state.calls, []);
-  assert.equal(get('.chat-inline-questions .next-question-card'), null);
-  assert.equal(get('.next-question-sent'), null);
-
-  // The old chat loses the moved card. The shared Questions list still owns the unsent draft.
-  const item = state.controller.getSnapshot().list.find(row => row.id === 'ask-finished');
-  assert.ok(item, 'the moved question remains in Questions');
-  assert.equal(item.state.phase, 'not_sent');
-  assert.deepEqual(item.state.draft.values, ['pixel']);
-  assert.equal(item.state.draft.text, 'Keep this note');
-  const list = host.ownerDocument.createElement('div');
-  host.ownerDocument.body.append(list);
-  const unmount = state.controller.mountList(list);
-  try {
-    const row = list.querySelector('.next-question-list-item[data-question-id="ask-finished"]');
-    const status = row?.querySelector('.next-question-not-sent');
-    assert.ok(status?.isConnected, 'the moved question shows its send failure');
-    assert.equal(status.textContent, 'Not sent');
-    assert.equal(status.closest('[hidden]'), null);
-    assert.equal(row.querySelector('.next-question-sent'), null);
-    assert.equal(row.querySelector(choice('pixel')).getAttribute('aria-checked'), 'true');
-    assert.equal(row.querySelector('.next-question-own').value, 'Keep this note');
-  } finally {
-    unmount();
-    list.remove();
-  }
 });
 
 const utc = '2026-12-29T17:00:00.000000Z';

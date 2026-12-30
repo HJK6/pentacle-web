@@ -675,6 +675,7 @@ function mountComposer({
       const interrupted = reason === 'interrupted';
       const pending = { status: 'transcribing', levels: recordedLevels, durationS, interrupted };
       pendingVoiceGeneration = generation;
+      spoken = ''; heardAgain = false;
       pendingReply = reply;
       const verified = async () => {
         const guard = registered || reply;
@@ -691,6 +692,7 @@ function mountComposer({
         upload: async blob => { if (reply) await verified(); return uploadVoiceBlob(cc, blob); },
         transcribe: payload => cc.chatTranscribeBlob(payload),
         send: scoped ? ({ text, meta }) => {
+          heard(text);
           awaitingVoiceRow = true;
           return submitMedia(text, meta, takeId, () => {
             if (disposed || generation !== voiceGeneration) return;
@@ -700,6 +702,7 @@ function mountComposer({
           });
         }
           : async ({ streamId: target, text, meta, identity }) => {
+            heard(text);
             await verified();
             return chatStore.sendTurn(target, text, [], { meta, identity, ...(registered && { registered }),
               ...(reply && { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true } }) });
@@ -736,6 +739,23 @@ function mountComposer({
       restoreComposer();
       setError(error instanceof Error ? error.message : 'Voice recording failed.');
     }
+  }
+
+  // The words of the present recording. In a box that is about to close they stay instead of being sent.
+  let spoken = '', closing = false, heardAgain = false;
+  function heard(text) { spoken = text; if (closing) throw new Error(NOT_SENT); }
+  // True while a recording or a message is still on its way. Words that were not sent join the draft first.
+  function leaving() {
+    const status = pendingTake?.snapshot().status;
+    closing = !['idle', 'cancelling'].includes(voicePhase);
+    if (closing && status === 'failed' && spoken) {
+      input.value = [input.value, spoken].filter(Boolean).join('\n'); spoken = '';
+      input.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
+      void cancelRecording();
+      return false;
+    }
+    if (status === 'failed' && !heardAgain) { heardAgain = true; void pendingTake.run(); }
+    return (closing && status !== 'sent') || sendPending || draft.claim.held;
   }
 
   async function cancelRecording() {
@@ -848,6 +868,7 @@ function mountComposer({
     // 'running' until its Stop, 'stopped' while it is saved, sent or kept for Retry.
     recording: () => ['idle', 'cancelling'].includes(voicePhase) ? '' : ['starting', 'recording'].includes(voicePhase) ? 'running' : 'stopped',
     cancelRecording,
+    leaving,
     async dispose() {
       if (disposed) return;
       unwatch(); unwatchDocuments?.(); unwatchAccount?.();

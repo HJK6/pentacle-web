@@ -47,6 +47,7 @@ function quietRecap(show) {
 }
 
 // All IO is scoped to the authenticated host. Losing scope tears down the panel.
+const isFinishedThread = show => show?.state === 'finished' && show.merged_into === null;
 function questionIds(show) {
   if (show?.state === 'finished') return readRolling(show)?.questionIds || [];
   return Array.isArray(show?.waiting_for_operator) ? show.waiting_for_operator : [];
@@ -63,7 +64,7 @@ function exactThreadQuestion(reply, requestId, threadId, candidate) {
 
 async function mountThreadPanel(host, { cc, boundary, questionController, resolvedQuestions, reviewAttempts = new Map(), archives, threadDrafts, replaceView, env = host.ownerDocument.defaultView,
   leadChange = () => ({ name: 'A new agent' }),
-  icons, initialThreadId, switchFrom, onFullScreen, onNavigate, onBinding, onFiling, onRevoke, onSummary, onQuestion, jumpNativeSource, onSwitch, attachTranscriptScroll, onClose = () => {}, onScopeLost = () => {}, openStore = openThreadIndexedStore, filingsFor, browseStateFor,
+  icons, initialThreadId, switchFrom, onFullScreen, onNavigate, onBinding, onFiling, onRevoke, nativeLeaving, onSummary, onQuestion, jumpNativeSource, onSwitch, attachTranscriptScroll, onClose = () => {}, onScopeLost = () => {}, openStore = openThreadIndexedStore, filingsFor, browseStateFor,
   getInventory = () => ({}), subscribeInventory = () => () => {}, recorderOptions, addressedRoute, addressedVoice, addressedScope, addressedConversation, onDelivery, onDeliveryStates = () => {}, cacheFor, ownsCache, readList, markLinks = () => {} } = {}) {
   if (!cc || !boundary || !(await boundary.open())) throw new Error('Threads unavailable');
   const initial = boundary.current(), namespace = initial.scope;
@@ -570,6 +571,16 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       if (current()) refreshTimer = env.setTimeout(() => void checkCombined(id), 5000);
     }
   }
+  // The service says this thread is finished. Its view closes for good, and what was not sent stays where it is kept.
+  // A recording or a message on its way ends first.
+  let finishedId = null, closedOnce = false;
+  function closeFinished(id) {
+    if (closedOnce || disposed || finishedId !== id || boundary.current().threadId !== id) return;
+    if (activeComposer?.leaving?.() || (native && nativeLeaving?.())) { env.setTimeout(() => closeFinished(id), 250); return; }
+    // Once for each opening: the list without this thread makes the session read it again.
+    closedOnce = true;
+    session.finishThread(id); onClose();
+  }
   // The only way this panel ends its open thread. Without a thread it ends the panel too.
   function endThread(reason, threadId) {
     if (!threadId && (disposed || ended)) return;
@@ -730,6 +741,10 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           endThread('withdrawn', payload.thread_id);
           void checkCombined(payload.thread_id, decoded);
           return result;
+        }
+        if (!disposed && !addressedRoute && selected && filingTicket >= filingBindingTicket) {
+          finishedId = isFinishedThread(decoded) ? payload.thread_id : null;
+          if (finishedId) { closeFinished(finishedId); return result; }
         }
         if (!disposed && selectionObserved && selected && filingTicket >= filingBindingTicket
           && ((result?.type === 'thread_ledger.thread.show.ok' && result.thread_id === payload.thread_id && result.state === 'unregistered')
@@ -983,8 +998,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         } });
       const selectedState = session.snapshot();
       const composerThread = selectedState.error && !selectedState.context ? { ...thread, title: 'Thread unavailable' } : thread;
-      const finished = lastShow?.state === 'finished' && selectionRecord && !selectionLocked && boundary.current().verified;
-      if (lastShow && (finished || leadsByThread(lastShow))) await placeDraft(threadId, 'thread', shownLead(lastShow)?.stream_id);
+      if (lastShow && leadsByThread(lastShow)) await placeDraft(threadId, 'thread', shownLead(lastShow)?.stream_id);
       const mounted = await conversation.composeLedger(hostNode, { thread: composerThread, outbox, draftQueue, actions, env, pictures: pagePictures(env, namespace, threadId), recorderOptions, confirmationReads, latestRead,
         leadChange: change ? currentChange : null, transcriptHost: addressedVoice,
         recordEnabled: selectionRecord, cc: media, mediaEnabled: selectionRecord && lastShow?.media_protocol === 'thread_media_v1',
@@ -1010,7 +1024,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
             if (change) writeCapability = null;
             throw error;
           }
-          if (!readCurrent()) throw new Error('Thread unavailable');
+          if (!readCurrent() || finishedId === threadId) throw new Error('Thread unavailable');
           if (selectionLocked) {
             writeCapability = null; throw new Error('Thread destination changed. Reselect the thread.');
           }
@@ -1026,7 +1040,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       else {
         composer = { async dispose() { actions.invalidate(); await mounted.dispose(); },
           async refreshStatuses() { await mounted.refreshStatuses(); },
-          setPlaceholder: mounted.setPlaceholder, recording: mounted.recording, cancelRecording: mounted.cancelRecording,
+          setPlaceholder: mounted.setPlaceholder, recording: mounted.recording, cancelRecording: mounted.cancelRecording, leaving: mounted.leaving,
           historyRendered(node) { mounted.historyRendered(node, session.snapshot().latestAccepted); } };
         ledgerBox = { id: threadId, bring: mounted.bring };
         void returnUnsent();
@@ -1044,6 +1058,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       setPlaceholder(value) { composer?.setPlaceholder?.(value); },
       recording() { return composer?.recording?.(); },
       cancelRecording() { return composer?.cancelRecording?.(); },
+      leaving() { return composer?.leaving?.(); },
       historyRendered(node) { composer?.historyRendered?.(node); } };
     activeComposer = control; return control;
   }
@@ -1055,6 +1070,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       factsShowEpoch++; factsAcceptedShow = null;
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
       boundary.select(id); lastShow = null; clearSummary(id);
+      finishedId = null; closedOnce = false;
       routeShow = null; placedFace = null; onItsWay = null; ledgerBox = null;
       if (!id) { session.deselect(); selectedReady = Promise.resolve(); listChanged(); return; }
       const epoch = refreshEpoch;
@@ -1175,4 +1191,4 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     return Promise.resolve(cleanup).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).finally(() => store.close());
   } };
 }
-module.exports = { mountThreadPanel };
+module.exports = { isFinishedThread, mountThreadPanel };
