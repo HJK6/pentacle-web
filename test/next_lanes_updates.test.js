@@ -191,7 +191,7 @@ test('a list shows its loading, failed and unavailable states in the phone words
   const visit = createUpdatesVisit(pending, null);
   drawUpdatesList(doc, body, visit);
   const loading = byId(body, 'updates-loading');
-  assert.deepEqual([loading.getAttribute('role'), loading.getAttribute('aria-label'), loading.getAttribute('aria-busy')], ['progressbar', 'Loading updates', 'true']);
+  assert.deepEqual([loading.getAttribute('role'), loading.getAttribute('aria-label'), loading.textContent], ['status', 'Loading updates', '']);
   answer({ type: 'work_lanes.updates.error', error_code: 'work_lanes_updates_invalid' }); await settle();
   assert.equal(visit.state, 'error');
   drawUpdatesList(doc, body, visit);
@@ -217,7 +217,7 @@ test('opening a list marks its scope through page one; unseen rows on every page
   assert.deepEqual(daemon.marks, [{ type: 'work_lanes.updates.seen', scope: 'all', through: 40 }]);
   assert.deepEqual(daemon.reads[0], { type: 'work_lanes.updates', limit: 30 });
   const more = byId(body, 'updates-more');
-  assert.deepEqual([more.getAttribute('role'), more.getAttribute('aria-label')], ['progressbar', 'Loading earlier updates']);
+  assert.deepEqual([more.getAttribute('role'), more.getAttribute('aria-label')], ['status', 'Loading earlier updates']);
   scrollTo(window, body, { top: 1000, height: 2400, view: 800 });
   await settle();
   assert.equal(daemon.reads.length, 1, 'far from the end nothing more is read');

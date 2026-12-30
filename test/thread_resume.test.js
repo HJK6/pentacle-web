@@ -40,11 +40,10 @@ test('Resume restores an unstarted intent for editing with zero transport; expli
   const view = await x.mount(); t.after(async () => { await view.dispose(); x.dom.window.close(); });
   const buttons = () => [...x.dom.window.document.querySelectorAll('button')];
   const card = x.dom.window.document.querySelector('.thread-recovery-card');
-  assert.equal(card.querySelector('.thread-recovery-copy b').textContent, 'Unsent draft');
-  assert.match(card.querySelector('.thread-recovery-copy').textContent, /Saved on this device/);
+  assert.equal(card.querySelector('.thread-recovery-copy b').textContent, 'Not delivered');
   buttons().find(item => item.textContent === 'Resume').click(); await flush(); await flush();
   assert.equal(x.frames.length, 0); assert.equal(x.dom.window.document.querySelector('[data-next-message]').value, intent.input);
-  assert.equal(card.querySelector('.thread-recovery-copy b').textContent, 'Draft restored');
+  assert.equal(card.querySelector('.thread-recovery-copy b').textContent, 'Not delivered');
   buttons().find(item => item.textContent === 'Send').click(); await flush(); await flush(); await flush();
   const appends = x.frames.filter(frame => frame.prefix.endsWith('.v1'));
   assert.equal(appends.length, 1); assert.equal(appends[0].payload.request_id, intent.request_id);

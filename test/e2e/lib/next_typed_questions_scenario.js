@@ -390,11 +390,12 @@ async function typedQuestionsDaemon(ctx, ownedIds, hooks) {
   await wait("document.querySelector('.nq-form')?.dataset.subkind === 'spend'", 'spend card drawn');
   report.ok('the daemon-delivered spend card shows its recommended answer selected', await session.eval("document.querySelector('.next-question-option.is-selected')?.textContent.includes('RECOMMENDED')"));
   await session.eval("window.__sawReceipt = ''; new MutationObserver(() => { const label = document.querySelector('.next-question-sent-label'); if (label) window.__sawReceipt = document.querySelector('.next-question-sent')?.textContent || 'sent'; }).observe(document.body, { subtree: true, childList: true }); true");
+  await session.click('.next-question-option[data-option-value="decline"]');
   await session.click('.next-question-send');
   await wait("window.__sawReceipt !== ''", 'spend answer receipt');
-  report.ok('the receipt shows what was sent', await session.eval("window.__sawReceipt.includes('Approve $14.93')"), await session.eval('window.__sawReceipt'));
+  report.ok('the receipt shows what was sent', await session.eval("window.__sawReceipt.includes('Don’t buy')"), await session.eval('window.__sawReceipt'));
   const answered = await session.eval(`window.cc.promptList({ open: false }).then(reply => reply.questions.find(question => question.question_id === ${JSON.stringify(asked.spend.question_id)}))`);
-  report.ok('prompt.list reads back the stored spend answer', answered?.state === 'answered' && JSON.stringify(answered.answer?.selections) === '["approve"]', { state: answered?.state, answer: answered?.answer });
+  report.ok('prompt.list reads back the stored spend answer', answered?.state === 'answered' && JSON.stringify(answered.answer?.selections) === '["decline"]', { state: answered?.state, answer: answered?.answer });
   await wait("document.querySelector('.nq-card-title')?.textContent === 'Questions' || !!document.querySelector('.nq-form[data-kind=\"action\"]')", 'the card moves on after the receipt');
   if (!await session.eval("!!document.querySelector('.nq-form[data-kind=\"action\"]')")) await session.click(rowFor(action));
   await wait("document.querySelector('.nq-form')?.dataset.kind === 'action' && !!document.querySelector('.nq-later')", 'action card with its Later row');
@@ -403,6 +404,28 @@ async function typedQuestionsDaemon(ctx, ownedIds, hooks) {
   const snoozed = await session.eval(`window.cc.promptList({ open: true }).then(reply => reply.questions.find(question => question.question_id === ${JSON.stringify(asked.action.question_id)}))`);
   const until = Date.parse(snoozed.snoozed_until);
   report.ok('prompt.list reads back snoozed_until for the Later chip and no answer', until > Date.now() + 50 * 60000 && until < Date.now() + 70 * 60000 && !snoozed.answer, { snoozed_until: snoozed.snoozed_until });
+  const { openLinkedChat } = require('./next_linked_chat');
+  // Earlier scenarios can leave other completed questions in this producer's chat.
+  const key = JSON.stringify([H.PRODUCER, asked.spend.notification_id, asked.spend.question_id]);
+  const saved = `.chat-card:not([hidden]) .thread-inner .nq-completed[data-disclosure-key='${key}']`;
+  const card = `document.querySelector(${JSON.stringify(saved)})`;
+  for (const phase of ['confirmed', 'reloaded']) {
+    if (phase === 'reloaded') {
+      await session.send('Page.reload');
+      await wait('!!window.PentacleChatStore && !!window.__fixtureOpenLinkedChat', 'chat restarted');
+    }
+    await openLinkedChat(session, H.PRODUCER);
+    await wait(`document.querySelectorAll(${JSON.stringify(saved)}).length === 1`, phase + ' answer in chat');
+    report.ok(phase + ' answer starts collapsed with the saved label', await session.eval(
+      `!${card}.open && ${card}.querySelector('summary').textContent.includes('Don’t buy')`));
+    await session.click(saved + ' summary');
+    report.ok(phase + ' answer keeps the recommendation separate from the choice', await session.eval(
+      `${card}.querySelector(':scope > div .is-selected').textContent.includes('Don’t buy')
+        && ${card}.querySelector(':scope > div .nq-rec').parentElement.textContent.includes('Approve')
+        && !${card}.querySelector(':is(input,textarea,.next-question-send)')`));
+    await session.eval(`${card}.scrollIntoView({block: "center"}); true`);
+    await session.screenshot(path.join(report.dir, 'completed-' + phase + '.png'));
+  }
 }
 
 module.exports.typedQuestionsDaemon = typedQuestionsDaemon;

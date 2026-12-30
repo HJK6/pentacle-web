@@ -252,7 +252,7 @@ test('the session list stops being current before a card ends its terminal at a 
   s.drop(); await turns();
   assert.equal(ended, 1);
   assert.equal(s.$('[data-pane=chat]').hidden, false, 'the card stays');
-  assert.match(s.terminal('chat').textContent, /^Connection lost\./);
+  assert.match(s.terminal('chat').innerHTML, /next-ring/);
 });
 
 test('a card takes its terminal up again before the page reads the snapshot at a reconnect', async t => {
@@ -274,7 +274,7 @@ test('a terminal says the connection is lost and opens again once when it is bac
   assert.deepEqual(s.opened, ['a', 'b']);
   for (const count of [4, 6]) {
     s.drop(); await turns();
-    assert.match(s.terminal('chat').textContent, /^Connection lost\./);
+    assert.match(s.terminal('chat').innerHTML, /next-ring/);
     assert.deepEqual(s.host(), []);
     s.restore(); await turns();
     assert.equal(s.opened.length, count, 'each terminal is opened once per drop');
@@ -290,7 +290,7 @@ test('a second drop before the terminal is back leaves one terminal, not an erro
   await flush(); s.choose('a'); s.press('chat', 'Terminal'); await turns();
   s.drop(); s.hold(true); s.restore(); await turns();
   s.drop(); s.hold(false); await turns();
-  assert.match(s.terminal('chat').textContent, /^Connection lost\./);
+  assert.match(s.terminal('chat').innerHTML, /next-ring/);
   s.restore(); await turns();
   assert.deepEqual([s.opened, s.host()], [['a', 'a'], [[0, 'a']]]);
   s.onData(0, 'alive');
@@ -379,9 +379,9 @@ for (const order of ['before', 'after']) test(`a drop while the terminal code lo
   await flush(); s.choose('a'); s.press('chat', 'Terminal'); await turns();
   assert.equal(loads.length, 1);
   s.drop(); await turns();
-  assert.match(s.terminal('chat').textContent, /^Connection lost\./);
+  assert.match(s.terminal('chat').innerHTML, /next-ring/);
   if (order === 'before') { loads.forEach(done => done()); await turns(); }
-  assert.match(s.terminal('chat').textContent, /^Connection lost\./, 'the code that arrives meanwhile opens nothing');
+  assert.match(s.terminal('chat').innerHTML, /next-ring/, 'the code that arrives meanwhile opens nothing');
   s.restore(); await turns();
   loads.forEach(done => done()); await turns();
   assert.deepEqual([s.opened, s.host()], [['a'], [[0, 'a']]]);
@@ -557,7 +557,7 @@ test('an earlier-messages request from before a chat switch cannot move the pane
   pending[0]({ ok: true, received: 500, nextBeforeDaemonSeq: 400 });
   await flush(); await flush();
   assert.equal(shown, 120, 'the old request does not reveal rows in the new pane');
-  assert.match(s.$('[data-pane=chat] .thread-inner').textContent, /Loading earlier messages/, 'the new request still shows its loading line');
+  assert.ok(s.$('[data-pane=chat] .thread-inner [aria-label="Loading earlier messages"] .next-ring'), 'the new request still shows its ring');
   pending[1]({ ok: true, received: 500, nextBeforeDaemonSeq: 400 });
   await flush(); await flush();
   assert.equal(shown, 168, 'the request the reader is waiting on reveals 48 more');
@@ -694,7 +694,7 @@ test('a reader who moved up keeps their place through a hidden card and a chat s
   scroll(300); show('c');
   s.unread.add('fixture:a');
   show('a');
-  assert.match(s.$('[data-pane=chat] .thread-inner').textContent, /Loading messages/);
+  assert.ok(s.$('[data-pane=chat] .thread-inner [aria-label^="Loading messages"] .next-ring'));
   s.unread.delete('fixture:a'); s.update();
   assert.equal(thread.scrollTop, 300, 'the saved place waits for the messages it belongs to');
 
@@ -1309,8 +1309,8 @@ test('real bridge mismatch reaches open and late tabs and clears after compatibl
   };
   const first = tab(); await flush();
   for (const [version, copy] of [
-    [3, 'Your daemon requires a newer version of Pentacle Web. Update Pentacle Web.'],
-    [1, 'Pentacle Web requires a newer version of your daemon. Update the daemon.'],
+    [3, 'Update Pentacle'],
+    [1, 'Update Pentacle'],
   ]) {
     let socket = Socket.instances.at(-1); socket.emit('open');
     socket.emit('message', JSON.stringify({type:'welcome', min_protocol_version:version, max_protocol_version:version}));
@@ -1926,12 +1926,12 @@ test('the open Home archive can retry a rejected continuation without losing the
   const dialog = shell.$('.assistant-earlier-history');
   const control = pattern => [...dialog.querySelectorAll('button')].find(b =>
     !b.hidden && !b.disabled && pattern.test(b.textContent));
-  control(/Load earlier messages/).click();
+  control(/Show earlier messages/).click();
   await flush();
   assert.deepEqual(calls[1][2], anchor);
   assert.ok(dialog.open && dialog.isConnected);
   assert.doesNotMatch(dialog.textContent, /Wrong side of cursor/);
-  const retry = control(/retry/i);
+  const retry = control(/try again/i);
   assert.ok(retry, 'rejected archive page must offer a retry without closing');
   assert.ok(dialog.textContent.includes(row.text));
   retry.click();
@@ -1941,7 +1941,7 @@ test('the open Home archive can retry a rejected continuation without losing the
   assert.equal(shell.$('.assistant-earlier-history'), dialog);
   assert.ok(dialog.textContent.includes(row.text));
   assert.match(dialog.textContent, /Older archive message/);
-  assert.equal(control(/retry|Load earlier messages/i), undefined);
+  assert.equal(control(/try again|Show earlier messages/i), undefined);
 });
 
 test('the earlier ledger reader removes live overlap and clears on daemon disconnect', async t => {
@@ -2884,7 +2884,7 @@ test('Threads popover immediately reprojects lane titles from authorized shell i
   s.frame({ type: 'work_lanes.inventory', ...inventory('Renamed') });
   assert.deepEqual(headings(), ['Renamed', 'Original']);
   s.frame({ connected: true, state_version: 2 });
-  assert.deepEqual(headings(), ['Lane unavailable', 'Lane unavailable']);
+  assert.deepEqual(headings(), ['', '']);
   assert.deepEqual(reads, ['open_attention']);
 });
 
@@ -3278,7 +3278,7 @@ test('a document picked in the chat of an agent stays there when its thread take
   await page.open();
   const said = () => page.box().closest('.card').querySelector('.next-composer-error').textContent;
   assert.deepEqual([page.box().value, chips()], ['Written to the agent', []]);
-  assert.equal(said(), 'plan.pdf was not moved. A thread takes pictures only.');
+  assert.equal(said(), 'plan.pdf was not moved');
   assert.doesNotMatch(input().accept, /\.pdf/, 'the thread offers pictures only');
   await page.write('Written to the agent, and more');
   assert.match(said(), /^plan\.pdf was not moved/, 'typing does not take the line away');
@@ -3308,7 +3308,7 @@ test('a document of a former agent whose chat is closed is named in the thread a
   world.change('complete'); world.authors = [binding.stream_id]; page.rows.splice(1, 1); page.inventory();
   await page.open();
   assert.deepEqual([page.box().value, card().querySelectorAll('.next-composer-attachment-name').length], ['Written to the agent', 0]);
-  assert.equal(said(), 'plan.pdf, parts.csv were not moved. A thread takes pictures only.');
+  assert.equal(said(), 'plan.pdf, parts.csv were not moved');
   await page.leave(); await page.open();
   assert.match(said(), /were not moved/, 'closing the thread does not take the line away');
   sendKey();
@@ -3349,7 +3349,7 @@ async function agentChat(world, receipt = async () => ({ ok: true, found: false,
   return { ...page, uploads, asked, sends, sent: () => page.calls.filter(([name]) => name === 'send') };
 }
 
-for (const [name, again] of [['parts.csv', 'parts.csv was not sent. Please attach it again.'], ['photo.png', 'photo.png was not sent. Please attach it again.']]) {
+for (const [name, again] of [['parts.csv', 'parts.csv was not sent'], ['photo.png', 'photo.png was not sent']]) {
   test(`a reload while ${name} is going up brings the words back and names the file`, async t => {
     const world = draftBrowser(t);
     let page = await agentChat(world);
@@ -3418,7 +3418,7 @@ test('after a failed upload the words stay saved as they are changed, and an emp
   await eventually(() => saidIn(page) === 'Upload interrupted.');
   await page.write('See this table');
   page = await agentChat(world);
-  assert.deepEqual([page.box().value, saidIn(page)], ['See this table', 'parts.csv was not sent. Please attach it again.']);
+  assert.deepEqual([page.box().value, saidIn(page)], ['See this table', 'parts.csv was not sent']);
   await page.write('');
   assert.equal(saidIn(page), '');
   page = await agentChat(world);
@@ -3432,7 +3432,7 @@ test('when the daemon does not say whether a file arrived, the box says so after
   await eventually(() => page.uploads.length); page.uploads[0].done();
   await eventually(() => page.sent().length); await page.settle();
   page = await agentChat(world, async () => { throw new Error('timeout'); });
-  const line = 'parts.csv may have been sent. Look in the chat before you send it again.';
+  const line = 'parts.csv may have been sent';
   assert.deepEqual([page.box().value, saidIn(page)], ['See this', line]);
   page = await agentChat(world, () => assert.fail('asked twice'));
   assert.deepEqual([page.box().value, saidIn(page)], ['See this', line]);
@@ -3442,7 +3442,7 @@ test('when the daemon does not say whether a file arrived, the box says so after
 
 for (const words of ['See this', ''])
   test(`an interrupted send ${words ? 'with' : 'without'} words stays with its chat and never shows in the thread`, async t => {
-    const world = draftBrowser(t), line = 'parts.csv was not sent. Please attach it again.';
+    const world = draftBrowser(t), line = 'parts.csv was not sent';
     let page = await agentChat(world);
     await filePick(page, ['parts.csv']); if (words) await page.write(words); pressSend(page);
     await eventually(() => page.uploads.length); await page.settle();
@@ -3479,7 +3479,7 @@ for (const name of ['two.csv', 'two.png', ''])
     pressSend(page); await page.settle();
     if (name) { await eventually(() => page.uploads.length === 2); await page.settle(); } else assert.equal(page.sent().length, 3);
     page = await agentChat(world);
-    assert.deepEqual([page.box().value, saidIn(page)], name ? ['Second', `${name} was not sent. Please attach it again.`] : ['', '']);
+    assert.deepEqual([page.box().value, saidIn(page)], name ? ['Second', `${name} was not sent`] : ['', '']);
   });
 
 test('a message that failed, stays unclear or waits in the queue of a working agent does not hold the next one back', async t => {
@@ -3525,12 +3525,12 @@ test('a page that is sending keeps its message from another page of the same bro
   assert.deepEqual([other.box().value, saidIn(other), other.asked.length], ['', '', 0]);
   page.uploads[0].reject(new Error('Upload interrupted.'));
   await eventually(() => locks.size === 0);
-  assert.deepEqual([other.box().value, saidIn(other)], ['See this', 'parts.csv was not sent. Please attach it again.']);
+  assert.deepEqual([other.box().value, saidIn(other)], ['See this', 'parts.csv was not sent']);
 });
 
 for (const end of ['sent', 'emptied'])
   test(`the line about a document left behind survives a reload and a change of agent until the draft is ${end}`, async t => {
-    const world = draftBrowser(t), line = 'plan.pdf was not moved. A thread takes pictures only.';
+    const world = draftBrowser(t), line = 'plan.pdf was not moved';
     let page = await agentChat(world);
     await filePick(page, ['plan.pdf']); await page.write('Read the plan'); await page.leave();
     await page.open();
@@ -3560,7 +3560,7 @@ for (const face of ['chat', 'thread']) for (const words of ['See this', ''])
     await page.open(); await filePick(page, ['photo.png']); if (words) await page.write(words); pressSend(page);
     await eventually(() => uploads); await page.settle();
     page = world.page(); await page.open();
-    assert.deepEqual([page.box().value, saidIn(page)], [words, 'photo.png was not sent. Please attach it again.']);
+    assert.deepEqual([page.box().value, saidIn(page)], [words, 'photo.png was not sent']);
   });
 
 test('another account neither sees nor takes the words of a thread or its agent', async t => {
@@ -3599,7 +3599,7 @@ for (const refused of [false, true])
     world.change('starting'); await page.open();
     assert.equal(page.box().value, '');
     await page.write('Next words');
-    if (refused) sends[0].onRefused(new Error('The thread’s agent changed.')); else sends[0].onAdmitted();
+    if (refused) sends[0].onRefused(new Error('Not sent')); else sends[0].onAdmitted();
     await page.settle();
     assert.equal(page.box().value, refused ? 'Next words\nSend me once' : 'Next words');
     const after = world.page(); await after.open();
@@ -3783,6 +3783,14 @@ for (const heldReader of [false,true]) test(heldReader ? 'QA held reader revocat
       requestStreamEvents:async args=>{
         historyCalls.push(args);
         if(args.streamId!==stream) return {ok:true,complete:true,received:0,stream_id:args.streamId,exhausted:true};
+        // A label refresh reads the requested evidence only. It never inserts
+        // older ordinary rows into the held reading window.
+        if (args.originsOnly) {
+          const rows = changed ? correction.events : [...older.events,...latestEvents];
+          const originEvents = rows.filter(row => row.daemon_seq < args.beforeDaemonSeq).slice(-args.limit);
+          return {ok:true,complete:true,stream_id:stream,exhausted:originEvents.length<args.limit,
+            nextBeforeDaemonSeq:originEvents[0]?.daemon_seq, originEvents};
+        }
         const events=args.beforeDaemonSeq?older.events:changed?correction.events:latestEvents;
         model=core.applyFetchedStreamEvents(model,events.map(strip),{requestedStreamId:stream});
         return {ok:true,complete:true,received:events.length,stream_id:stream,exhausted:events.length<64,
@@ -3956,7 +3964,7 @@ test('a registered Chat send re-reads the exact binding before dispatch and keep
   assert.ok(reads, 'Send made a fresh contextual read');
   assert.equal(s.calls.filter(call => call[0] === 'send').length, 0);
   assert.equal(input.value, 'addressed to this thread');
-  assert.match(s.$('.chat-card:not([hidden]) .next-composer-error').textContent, /thread’s agent changed/);
+  assert.match(s.$('.chat-card:not([hidden]) .next-composer-error').textContent, /Not sent/);
 });
 
 // One shell with every place a message can be written. The routes share the
@@ -4138,17 +4146,14 @@ test('Home, an agent, saved, registered and new threads share one mounted compos
 test('a changed or unverified thread agent sends nothing and keeps the draft in every registered composer', async t => {
   const s = await composerShell(t); await s.settle();
   const next = { stream_id: 'fixture:c', generation: 'generation-c' };
-  const refusals = {
-    'The thread’s agent changed.': shown => ({ ...shown, chat: next, lead: next }),
-    'Couldn’t verify the thread’s agent. Your draft is saved.': () => { throw new Error('Thread unavailable'); },
-  };
+  const refusals = [shown => ({ ...shown, chat: next, lead: next }), () => { throw new Error('Thread unavailable'); }];
   for (const name of ['registered thread', 'created thread', 'registered thread from Home']) {
     const route = s.routes[name], pane = () => s.$(route.pane), box = () => pane().querySelector('[data-next-message]');
     await route.open(); await s.settle();
     box().value = 'for this agent only'; box().dispatchEvent(new s.window.Event('input', { bubbles: true }));
-    for (const [sentence, show] of Object.entries(refusals)) {
+    for (const show of refusals) {
       s.wire.show = show; pane().querySelector('[data-next-send]').click(); await s.settle(4); s.wire.show = null;
-      assert.equal(pane().querySelector('.next-composer-error:not([hidden])')?.textContent, sentence, name);
+      assert.equal(pane().querySelector('.next-composer-error:not([hidden])')?.textContent, 'Not sent', name);
       assert.equal(box().value, 'for this agent only', name); assert.equal(s.writes.length, 0, name);
     }
     await route.leave(); await route.open(); await s.settle();
@@ -4657,7 +4662,7 @@ test('the bound Chat draws a saved decision after its source message and opens t
   await s.select();
   const line = await eventually(() => s.canvas().querySelector('.thread-event-line'));
   assert.equal(line.querySelector('small').textContent, 'Decision');
-  assert.equal(line.querySelector('.thread-event-number').textContent, 'P4');
+  assert.doesNotMatch(line.textContent, /P4/);
   assert.match(line.previousElementSibling.textContent, /Use one shared tempo for the whole set/);
   assert.equal(line.querySelector('.thread-event-words').textContent, said.text);
   assert.equal(line.getAttribute('data-hue'), 'cyan', "the thread's lane colour reaches the line in the bound Chat");
@@ -4688,7 +4693,7 @@ for (const bound of [true, false]) {
   });
 }
 
-for (const path of ['live', 'history', 'reconnect', 'incomplete refresh', 'origin timeout', 'socket recovery', 'scoped withdrawal']) {
+for (const path of ['live', 'history', 'reconnect', 'incomplete refresh', 'origin timeout', 'socket recovery', 'scoped withdrawal', 'visible label changes']) {
   test('Home publication label on every mounted paint during ' + path, async t => {
     const bundle = require('esbuild').buildSync({
       entryPoints:[require.resolve('../renderer/src/chat_store_controller.ts')],
@@ -4789,6 +4794,41 @@ for (const path of ['live', 'history', 'reconnect', 'incomplete refresh', 'origi
       await eventually(() => !inner.querySelector('[data-assistant-thread-open]'));
       assert.equal(store.selectSessionDetail(stream).transcriptItems.some(item => item.threadOrigin), false);
     }
+    if (path === 'visible label changes') {
+      const { setHidden } = require('./helpers/fake_microphone');
+      const labelReads = [], start = requests.length;
+      const notify = detail => shell.frame({type:'assistant.thread_origins.changed',stream_id:stream,...detail});
+      let canReply = true, name = 'Updated plan';
+      client._capabilities = {thread_labels_v1:true};
+      client.sendCommand = async frame => {
+        labelReads.push(frame.rows);
+        return {type:'thread_ledger.labels.read.ok',threads:{[id]:{title:name,can_reply:canReply,state:'open'}},
+          rows:{11:{message_id:event.message_id,thread_origin:{direction:'from',thread_id:id,handover:true}}}};
+      };
+      browse.resolve(threadWire.list);
+      shell.window.cc.threadShow = async () => ({...threadWire.show,append_target:null,append_protocol:undefined,
+        read_reply_route:canReply ? {kind:'record'} : null});
+      notify({refresh_only:true,list_only:true});
+      await flush();
+      assert.deepEqual(labelReads, []);
+      setHidden(inner.ownerDocument, true);
+      notify({affected_seqs:[11]});
+      assert.equal(inner.querySelector('[data-assistant-thread-open]'), null);
+      await flush();
+      assert.deepEqual(labelReads, []);
+      setHidden(inner.ownerDocument, false);
+      await eventually(() => inner.querySelector('[data-assistant-thread-open]')?.title === name);
+      await eventually(() => inner.querySelector('[data-assistant-thread-reply]'));
+      canReply = false;
+      name = 'Read only plan';
+      notify({refresh_only:true});
+      assert.equal(inner.querySelector('[data-assistant-thread-reply]'), null);
+      await eventually(() => inner.querySelector('[data-assistant-thread-open]')?.title === name);
+      await flush();
+      assert.equal(inner.querySelector('[data-assistant-thread-reply]'), null);
+      assert.deepEqual(labelReads.map(rows => [...rows]), [[11],[11]]);
+      assert.equal(requests.length, start);
+    }
     if (path === 'scoped withdrawal') {
       const other = 'thr-' + 'd'.repeat(32);
       for (const [seq, key] of [[12,id],[13,other]]) {
@@ -4832,7 +4872,7 @@ test('Home publication stays named during refresh and renames once before a real
       threadList:()=>browse.promise,
       threadShow:()=>show.promise,
       requestStreamEvents:async args=>({ok:true,complete:true,stream_id:args.streamId,received:1,exhausted:true,
-        originEvents:allowed?[{threadOrigin:{direction:'from',threadId:id,title}}]:[]}),
+        originEvents:allowed?[{daemon_seq:11,threadOrigin:{direction:'from',threadId:id,title}}]:[]}),
     });
   });
   const button = () => s.$('[data-assistant-thread-open]');

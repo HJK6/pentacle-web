@@ -397,9 +397,10 @@ async function refreshJourney(ctx) {
   ` });
   try {
     await open(ctx, design);
-    await wait(ctx, 'document.querySelector(".design-empty")?.textContent.includes("Design did not load")', 'failed first load');
+    const retry = '.design-empty button[title="Try again"]:enabled';
+    await wait(ctx, `document.querySelector('${retry}')?.textContent === 'Try again'`, 'failed first load offers retry');
     await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: init.identifier });
-    await click(ctx, '[title="Try again"]');
+    await click(ctx, retry);
     await homeReady(ctx);
     const newer = await stageFixture(scratch, { generation: 'b', additional: false });
     await wait(ctx, `!!document.querySelector('.design-tile[title="Delivery update"] .design-unread')`, 'new design appears on Home', 15000);
@@ -830,8 +831,8 @@ async function designLinkJourney(ctx) {
   const missingScreen = pin(design + route + '/missing-screen', revision);
   await click(ctx, linkSelector(missingScreen));
   await atPath(ctx, missingScreen);
-  await wait(ctx, 'document.querySelector(".design-home").textContent.includes("requested board or screen is unavailable")', 'missing saved screen');
-  // The unavailable text draws before the catalog arrives; the current-board button needs the catalog.
+  await wait(ctx, 'document.querySelector(".design-home").textContent.includes("Not available any more")', 'missing saved screen');
+  // The text draws before the catalog arrives; the current-board button needs the catalog.
   await wait(ctx, '!!document.querySelector(".design-current-board")', 'current board button');
   await check(ctx, 'current fallback names the board', 'document.querySelector(".design-current-board").textContent === "Open current board: Delivery board"');
   await click(ctx, '.design-current-board');
@@ -841,9 +842,9 @@ async function designLinkJourney(ctx) {
   const missingBoard = pin(design + '/' + project + '/missing-board', revision);
   await click(ctx, linkSelector(missingBoard));
   await atPath(ctx, missingBoard);
-  await wait(ctx, 'document.querySelector(".design-home").textContent.includes("requested board or screen is unavailable")', 'missing saved board');
+  await wait(ctx, 'document.querySelector(".design-home").textContent.includes("Not available any more")', 'missing saved board');
   await check(ctx, 'a missing saved board retains its unavailable address',
-    'document.querySelector(".design-home").textContent.includes("requested board or screen is unavailable") && !document.querySelector(".design-grid")');
+    'document.querySelector(".design-home").textContent.includes("Not available any more") && !document.querySelector(".design-grid")');
   await click(ctx, '.design-card [aria-label="Close"]');
   await click(ctx, linkSelector(design));
   await atPath(ctx, design);
@@ -857,7 +858,7 @@ async function designLinkJourney(ctx) {
     document.querySelector('${phonePreview} img').naturalWidth > 0`, 'attached PNG fallback');
   await click(ctx, phonePreview);
   await atPath(ctx, pinnedPhone);
-  await wait(ctx, 'document.querySelector(".design-home").textContent.includes("revision is no longer available")', 'missing saved phone revision');
+  await wait(ctx, 'document.querySelector(".design-home").textContent.includes("Not available any more")', 'missing saved phone revision');
   await wait(ctx, '!!document.querySelector(".design-current-board")', 'current board button on the phone revision');
   await check(ctx, 'the unavailable phone revision names its current board', 'document.querySelector(".design-current-board").textContent === "Open current board: Phone orders"');
   await click(ctx, '.design-current-board');

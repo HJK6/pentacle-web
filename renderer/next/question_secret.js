@@ -138,7 +138,10 @@ function mountSecret(api, form, item, card) {
         void api.send(item, true);
       });
       const saveButton = button('', 'next-question-send nq-primary nq-secret-save', save);
-      saveButton.append(icon(doc, 'lock', 13, 2.4), make(doc, 'span', '', null, entry.saving ? 'Saving…' : 'Save'));
+      if (entry.saving) {
+        saveButton.setAttribute('aria-label', 'Saving…');
+        make(doc, 'i', 'next-ring', saveButton).setAttribute('aria-hidden', 'true');
+      } else saveButton.append(icon(doc, 'lock', 13, 2.4), make(doc, 'span', '', null, 'Save'));
       return saveButton;
     },
     footerKey: () => (entry.saving ? 'saving' : 'idle'),

@@ -28,8 +28,8 @@ test('the browser classifies the daemon welcome through the live host bridge', a
     });
   });
   for (const [min, max, error, notice] of [
-    [3, 3, 'app_too_old', 'Update Pentacle Web.'],
-    [1, 1, 'daemon_too_old', 'Update the daemon.'],
+    [3, 3, 'app_too_old', 'Update Pentacle'],
+    [1, 1, 'daemon_too_old', 'Update Pentacle'],
     [2, undefined, 'operator_auth_v2_required', ''],
     [undefined, undefined, null, ''],
     [2, 3, null, ''],
@@ -53,8 +53,7 @@ test('the browser classifies the daemon welcome through the live host bridge', a
         const banner = page.locator('.version-notice');
         await banner.waitFor({ state: notice ? 'visible' : 'hidden', timeout: 3000 });
         const copy = await banner.textContent();
-        if (notice) assert.ok(copy.endsWith(notice), copy);
-        else assert.equal(copy, '');
+        assert.equal(copy, notice);
         assert.equal(await banner.isVisible(), Boolean(notice));
         assert.equal(hellos, error ? 0 : 1);
       } finally { await page.close(); }

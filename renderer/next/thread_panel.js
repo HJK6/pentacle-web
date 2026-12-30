@@ -60,7 +60,7 @@ function exactThreadQuestion(reply, requestId, threadId, candidate) {
     ? question : null;
 }
 
-async function mountThreadPanel(host, { cc, boundary, questionController, reviewAttempts = new Map(), archives, threadDrafts, replaceView, env = host.ownerDocument.defaultView,
+async function mountThreadPanel(host, { cc, boundary, questionController, resolvedQuestions, reviewAttempts = new Map(), archives, threadDrafts, replaceView, env = host.ownerDocument.defaultView,
   leadChange = () => ({ name: 'A new agent' }),
   icons, initialThreadId, switchFrom, onFullScreen, onNavigate, onBinding, onFiling, onRevoke, onSummary, onQuestion, jumpNativeSource, onSwitch, attachTranscriptScroll, onClose = () => {}, onScopeLost = () => {}, openStore = openThreadIndexedStore, filingsFor, browseStateFor,
   getInventory = () => ({}), subscribeInventory = () => () => {}, recorderOptions, addressedRoute, addressedVoice, addressedScope, addressedConversation, onDelivery, onDeliveryStates = () => {}, cacheFor, ownsCache, readList, markLinks = () => {} } = {}) {
@@ -685,7 +685,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       if (!disposed) view.open(receipt.id);
       return { ok: true };
     } catch {
-      return { ok: false, error: 'Thread start unconfirmed. Retry with the same selection.' };
+      return { ok: false, error: 'Try again.' };
     }
   }
   const opening = threadOpeningView({ doc: host.ownerDocument, env, cc, media, namespace, recorderOptions,
@@ -858,7 +858,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       if (state.denied) {
         if (addressedDelivery) { addressedDelivery.replaceChildren(); addressedDelivery.hidden = true; }
         void activeComposer?.dispose();
-        host.textContent = 'Thread unavailable. Your draft is saved.';
+        host.textContent = 'Thread unavailable';
       } else if (addressedDelivery) {
         renderLedgerDelivery(addressedDelivery, state.history, sends, state.latestAccepted);
         images.hydrate(addressedDelivery);
@@ -885,12 +885,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
         ? modelAndEffort(replaceView?.agent?.(shownLead(lastShow))) : '',
       ...summaryModel(state), hue: markHue, combined,
       title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error ? 'Thread unavailable' : row.title),
-      linkedFrom: state.context && lastShow?.linked_from,
       history: native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
       historyError: !!state.error && !combined, historyWaiting: !state.started && !state.error && !state.denied,
       historyRevoked: state.denied, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
-    }), { filingOnly, waiting: state.listWaiting });
+    }), { filingOnly, waiting: state.listWaiting, denied: state.listDenied });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
   }
   const browseCache = cacheFor?.(initial);
@@ -923,7 +922,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
       if (started) return;
       if (closed || disposed || boundary.current().threadId !== threadId) return;
       if (native || (addressedRoute && (selectionLocked || !lastShow))) {
-        if (addressedRoute) hostNode.textContent = 'Thread unavailable. Your draft is saved.';
+        if (addressedRoute) hostNode.textContent = 'Thread unavailable';
         else hostNode.hidden = true;
         return;
       }
@@ -1064,7 +1063,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, review
   }
   view = mountThreads(host, { summaryActions, replaceView: replaceView && { ...replaceView, media, recorderOptions }, questionController, browseState: browseStateFor?.(initial), icons, switchFrom, onFullScreen, onNavigate, onSwitch, attachTranscriptScroll, onClose, opening: opening.node, conversation: {
       actions: { historyRendered(node) { activeComposer?.historyRendered(node); } },
-      extras: { paintMedia(node, entries) {
+      extras: { resolvedQuestions, paintMedia(node, entries) {
         hydrateDesignPreviews(node, fetchBlob);
         images.hydrate(node);
         node.ownerDocument.defaultView?.PentacleChatView?.hydrateVideoAttachments(node);

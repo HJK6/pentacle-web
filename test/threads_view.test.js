@@ -34,7 +34,6 @@ test('opens only the selected thread and keeps unsent drafts with that thread', 
   find(root, n => n.getAttribute('aria-label') === 'Switch thread').click();
   find(root, n => n.getAttribute('aria-label') === 'Open First thread').click();
   draft = find(root, n => n.tagName === 'TEXTAREA'); assert.equal(draft.value, 'private draft');
-  assert.ok(text(root, 'Sending is unavailable.'));
   assert.equal(root.querySelector('[data-next-send]').hidden, true);
   assert.equal(root.querySelector('[data-next-send]').disabled, true);
 });
@@ -80,12 +79,12 @@ test('By lane keeps equal labels separate by identity and keeps Recent independe
   view.update([
     { ...fixtures[0], lane: 'No lane', laneGroupKey: 'lane:actual', waiting: false, updatedAt: 1 },
     { ...fixtures[1], lane: 'No lane', laneGroupKey: 'none', waiting: true, updatedAt: 0 },
-    { id: 'three', title: 'Unknown A', lane: 'Lane unavailable', laneGroupKey: 'lane:a' },
-    { id: 'four', title: 'Unknown B', lane: 'Lane unavailable', laneGroupKey: 'lane:b' },
+    { id: 'three', title: 'Unknown A', lane: '', laneGroupKey: 'lane:a' },
+    { id: 'four', title: 'Unknown B', lane: '', laneGroupKey: 'lane:b' },
   ]);
   text(root, 'Lanes').click();
   assert.deepEqual(all(root, n => n.className === 'threads-group-name').map(n => n.textContent),
-    ['No lane', 'No lane', 'Lane unavailable', 'Lane unavailable']);
+    ['No lane', 'No lane', '', '']);
   text(root, 'Recent').click();
   assert.equal(all(root, n => n.className === 'threads-group').length, 0);
   assert.deepEqual(all(root, n => n.className === 'threads-row').map(n => n.getAttribute('aria-label')),
@@ -139,7 +138,7 @@ test('Recent first, true waiting sections, separate stable lane expansions and o
   tab('Lanes').click();
   const groups = [...root.querySelectorAll('.threads-group')];
   assert.equal(groups.length, 4);
-  assert.deepEqual(groups.map(el => el.querySelector('.threads-group-name').textContent), ['Twin lane', 'Twin lane', 'No lane', 'Lane unavailable']);
+  assert.deepEqual(groups.map(el => el.querySelector('.threads-group-name').textContent), ['Twin lane', 'Twin lane', 'No lane', '']);
   assert.match(groups[0].textContent, /1 needs you.*2/);
   assert.doesNotMatch(groups[2].textContent, /0 needs you/);
   const second = groups[1];

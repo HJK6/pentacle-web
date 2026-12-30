@@ -4,7 +4,7 @@
 const { createThreadRecordRecovery } = require('./thread_record_recovery');
 const { threadMedia, closedDecision } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
 const { mountDeliveryRow, mountDeliveryWorking } = require('./delivery_controls');
-const { ALREADY_SENDING, DRAFT_CHANGED } = require('./draft_claim');
+const { ALREADY_SENDING, DRAFT_CHANGED, NOT_SENT } = require('./draft_claim');
 const { createDraftPictures } = require('./draft_records');
 
 async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, actions, makeIntent, getShow, isCurrent, isCurrentRead = isCurrent,
@@ -52,7 +52,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     button.disabled = true;
     try { await records.act(button.dataset.optimisticId, button.matches('.slot-chat-send-discard')); }
     catch {
-      if (readable()) { intentError = 'Could not remove the unsent message.'; announce(); }
+      if (readable()) { intentError = ''; announce(); }
     } finally { button.disabled = false; }
   };
   transcript?.addEventListener('click', sendAction);
@@ -91,11 +91,11 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       let mode = unstarted ? 'resume' : 'check', proof = null;
       function setState(state, unresolved = false) {
         const labels = {
-          unstarted: ['Unsent draft', 'Saved on this device'], resumed: ['Draft restored', 'Unsent'],
-          pending: ['Pending', 'Delivery unknown'], admitted: ['Pending', 'Waiting for delivery'],
-          delivered: ['Delivered', 'Waiting for a reply'], not_delivered: ['Not delivered', `Original message · ${thread.title}`],
-          refused_stale_lead: ['Refused', 'Request declined'], failed_after_delivery: ['Failed after delivery', 'No reply received'],
-          answered: ['Settled', 'Reply received'],
+          unstarted: ['Not delivered', ''], resumed: ['Not delivered', ''],
+          pending: ['Sending', ''], admitted: ['Sending', ''],
+          delivered: ['Sent', ''], not_delivered: ['Not delivered', ''],
+          refused_stale_lead: ['Not delivered', ''], failed_after_delivery: ['Failed after delivery', 'No reply received'],
+          answered: ['Sent', ''],
         };
         const pair = labels[unresolved ? 'pending' : state] || labels.pending;
         mode = state === 'unstarted' ? 'resume' : state === 'not_delivered' && !unresolved && proof && !hasSuccessor.has(item.intent.request_id)
@@ -139,7 +139,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         if (mode === 'check') { void checkStatus(); return; }
         if (mode === 'retry') { void retryNow(); return; }
         if (mode !== 'resume' || !readable()) return;
-        if (input.value) { intentError = 'A newer draft is already open.'; announce(); return; }
+        if (input.value) { intentError = ''; announce(); return; }
         resumedIntent = item.intent; composer.setText(item.intent.input); draftVersion++; attemptedVersion = -1;
         intentError = ''; setState('resumed'); update();
       });
@@ -172,7 +172,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
       if (readable() && result.state === 'answered') onReply(intent.request_id);
       else if (readable() && result.state === 'saved') onSaved();
     } catch (_) {
-      if (readable()) { intentError = 'Could not retry. Check the thread and try again.'; announce(); }
+      if (readable()) { intentError = ''; announce(); }
     }
     finally {
       release(); sending = false;
@@ -215,7 +215,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
             || leadChange()?.text !== transition.text) return;
           composer.setText(transition.text); changed(); transition.restored?.(); restore.remove(); input.focus();
         } catch (_) {
-          if (readable()) { intentError = 'Could not restore draft. Reopen the thread.'; announce(); }
+          if (readable()) { intentError = ''; announce(); }
         } finally { restoring = false; release?.(); if (readable()) update(); }
       };
     }
@@ -336,8 +336,8 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
         void records?.reload().catch(() => {});
         onSaved();
       } else if (readable() && !committed) {
-        if (persisting) intentError = 'Could not save input. Try again.';
-        else intentError = 'Thread unavailable; reselect the thread.';
+        if (persisting) intentError = NOT_SENT;
+        else intentError = NOT_SENT;
         announce();
       }
     }

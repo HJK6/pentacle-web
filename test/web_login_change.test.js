@@ -109,6 +109,9 @@ test('a second allowed login cannot see the open composer on focus, and its writ
   await until(() => p.covered() && document.querySelector('a[target="_blank"]'), 'the first draft and picture are still visible under a different login');
   const fresh = document.querySelector('a[target="_blank"]');
   assert.equal(fresh?.href, origin + '/');
+  const lock = document.querySelector('.web-page-lock');
+  assert.ok(lock.querySelector('.next-ring'), 'a ring while the page waits');
+  assert.equal([...lock.children].filter(node => node.tagName !== 'STYLE').map(node => node.textContent).join(''), 'Open a new page');
   p.login(first);
   p.focus();
   await until(() => !p.covered(), 'the original viewer should recover the same page');

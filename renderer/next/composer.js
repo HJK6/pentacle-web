@@ -6,13 +6,13 @@ const {
   uploadVoiceBlob,
   MAX_DURATION_S,
 } = require('../web_voice');
-const { ALREADY_SENDING, DRAFT_CHANGED } = require('./draft_claim');
+const { ALREADY_SENDING, DRAFT_CHANGED, NOT_SENT } = require('./draft_claim');
 const { draftRecord } = require('./draft_records');
 const documents = require('./composer_documents');
 
 const MAX_TEXTAREA_HEIGHT = 160;
 const VOICE_SAMPLE_MS = 70;
-const HIDDEN_START = 'Recording did not start because the page was hidden.';
+const HIDDEN_START = 'Recording did not start';
 const VOICE_VISIBLE_BARS = 110;
 const VOICE_BUBBLE_BARS = 22;
 const IMAGES_LOADING = 'Wait for the images to finish loading before sending.';
@@ -286,7 +286,7 @@ function mountComposer({
   }
 
   function checkAccount(own) {
-    if (drafts.get(key) !== own) throw new Error('The account changed. Check your message and send again.');
+    if (drafts.get(key) !== own) throw new Error(NOT_SENT);
   }
 
   async function uploadItems(items, own) {
@@ -295,9 +295,9 @@ function mountComposer({
       if (item.saved) { uploaded.push(item.saved); continue; }
       checkAccount(own);
       if (documents.isDocument(item)) { uploaded.push(await documents.uploadDocument(cc, item)); continue; }
-      if (typeof cc?.chatUploadBlob !== 'function') throw new Error('Image upload is unavailable.');
+      if (typeof cc?.chatUploadBlob !== 'function') throw new Error(NOT_SENT);
       const result = await cc.chatUploadBlob({ dataBase64: item.dataBase64, sizeHintBytes: item.bytes });
-      if (!result?.ok || !result.blob_sha) throw new Error(result?.error || 'Image upload failed.');
+      if (!result?.ok || !result.blob_sha) throw new Error(result?.error || NOT_SENT);
       const key = String(result.blob_sha).toLowerCase();
       uploaded.push({
         key, mime: item.mime, width: item.width, height: item.height,
@@ -327,9 +327,9 @@ function mountComposer({
         if (disposed || version !== draft.version || images.some(item => !pictures.items.includes(item))) throw new Error(DRAFT_CHANGED);
         const saved = await submitMedia(input.value, { attachments }, undefined,
           message => pictures.carry(images, message), release);
-        if (!saved) throw new Error('Could not save the images. Check the thread and try again.');
+        if (!saved) throw new Error(NOT_SENT);
       } catch (reason) {
-        setError(reason.message || 'Image upload failed.');
+        setError(reason.message || NOT_SENT);
       } finally { release(); sendPending = false; }
       return;
     }
@@ -389,14 +389,14 @@ function mountComposer({
       checkAccount(own);
       if (generation && !chatStore.getState().sessions?.some(row =>
         row.stream_id === stream && row.session_generation === generation && !row.closed && !row.closed_at && row.status !== 'closed'))
-        throw new Error(registered ? 'The thread’s agent changed.' : 'The chat session changed. Check the conversation before sending.');
+        throw new Error(NOT_SENT);
       optimisticId = registered ? chatStore.sendTurn(stream, text, descriptors, { registered: {
         verify: registered.verify,
         onAdmitted: admitted,
-        onRefused(error) { refuse(error?.message || 'Couldn’t verify the thread’s agent. Your draft is saved.'); finish(); },
+        onRefused(error) { refuse(error?.message || NOT_SENT); finish(); },
       } }) : reply ? chatStore.sendTurn(stream, text, descriptors, { reply_to_message_id: reply.messageId, registered: { verify: reply.verify, waits: true }, ...(kept?.request && { identity: { requestId: kept.request } }) })
         : chatStore.sendTurn(stream, text, descriptors, ...(kept?.request ? [{ identity: { requestId: kept.request } }] : []));
-      if (!optimisticId) throw new Error('Chat send failed.');
+      if (!optimisticId) throw new Error(NOT_SENT);
       if (registered) handedOff = true;
       else {
         kept?.leaves(literal, attachments.map(({ name }) => ({ name })), own.text === textAtSend && versionAtSend === own.version
@@ -405,7 +405,7 @@ function mountComposer({
       }
     } catch (reason) {
       kept?.failed();
-      refuse(reason instanceof Error ? reason.message : String(reason || 'Chat send failed.'));
+      refuse(reason instanceof Error ? reason.message : String(reason || NOT_SENT));
     } finally {
       if (!handedOff) finish();
     }
@@ -547,7 +547,7 @@ function mountComposer({
     if (state.status === 'failed') {
       const detail = document.createElement('span');
       detail.className = 'next-voice-error';
-      detail.textContent = state.error || 'Voice send failed.';
+      detail.textContent = state.error || NOT_SENT;
       const retry = makeButton(document, 'next-voice-retry', 'Retry voice message', 'nextVoiceRetry');
       retry.textContent = 'Retry';
       retry.addEventListener('click', () => { if (!pendingReply || pendingReply.connected()) void pendingTake?.run(); });
@@ -720,7 +720,7 @@ function mountComposer({
       });
       voicePhase = 'sending';
       micButton.disabled = true;
-      const held = reply && (reply.refused ? 'Thread reply unavailable.' : reply.connected() ? '' : 'Not connected.');
+      const held = reply && (reply.refused ? NOT_SENT : reply.connected() ? '' : NOT_SENT);
       if (held) { renderPendingBubble({ ...pending, status: 'failed', error: held }, interrupted); return; }
       await pendingTake.run();
       const result = pendingTake?.snapshot?.();

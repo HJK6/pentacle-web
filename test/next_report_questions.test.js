@@ -198,15 +198,15 @@ test('the report closes when the question is left, sent to Later or answered, on
 test('a report that cannot be read says so in the seat', async t => {
   const s = setup(t, { assetFails: true });
   s.$('#card .nq-report-tile').click();
+  assert.ok(s.report.host.querySelector('.next-ring'));
   await until(() => s.report.host.querySelector('.nq-report-state')?.textContent === 'asset_not_found');
 });
 
-for (const [what, fails, words] of [['the report', 'assetFails', 'The report could not be read.'],
-  ['its comments', 'commentsFail', 'The comments on the report could not be read.']]) {
-  test(`when ${what} cannot be read, the decision stays disabled and the card shows the error with a Retry that re-reads`, async t => {
+for (const [what, fails] of [['the report', 'assetFails'], ['its comments', 'commentsFail']]) {
+  test(`when ${what} cannot be read, the decision stays disabled and the card shows one Try again that re-reads`, async t => {
     const s = setup(t, { [fails]: true });
     await until(() => s.$('#card .nq-report-error') && !s.$('#card .nq-report-error').hidden);
-    assert.equal(s.$('#card .nq-report-error-text').textContent, words);
+    assert.equal(s.$('#card .nq-report-error').textContent, 'Try again');
     const unknown = fails === 'assetFails';
     assert.deepEqual(footerLabels(s), unknown ? ['Submit'] : ['Reject', 'Accept']);
     for (const name of unknown ? ['.nq-report-submit'] : ['.nq-report-reject', '.nq-report-accept']) {
@@ -222,7 +222,7 @@ for (const [what, fails, words] of [['the report', 'assetFails', 'The report cou
     s.backend.state[fails] = false;
     s.$('#card .nq-report-retry').click();
     await until(() => s.$('#card .nq-report-error').hidden);
-    assert.ok(s.backend.log.slice(reads).some(([name]) => name === 'assetGet'), 'Retry reads the report again');
+    assert.ok(s.backend.log.slice(reads).some(([name]) => name === 'assetGet'), 'Try again reads the report again');
     assert.ok(s.backend.log.slice(reads).some(([name]) => name === 'assetCommentsList'), 'and its comments');
     assert.equal(s.$('#card .nq-report-accept').disabled, false);
     s.$('#card .nq-report-accept').click();
@@ -528,7 +528,7 @@ test('a comment saved whose recount fails keeps the decision disabled with the e
   s.type(s.report.host.querySelector('.slot-asset-report-comment-input'), 'Tuesday was the 8th.');
   s.report.host.querySelector('.slot-asset-report-comment-submit').click();
   await until(() => !s.$('#card .nq-report-error').hidden);
-  assert.equal(s.$('#card .nq-report-error-text').textContent, 'The comments on the report could not be read.');
+  assert.equal(s.$('#card .nq-report-error').textContent, 'Try again');
   for (const control of s.$$('#card .nq-footer-main button')) {
     assert.equal(control.disabled, true, control.textContent);
     control.dispatchEvent(new s.window.MouseEvent('click', { bubbles: true }));
@@ -547,7 +547,7 @@ test('after a failed re-read of the report, only a report that reads again clear
   s.backend.state.assetFails = true;
   s.control.assetFrame(frameFor(2));
   await until(() => !s.$('#card .nq-report-error').hidden);
-  assert.equal(s.$('#card .nq-report-error-text').textContent, 'The report could not be read.');
+  assert.equal(s.$('#card .nq-report-error').textContent, 'Try again');
   const reads = () => s.backend.log.filter(([name]) => name === 'assetGet').length;
   const before = reads();
   s.control.assetFrame(frameFor(1));
@@ -598,7 +598,7 @@ test('a report that could not be read stays failed through a comment recount tha
   await comment('b2', 'And the 9th.');
   await until(() => s.$('#card .nq-report-feedback'));
   assert.equal(s.$('#card .nq-report-error').hidden, false, 'the report itself has still not been read again');
-  assert.equal(s.$('#card .nq-report-error-text').textContent, 'The report could not be read.');
+  assert.equal(s.$('#card .nq-report-error').textContent, 'Try again');
   const submit = s.$('#card .nq-report-feedback');
   assert.equal(submit.disabled, true);
   submit.dispatchEvent(new s.window.MouseEvent('click', { bubbles: true }));
@@ -709,7 +709,7 @@ for (const [name, box] of [['the reason box', rejectBox], ['the comment box', co
     held.resolve(); setHidden(s.document, false); await flush();
     assert.deepEqual(voice.microphone.recorders, []);
     assert.deepEqual([box.hidden(s), box.field(s).value, box.error(s).textContent],
-      [false, 'typed first', 'Recording did not start because the page was hidden.']);
+      [false, 'typed first', 'Recording did not start']);
     assert.deepEqual(box.sent(s), []); assert.equal(voice.listeners(), 0);
   });
 

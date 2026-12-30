@@ -78,6 +78,22 @@ test('a page that loads after the daemon snapshot learns open cards from either 
   assert.match(fromNotices.$('.questions-face').textContent, /Card q-noticed/);
 });
 
+test('startup and reconnect without a chat leave completed questions alone', async t => {
+  let epoch = 1;
+  const reads = [];
+  const page = openPage(t, { cc: {
+    webConnectionState: () => ({ open: true, epoch }),
+    notificationList: async args => { reads.push(JSON.parse(JSON.stringify(args))); return { notifications: [] }; },
+  } });
+  await flush();
+  const startup = reads.splice(0);
+  page.reconnect({ epoch: ++epoch });
+  await flush();
+  assert.deepEqual({ startup, reconnect: reads }, {
+    startup: [{ states: ['open'] }], reconnect: [{ states: ['open'] }],
+  });
+});
+
 test('when both open-question reads fail the page still loads and says the questions could not be read', async t => {
   const page = openPage(t, { cc: {
     promptList: async () => { throw new Error('offline'); },
@@ -96,7 +112,7 @@ test('a notification read from a lost connection cannot add a card after the rec
   const page = openPage(t, { cc: {
     webConnectionState: () => ({ open: true, epoch }),
     promptList: async () => ({ ok: false, error: 'busy' }),
-    notificationList: () => new Promise(resolve => reads.push(resolve)),
+    notificationList: ({ states }) => states.includes('open') ? new Promise(resolve => reads.push(resolve)) : Promise.resolve({ notifications: [] }),
   } });
   await flush();
   assert.equal(reads.length, 1);

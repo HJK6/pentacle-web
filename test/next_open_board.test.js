@@ -217,7 +217,7 @@ test('a slow answer never overlaps the next request, and one that never comes co
   await flush();
   assert.equal(page.board.updates.length, 1, 'the late answer is dropped');
   await page.pass(60_000);
-  assert.equal(page.notice(), 'Board not updated: no answer');
+  assert.equal(page.notice(), 'Try again');
 });
 
 test('a hidden page and a lost connection ask nothing; a missed turn is made up once on return', async t => {
@@ -276,18 +276,17 @@ test('a board that cannot start is tried again at its interval and never asked',
   assert.equal(page.notice(), '');
 });
 
-test('a failed request keeps the board; the second in a row says so until the next good answer', async t => {
+test('a failed request keeps the board; the second in a row offers one Try again until the next good answer', async t => {
   const page = await openBoard(t), content = page.$('.hosted-body p'), good = page.board.answer;
-  for (const [answer, line] of [[async () => ({ error: 'the source is offline' }), 'Board not updated: the source is offline'],
-    [async () => { throw new Error('HTTP 503'); }, 'Board not updated.'], [async () => { throw new Error(''); }, 'Board not updated.'],
-    [async () => ({ error: 'upstream_timeout' }), 'Board not updated.'], [async () => ({ error: 'many words '.repeat(9) }), 'Board not updated.'],
-    [async () => ({ error: { code: 7 } }), 'Board not updated.'], [async () => null, 'Board not updated.']]) {
+  for (const answer of [async () => ({ error: 'the source is offline' }), async () => { throw new Error('HTTP 503'); },
+    async () => { throw new Error(''); }, async () => ({ error: { code: 7 } }), async () => null]) {
     const updates = page.board.updates.length;
     page.board.answer = answer;
     await page.pass(INTERVAL);
     assert.equal(page.notice(), '', 'one failure is not shown');
     await page.pass(INTERVAL);
-    assert.equal(page.notice(), line);
+    assert.equal(page.notice(), 'Try again', 'no reason in words');
+    assert.equal(page.$('.hosted-notice').querySelectorAll('button').length, 1);
     assert.equal(page.$('.hosted-body p'), content);
     assert.equal(page.board.updates.length, updates);
     page.board.answer = good;
@@ -299,7 +298,38 @@ test('a failed request keeps the board; the second in a row says so until the ne
   await page.pass(INTERVAL);
   await page.pass(INTERVAL);
   await page.close();
-  assert.equal(page.notice(), '', 'the line leaves with its board');
+  assert.equal(page.notice(), '', 'the button leaves with its board');
+});
+
+test('Try again asks the open board at once, with a ring while it waits, and never twice', async t => {
+  const page = await openBoard(t), good = page.board.answer, notice = page.$('.hosted-notice');
+  page.board.answer = async () => null;
+  await page.pass(INTERVAL);
+  await page.pass(INTERVAL);
+  let answer;
+  page.board.answer = () => new Promise(resolve => { answer = resolve; });
+  const asks = page.board.asks;
+  notice.querySelector('button').click();
+  await flush();
+  assert.equal(page.board.asks, asks + 1, 'no wait for the interval');
+  assert.ok(notice.querySelector('.next-ring'));
+  assert.equal(page.notice(), '');
+  await page.pass(INTERVAL);
+  assert.equal(page.board.asks, asks + 1, 'the interval counts from the answer');
+  answer(null);
+  await flush();
+  assert.equal(page.notice(), 'Try again');
+  // A turn already on its way is not asked a second time.
+  await page.pass(INTERVAL);
+  assert.equal(page.board.asks, asks + 2);
+  notice.querySelector('button').click();
+  await flush();
+  assert.equal(page.board.asks, asks + 2);
+  page.board.answer = good;
+  answer({ value: 'back' });
+  await flush();
+  assert.equal(notice.childElementCount, 0);
+  assert.equal(page.board.updates.at(-1)[1].value, 'back');
 });
 
 test('a request that fails after its board was closed says nothing over the next one', async t => {

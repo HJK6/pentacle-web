@@ -3,17 +3,18 @@
 // Operator document sends (docs/workspace.md § Documents from the composer). The daemon is the
 // authority for type, name, size and who may send; these are the bridge's own
 // checks so a document never goes up as a plain upload and a refusal reads as
-// a sentence rather than a code.
+// one short line rather than a code: what the person can do, or that it is not possible.
 
 const DOCUMENT_PURPOSE = 'chat_attachment';
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png']);
-const OPERATOR_ONLY = 'Only the operator can send files.';
+const NOT_ATTACHED = 'Can’t attach this file';
+const OPERATOR_ONLY = NOT_ATTACHED;
 
 const REFUSALS = Object.freeze({
-  attachment_invalid: 'This file could not be sent. Attach it again.',
-  attachment_missing: 'This file is no longer available. Attach it again.',
-  operator_documents_disabled: 'Sending files is turned off on this server.',
-  type_mismatch: 'This file’s contents do not match its type.',
+  attachment_invalid: 'Attach this file again',
+  attachment_missing: 'Attach this file again',
+  operator_documents_disabled: NOT_ATTACHED,
+  type_mismatch: NOT_ATTACHED,
   attachment_empty: 'Empty files cannot be attached.',
   unsupported_type: 'This file type cannot be attached.',
 });

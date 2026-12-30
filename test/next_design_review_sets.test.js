@@ -738,7 +738,7 @@ test('the bar leaves when its question is answered elsewhere, and the set stays'
   assert.equal(w.ui.$('.design-board-title').textContent, 'Big board');
 });
 
-test('Not sent, Checking answer status and Check answer status show in the bar with the card\'s words', async t => {
+test('Not sent, the ring and Try again show in the bar as on the card', async t => {
   let release;
   const w = workspace(t, [reviewNotice('q1', ['s1', 's2'])], {
     cc: {
@@ -751,7 +751,8 @@ test('Not sent, Checking answer status and Check answer status show in the bar w
   w.bar('.design-answer-approve').click();
   await flush();
   assert.equal(w.bar('.design-answer-bar').dataset.view, 'status');
-  assert.equal(w.bar('.design-answer-status span').textContent, 'Checking answer status…');
+  assert.equal(w.bar('.design-answer-status').textContent, 'Try again', 'only the hidden button has words');
+  assert.ok(w.bar('.design-answer-status button').hidden); assert.ok(w.bar('.design-answer-status [aria-label="Checking answer status"] .next-ring'));
   release({ ok: true, questions: [{ question_id: 'q1', state: 'open' }] });
   await flush();
   assert.equal(w.bar('.design-answer-bar').dataset.view, 'rest');
@@ -765,9 +766,9 @@ test('Not sent, Checking answer status and Check answer status show in the bar w
   await failed.ui.open({ ...big, view_ids: ['s1', 's2'] });
   failed.bar('.design-answer-approve').click();
   await flush();
-  assert.equal(failed.bar('.design-answer-status span').textContent, 'Answer status could not be checked.');
+  assert.equal(failed.bar('.design-answer-status span').textContent, '');
   const check = failed.bar('.design-answer-status button');
-  assert.equal(check.textContent, 'Check answer status');
+  assert.equal(check.textContent, 'Try again');
   assert.equal(check.hidden, false);
 });
 
@@ -779,7 +780,7 @@ test('the changed board: a later board date, or unknown times with the card flag
     return w;
   };
   const later = await changed({ changed_at: '2026-12-17T10:00:00Z' }, reviewNotice('q1', ['s1', 's2'], { created_at: '2026-12-17T09:00:00Z', current: false }));
-  assert.equal(later.bar('.design-answer-line').textContent, 'This board changed after the review was asked.');
+  assert.equal(later.bar('.design-answer-line').textContent, 'Board changed');
   assert.equal(later.bar('.design-answer-approve').hidden, true);
   assert.equal(later.bar('.design-answer-open').hidden, false);
   assert.equal(later.bar('.design-answer-rest .design-answer-button').textContent, 'Give feedback');
@@ -928,7 +929,7 @@ test('Show on a newer board refreshes the bar: a later date stops the approval, 
   assert.equal(w.bar('.design-answer-bar').dataset.view, 'write', 'the bar keeps its place and the words');
   assert.equal(w.bar('.design-answer-text').value, 'Keep this');
   [...w.ui.root.querySelectorAll('.design-answer-foot button')].find(button => button.textContent === 'Cancel').click();
-  assert.equal(w.bar('.design-answer-line').textContent, 'This board changed after the review was asked.');
+  assert.equal(w.bar('.design-answer-line').textContent, 'Board changed');
   assert.equal(w.bar('.design-answer-approve').hidden, true);
   assert.equal(w.bar('.design-answer-open').hidden, false);
 
@@ -1191,7 +1192,7 @@ test('prompt.list then notification.list: the date that arrives second stops the
   await flush();
   assert.equal(approve().hidden, true);
   assert.equal(w.bar('.design-answer-open').hidden, false);
-  assert.equal(w.bar('.design-answer-line').textContent, 'This board changed after the review was asked.');
+  assert.equal(w.bar('.design-answer-line').textContent, 'Board changed');
 });
 
 test('notification.list then prompt.list: the approval of a changed board stays stopped', async t => {

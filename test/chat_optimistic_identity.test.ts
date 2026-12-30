@@ -1069,7 +1069,7 @@ test('registered sends recheck the same registration for every recovery write', 
   const c = store(t), writes: Parameters<ChatSendBridge>[0][] = [];
   let allowed = true, reads = 0, admitted = 0;
   c.setSendBridge(async args => { writes.push(args); return { ok: true }; });
-  const registered = { verify: async () => { reads++; if (!allowed) throw new Error('The thread’s agent changed.'); }, onAdmitted: () => { admitted++; } };
+  const registered = { verify: async () => { reads++; if (!allowed) throw new Error('Not sent'); }, onAdmitted: () => { admitted++; } };
   const id = c.sendTurn(STREAM, 'one thread input', [], { registered });
   await flush(); assert.equal(writes.length, 1); assert.equal(admitted, 1);
   allowed = false;

@@ -92,7 +92,7 @@ test('after a lost reply whose status cannot be read, nothing is sent again unti
   s.row('unsure').querySelector('.next-question-send').click();
   await flush();
   const blocked = s.row('unsure');
-  assert.equal(blocked.querySelector('.next-question-check').textContent, 'Check answer status');
+  assert.equal(blocked.querySelector('.next-question-check').textContent, 'Try again');
   assert.equal(blocked.querySelector('.next-question-send').disabled, true);
   assert.equal(blocked.querySelector('.next-question-option').disabled, true);
   blocked.querySelector('.next-question-send').click();

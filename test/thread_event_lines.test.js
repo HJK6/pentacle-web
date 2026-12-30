@@ -36,7 +36,7 @@ function mounted(t) {
   t.after(() => { chat.destroy(); env.close(); });
   const lines = () => [...host.querySelectorAll('.thread-event-line')];
   const read = line => ({ label: line.querySelector('small').textContent, title: line.querySelector('b').textContent,
-    number: line.querySelector('.thread-event-number').textContent });
+    number: line.classList.contains('is-decision') ? 'P' + line.dataset.sequence : '' });
   const after = line => {
     let node = line.previousElementSibling;
     while (node.classList.contains('thread-event-line')) node = node.previousElementSibling;
@@ -243,4 +243,27 @@ test('the thread\'s lane colour reaches the target mark on the line and on the l
   view.chat.updateSummary(summary, 'pink');
   assert.equal(colour(view.lines()[0])[0], 'pink');
   assert.notEqual(colour(view.lines()[0])[1], colour(root)[1]);
+});
+
+test('a full thread answer opens its exact saved question in the original timeline slot', t => {
+  const dom = new JSDOM('<main><div></div></main>');
+  installSharedChatView(dom.window);
+  const host = dom.window.document.querySelector('div');
+  const index = require('../renderer/next/question_notifications').createQuestionNotifications();
+  index.ingest([{ notification_id: 'notice', producer: 'agent_question.v1', state: 'answered',
+    title: 'Which route?', question: { question_id: 'route', producer_stream_id: 'sample:worker',
+      state: 'consumed', options: [{ label: 'Train', value: 'rail' }], answer: { selections: ['rail'] } } }]);
+  const chat = mountChat(host, { extras: { resolvedQuestions: index.history } });
+  t.after(() => { chat.destroy(); dom.window.close(); });
+  const answer = message(2, { subject_kind: 'answer', subject_stream: '', entry_kind: 'answer', subject_id: 'route',
+    text: 'rail', pointer: { question_id: 'route', notification_id: 'notice' } });
+  const paint = extra => chat.ledger({ history: history(message(1), { ...answer, ...extra }, message(3)) });
+  paint({});
+  assert.equal(host.querySelectorAll('.nq-completed').length, 1);
+  assert.match(host.textContent, /message 1.*Which route.*Train.*message 3/s);
+  assert.doesNotMatch(host.textContent, /rail/);
+  for (const withheld of [{ source_missing: true }, { full_text: false }, { pointer: { question_id: 'other', notification_id: 'notice' } }]) {
+    paint(withheld);
+    assert.equal(host.querySelector('.nq-completed'), null);
+  }
 });

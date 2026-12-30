@@ -175,10 +175,10 @@ test('inventory refresh reprojects only the last accepted rows with stable group
   assert.equal(requests.length, 2);
   inventory = { ...inventory, inventoryCurrent: false };
   adapter.refreshInventory();
-  assert.equal(adapter.snapshot().list[0].lane, 'Lane unavailable');
+  assert.equal(adapter.snapshot().list[0].lane, '');
   release(list([filed])); await delayed;
   assert.equal(adapter.snapshot().list[0].laneGroupKey, 'lane:x');
-  assert.equal(adapter.snapshot().list[0].lane, 'Lane unavailable');
+  assert.equal(adapter.snapshot().list[0].lane, '');
   adapter.clear(); adapter.refreshInventory();
   assert.deepEqual(adapter.snapshot().list, []);
 });

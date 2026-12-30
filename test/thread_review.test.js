@@ -93,11 +93,11 @@ test('offline retries keep the request ID, scope and revision. Wrong receipts ca
   assert.deepEqual(sent.map(item => item.request_id), ['1', '1', '1']);
   assert.equal(sent[0].text, 'Only after QA');
   assert.deepEqual(sent[0].selections, ['approve']);
-  assert.match(notices.at(-1), /No action approved/);
+  assert.deepEqual(notices, ['Try again.', 'Try again.', ''], 'without an answer it may have gone through');
   show.rolling.proposal = { ...p, revision: 'new' };
   assert.equal(await submit(), false);
   assert.equal(sent.length, 3);
-  assert.match(notices.at(-1), /changed/);
+  assert.equal(notices.at(-1), 'Not sent');
   assert.equal(refreshes, 4);
 });
 
@@ -133,7 +133,7 @@ const select = id => '.threads-pending-row[data-question-id="' + id + '"] .threa
 const choice = value => '.next-question-option[data-option-value="' + value + '"]';
 
 test('real question drafts follow chat and queue, with exactly one ordinary notification resolve', async t => {
-  const { state, get, click, typeNote } = await panel(t);
+  const { state, host, get, click, typeNote } = await panel(t);
   assert.match(get(pending).textContent, /All pending · 5/);
   assert.equal(get('.threads-needs-you').textContent, 'Needs you · 2');
   assert.equal(state.controller.getSnapshot().openCount, 2);
@@ -148,7 +148,21 @@ test('real question drafts follow chat and queue, with exactly one ordinary noti
   assert.equal(state.answers.length, 1);
   assert.deepEqual(state.answers[0].payload, { selections: ['pixel'], custom_text: 'Only over Wi-Fi', submit: true });
   assert.equal(state.calls.length, 0);
-  assert.equal(get('.threads-pending-head span').textContent, '4 decisions');
+  assert.equal(host.querySelectorAll('.threads-pending-row').length, 4);
+  assert.equal(get('.threads-pending-head').textContent, '‹All pending');
+});
+
+test('a question that is checked shows a ring, and a failed check one Try again that checks again', async t => {
+  const { state, get, click } = await panel(t);
+  state.refusal = 'denied';
+  get(pending).click();
+  assert.ok(get('.threads-pending-answer .next-ring'));
+  assert.equal(get('.threads-pending-answer').textContent, '');
+  await flush();
+  assert.equal(get('.threads-pending-answer').textContent, 'Try again');
+  state.refusal = '';
+  await click('.threads-pending-answer button');
+  assert.ok(get('.threads-pending-answer .next-question-form'));
 });
 
 test('a finished thread allows only its live exact question on either surface', async t => {
@@ -199,7 +213,7 @@ test('stale proposal is refused and the real card keeps both choice and note for
   assert.equal(state.calls.length, 0);
   state.changed = true;
   await click('.next-question-send');
-  assert.match(get('.threads-review-notice').textContent, /changed/);
+  assert.equal(get('.threads-review-notice').textContent, 'Not sent');
   assert.equal(get('.next-question-own').value, 'Only after approval');
   assert.equal(get(choice('approve')).getAttribute('aria-checked'), 'true');
   assert.deepEqual(state.calls[0].selections, ['approve']);
@@ -207,7 +221,7 @@ test('stale proposal is refused and the real card keeps both choice and note for
   assert.deepEqual(state.answers, []);
   state.changed = false;
   await click('.next-question-send');
-  assert.match(get('.threads-review-notice').textContent, /Feedback sent/);
+  assert.equal(get('.threads-review-notice'), null, 'a sent decision needs no words');
   assert.equal(get(select('q-close')), null);
 });
 
@@ -225,7 +239,7 @@ test('custom-only proposal is feedback and an ordinary open chat has no decision
 });
 
 test('only explicit approval closes a show-first thread, and the queue removes exactly that decision', async t => {
-  const { state, get, click } = await panel(t);
+  const { state, host, get, click } = await panel(t);
   await click(pending);
   await click(select('q-close'));
   await click(choice('approve'));
@@ -235,7 +249,8 @@ test('only explicit approval closes a show-first thread, and the queue removes e
   assert.equal(state.calls[0].thread_id, 'close');
   assert.equal(state.threads.find(thread => thread.thread_id === 'close').state, 'finished');
   assert.equal(state.threads.find(thread => thread.thread_id === 'ordinary').state, 'open');
-  assert.equal(get('.threads-pending-head span').textContent, '4 decisions');
+  assert.equal(host.querySelectorAll('.threads-pending-row').length, 4);
+  assert.equal(get('.threads-pending-head').textContent, '‹All pending');
   assert.equal(get(select('q-close')), null);
   assert.equal(state.controller.getSnapshot().openCount, 2);
 });
@@ -252,7 +267,7 @@ test('a merge with a changed destination refreshes instead of sending the displa
   };
   await click('.next-question-send');
   assert.deepEqual(state.calls, []);
-  assert.match(get('.threads-review-notice').textContent, /changed/);
+  assert.equal(get('.threads-review-notice').textContent, 'Not sent');
 });
 
 test('finished chat rechecks the exact open question before delivery', async t => {

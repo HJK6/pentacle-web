@@ -1,6 +1,7 @@
 'use strict';
 
 const { icon, make } = require('./question_blocks');
+const { loadingRing } = require('./chat_status');
 const model = require('./question_card_model');
 const voice = require('./question_voice');
 const { mountFeedbackChoice } = require('./question_review');
@@ -12,7 +13,7 @@ const { mountFeedbackChoice } = require('./question_review');
 // drawn from the latest facts each time, and nothing read earlier is kept: the question as the page now has it
 // (`latest`, the mounted one once it has left the list), its source (`source`) and the board's date in the
 // latest listing (`changedAt`).
-const BUSY = { sending: 'Sending answer…', checking: 'Checking answer status…' };
+const BUSY = { sending: 'Sending answer', checking: 'Checking answer status' };
 
 function mountAnswerBar(api, host, item, { source = () => '', origin = 'address', changedAt, approvalReady = () => true, latest = () => item, openQuestion, done } = {}) {
   const { doc } = api;
@@ -93,7 +94,7 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
   // ---- what follows a send: sending, checking, the receipt
   const status = make(doc, 'div', 'design-answer-status', bar);
   const statusText = make(doc, 'span', '', status);
-  const check = button(status, 'Check answer status', 'design-answer-button', () => { void api.reconcile(latest()); });
+  const check = button(status, 'Try again', 'design-answer-button', () => { void api.reconcile(latest()); });
   const receipt = make(doc, 'div', 'design-answer-receipt', bar);
   receipt.setAttribute('role', 'status');
   receipt.appendChild(icon(doc, 'ok', 17, 2.2));
@@ -174,13 +175,14 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     status.hidden = view !== 'status';
     receipt.hidden = view !== 'receipt';
     receiptWord.textContent = sent === 'feedback' ? 'Feedback sent' : 'Approved';
-    statusText.textContent = BUSY[phase] || current.retryMessage || 'Answer status could not be checked.';
+    if (BUSY[phase]) statusText.replaceChildren(loadingRing(doc, BUSY[phase]));
+    else statusText.replaceChildren();
     check.hidden = phase !== 'check_failed';
     notSent.hidden = phase !== 'not_sent';
     const changed = boardChanged();
     bar.classList.toggle('is-changed', changed);
     line.replaceChildren();
-    if (changed) line.textContent = 'This board changed after the review was asked.';
+    if (changed) line.textContent = 'Board changed';
     else {
       const label = latest().card?.design?.label ?? item.card.design.label;
       const asker = source();

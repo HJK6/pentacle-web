@@ -24,7 +24,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   const composerDrafts = new Map();
   let threads = [], selected = null, order = switchFrom ? 'recent' : (browseState.order || 'recent'), maximized = false;
   let pending = null, pendingButton = null, pendingQuestion = null, notice = '';
-  let listBody = null, listWaiting = false, tabButtons = new Map();
+  let listBody = null, listWaiting = false, listDenied = false, tabButtons = new Map();
   let composer = null, composerHost = null, historyHost = null, historyChat = null;
   let historyThreadId = null;
   let detailMark = null, detailTitle = null, detailSubtitle = null, summaryView = null, headActions = null, replacement = null;
@@ -99,9 +99,10 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     if (historyChat && historyThreadId && onHistoryPosition)
       onHistoryPosition(historyThreadId, historyChat.position());
   }
+  const emptyList = () => listDenied ? 'Threads unavailable' : 'No threads yet.';
   function paintList() {
     if (switchFrom) {
-      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: listWaiting ? '' : 'No threads yet.' });
+      const list = require('./chat_list').mountChatList(root, { choose: select, creation: opening, emptyText: listWaiting ? '' : emptyList() });
       if (listWaiting) root.append(loadingRing(doc, 'Loading threads…'));
       list.update(recentRows(threads).map(item => ({ id: item.id, name: item.title, selected: item.id === switchFrom,
         working: item.state === 'working', protectedRow: true })));
@@ -132,7 +133,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     const enabled = !!questionController?.() && items.some(thread => thread.rolling);
     pendingButton.hidden = !enabled;
     pendingButton.textContent = 'All pending · ' + (needs.length + review.length) + ' ›';
-    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', 'No threads to show.'));
+    if (!items.length) listBody.append(listWaiting ? loadingRing(doc, 'Loading threads…') : el('p', 'threads-empty', emptyList()));
     else if (order === 'recent') {
       const recent = recentRows(items);
       const questions = new Map();
@@ -144,7 +145,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
         for (const thread of waiting) paintRow(listBody, thread, focusedId, questions.get(thread.id));
       }
       if (review.length) {
-        listBody.append(el('h3', 'threads-section-title', 'Review · ' + review.length + (review.length > 2 ? ' · Showing 2' : '')));
+        listBody.append(el('h3', 'threads-section-title', 'Review · ' + review.length));
         for (const { thread, proposal } of review.slice(0, 2)) {
           featured.add(thread);
           const action = proposal.question.envelope.options.find(option => option.value === 'approve');
@@ -182,8 +183,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     });
     groupKeys.set(heading, key);
     heading.setAttribute('aria-expanded', String(isExpanded));
-    const title = entries[0].lane || 'Lane unavailable';
-    heading.setAttribute('aria-label', `${title}, ${entries.length} ${entries.length === 1 ? 'thread' : 'threads'}${waitingCount ? `, ${waitingCount} needs you` : ''}`);
+    const title = entries[0].lane || '';
+    heading.setAttribute('aria-label', `${title && title + ', '}${entries.length} ${entries.length === 1 ? 'thread' : 'threads'}${waitingCount ? `, ${waitingCount} needs you` : ''}`);
     setLaneHue(heading, entries[0].hue);
     const dot = el('span', 'threads-lane-dot'); dot.setAttribute('aria-hidden', 'true');
     const counts = el('span', 'threads-group-count');
@@ -220,7 +221,7 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
   function showTitle(title) {
     detailTitle.textContent = title || '';
     const switcher = detailTitle.parentElement;
-    switcher.title = title || 'Switch thread';
+    switcher.title = title || '';
     switcher.setAttribute('aria-description', title || '');
   }
   function showLinks(thread) {
@@ -229,8 +230,6 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
       const { title, open } = thread.combined;
       links.append(button('', 'Open ' + title, open));
     }
-    if (thread.linkedFrom && threads.some(row => row.id === thread.linkedFrom))
-      links.append(button('', 'Open source', () => select(thread.linkedFrom)));
     links.hidden = !links.childElementCount || !!headActions?.asking;
   }
   function paintThread(thread) {
@@ -293,13 +292,12 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     if (thread.historyRevoked) { compose.hidden = true; return; }
     if (typeof mountDraftComposer === 'function') {
       composer = mountDraftComposer(compose, thread, composerDrafts, historyChat);
-      const note = composerNote === undefined ? 'Sending is unavailable.' : composerNote;
+      const note = composerNote === undefined ? '' : composerNote;
       if (note) compose.append(el('span', 'threads-compose-note', note));
       return;
     }
     composer = historyChat.compose({ host: compose, streamId: '', draftKey: `thread:${thread.id}`, drafts: composerDrafts,
       draftOnly: true, placeholder: `Message ${thread.title}`, env: doc.defaultView });
-    compose.append(el('span', 'threads-compose-note', 'Sending is unavailable.'));
   }
   function paint(showPending = false) {
     pending?.destroy(); pending = null;
@@ -351,8 +349,8 @@ function mountThreads(root, { questionController, icons, switchFrom, onFullScree
     open(id) {
       if (threads.some(row => row.id === id)) select(id);
     },
-    update(value, { filingOnly = false, waiting = false } = {}) {
-      listWaiting = waiting;
+    update(value, { filingOnly = false, waiting = false, denied = false } = {}) {
+      listWaiting = waiting; listDenied = denied;
       threads = Array.isArray(value) ? value.slice() : [];
       if (pending) { pending.update(decisions(), notice); return; }
       const current = threads.find(item => item.id === selected);

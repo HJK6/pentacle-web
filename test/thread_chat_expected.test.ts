@@ -17,7 +17,7 @@ const EXPECTED = { thread_id: 'thr-one', generation: 'first' };
 
 function guard(refuse = () => false) {
   const { registration } = registeredSendGuard({ cc: {}, namespace: 'n', threadId: 'thr-one', streamId: STREAM, generation: 'first' });
-  return Object.assign(async () => { if (refuse()) throw new Error('The thread’s agent changed.'); }, { registration });
+  return Object.assign(async () => { if (refuse()) throw new Error('Not sent'); }, { registration });
 }
 
 function controller(t: any, answer: () => any = () => ({ ok: false, error: 'backend_busy' })) {
@@ -61,7 +61,7 @@ test('ordinary messages and replies from the assistant chat carry no registratio
   for (const call of calls) assert.equal(Object.hasOwn(call, 'expectedChat'), false);
 });
 
-test('a refusal by the daemon keeps the message for Retry and says that the agent changed', async t => {
+test('a refusal by the daemon keeps the message for Retry and says that it was not sent', async t => {
   const shown: string[] = [];
   const { store } = controller(t, () => ({ ok: false, code: 'thread_chat_stale', error: 'The registered Chat assignment changed' }));
   const id = store.sendTurn(STREAM, 'Keep these words', [{ key: 'a'.repeat(64), mime: 'image/png' } as any],
@@ -71,8 +71,8 @@ test('a refusal by the daemon keeps the message for Retry and says that the agen
   assert.equal(send.status, 'failed');
   assert.equal(send.text, 'Keep these words');
   assert.equal(send.attachments!.length, 1);
-  assert.equal(send.failure_reason, 'The thread’s agent changed.');
-  assert.deepEqual(shown, ['The thread’s agent changed.']);
+  assert.equal(send.failure_reason, 'Not sent');
+  assert.deepEqual(shown, ['Not sent']);
 });
 
 const unsent = (store: any) => store.unsentThreadMessages('n', 'thr-one').map((item: any) => item.text);

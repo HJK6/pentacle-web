@@ -5,6 +5,8 @@ const { durationLabel } = require('./composer');
 
 const VOICE_SAMPLE_MS = 70;
 const VOICE_VISIBLE_BARS = 110;
+// The recording is gone after a failure; the mic beside this line makes a new one.
+const NOT_RECORDED = 'Not recorded. Try again.';
 const UNSEEN_MS = 1800; // with the next look a microphone nobody sees is closed within two seconds
 
 // A recording made in a question's box (review feedback, a report's reason or comment). It is drawn with
@@ -62,7 +64,7 @@ function createQuestionRecordings({ doc, dictation, repaint }) {
       rec.phase = 'recording';
       paint(rec);
     } catch (error) {
-      if (rec.take === take) end(rec, error?.message || 'The microphone could not be started.');
+      if (rec.take === take) end(rec, error?.message || NOT_RECORDED);
     }
   }
 
@@ -88,11 +90,11 @@ function createQuestionRecordings({ doc, dictation, repaint }) {
     unwatch(rec);
     rec.phase = 'sending';
     paint(rec);
-    let words = '', failure = 'Nothing was heard.';
+    let words = '', failure = NOT_RECORDED;
     try {
       words = await take.stop();
     } catch (error) {
-      failure = error?.message || 'The recording could not be turned into text.';
+      failure = error?.message || NOT_RECORDED;
     }
     if (rec.take !== take) return null;
     end(rec, words ? '' : failure);
@@ -157,4 +159,4 @@ function mountVoicePanel(doc, parent, onCancel) {
   return ui;
 }
 
-module.exports = { createQuestionRecordings, joinWords, live, mountVoicePanel };
+module.exports = { NOT_RECORDED, createQuestionRecordings, joinWords, live, mountVoicePanel };

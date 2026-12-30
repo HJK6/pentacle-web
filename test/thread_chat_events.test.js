@@ -56,7 +56,7 @@ test('a check reads after its source as Met or Open with its mark and full words
   view.chat.ledger({ history: history(message(1)),
     summary: held({ checks: [check(6, 1, 'open', long)], events: [decision(4, 1)] }) });
   assert.deepEqual(view.lines().map(view.read), [
-    { label: 'Decision', mark: '', title: 'Choice 4', number: 'P4' },
+    { label: 'Decision', mark: '', title: 'Choice 4', number: '' },
     { label: 'Open', mark: '○', title: long, number: '' },
   ]);
   const line = view.lines()[1];

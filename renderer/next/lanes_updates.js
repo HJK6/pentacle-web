@@ -3,6 +3,7 @@
 const { readableDay } = require('../../pentacle-chat-core/src/services/readableLanes.ts');
 const { parseWorkLaneUpdatesReply, workLaneUpdateMark } = require('../../pentacle-chat-core/src/services/workLanes.ts');
 const { applyVersionedConnectionState } = require('../chat_stream_connection_state');
+const { loadingRing } = require('./chat_status');
 
 /*
  * Lane updates: the phone's feed (LaneUpdates.tsx, useLaneUpdates.ts, the marks of RoadMarks.tsx) in the card's own DOM.
@@ -274,12 +275,9 @@ function drawUpdatesTile(doc, parent, { id, laneId = null, count = 0, row = null
 }
 
 function drawLoading(doc, parent, id, text) {
-  const node = el(doc, 'div', 'next-lanes-updates-loading', parent, id);
-  node.setAttribute('role', 'progressbar');
-  node.setAttribute('aria-busy', 'true');
-  node.setAttribute('aria-label', text);
-  el(doc, 'i', 'next-lanes-updates-spinner', node).setAttribute('aria-hidden', 'true');
-  return node;
+  const node = loadingRing(doc, text);
+  node.dataset.testid = id;
+  parent.appendChild(node);
 }
 
 /**
@@ -311,7 +309,7 @@ function drawUpdatesList(doc, body, visit, { laneId = null, laneOpen = () => tru
       }
     }
   }
-  if (visit && visit.hasMore && visit.state === 'ready') drawLoading(doc, el(doc, 'div', 'next-lanes-updates-more-wrap', list), 'updates-more', 'Loading earlier updates');
+  if (visit && visit.hasMore && visit.state === 'ready') drawLoading(doc, list, 'updates-more', 'Loading earlier updates');
   if (list._updatesScroll && list._updatesScroll.scroller !== scroller) {
     list._updatesScroll.scroller.removeEventListener('scroll', list._updatesScroll.listener);
     list._updatesScroll = null;

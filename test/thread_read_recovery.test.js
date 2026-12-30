@@ -298,7 +298,7 @@ test('a first list read that fails keeps the ring until the list or a refusal ar
   await t.test('an answer without threads', async t => {
     const s = await open(t, { select: false, threads: [] });
     assert.equal(ring(s), null);
-    assert.match(s.text(), /No threads to show\./);
+    assert.match(s.text(), /No threads yet\./);
   });
 });
 

@@ -129,7 +129,7 @@ test('bridge size and data errors are worded for images and documents alike', as
 });
 
 for (const [code, text] of Object.entries(REFUSALS)) {
-  test(`a daemon ${code} refusal of a document upload reads as a sentence and is not retried`, async () => {
+  test(`a daemon ${code} refusal of a document upload reads as one short line and is not retried`, async () => {
     const h = handlers({ uploadBlob: async () => { throw { type: 'upload_blob_init.error', error_code: code, error: `fixture ${code}` }; } });
     const reply = await h.upload(documentPayload());
     assert.equal(reply.ok, false);
@@ -139,7 +139,7 @@ for (const [code, text] of Object.entries(REFUSALS)) {
     assert.equal(h.calls[0].payload.purpose, 'chat_attachment');
   });
 
-  test(`a daemon ${code} refusal of a document send reads as a sentence`, async () => {
+  test(`a daemon ${code} refusal of a document send reads as one short line`, async () => {
     const h = handlers({ sendMessage: async () => { throw { type: 'send.error', error_code: code, error: `fixture ${code}` }; } });
     const reply = await h.send([imageDescriptor, documentDescriptor]);
     assert.equal(reply.ok, false);
@@ -165,12 +165,12 @@ test('where the host knows the viewer, only the operator may upload or send a do
 
   const refusedUpload = await h.upload(documentPayload(), other);
   assert.equal(refusedUpload.ok, false);
-  assert.equal(refusedUpload.error, 'Only the operator can send files.');
+  assert.equal(refusedUpload.error, 'Can’t attach this file');
   for (const attachments of [[documentDescriptor], [imageDescriptor, documentDescriptor],
     [{ ...imageDescriptor, upload_id: 'upload-fixture-2' }], [{ key: 'c'.repeat(64), mime: 'text/csv' }]]) {
     const refusedSend = await h.send(attachments, other);
     assert.equal(refusedSend.ok, false);
-    assert.equal(refusedSend.error, 'Only the operator can send files.');
+    assert.equal(refusedSend.error, 'Can’t attach this file');
   }
   assert.equal(h.calls.length, 0);
 

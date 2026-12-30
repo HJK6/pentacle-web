@@ -6,10 +6,10 @@ const REPLACE = 'thread_ledger.thread.replace.v1';
 const DISMISS = 'thread_ledger.thread.replace.dismiss.v1';
 const RUNNING = ['pausing', 'starting', 'confirming', 'moving', 'closing'];
 const REASONS = {
-  thread_replacement_unchanged: 'This agent already runs with that choice. Pick another model, account, effort or machine.',
-  thread_replacement_pending: 'This thread is already changing its agent.',
-  thread_replacement_unavailable: 'The agent of this thread cannot be changed here.',
-  thread_revision_conflict: 'The agent of this thread just changed. Close this and check the thread.',
+  thread_replacement_unchanged: 'Already here.',
+  thread_replacement_pending: 'Couldn’t start.',
+  thread_replacement_unavailable: 'Couldn’t start.',
+  thread_revision_conflict: 'Couldn’t start.',
   spawn_catalog_version_conflict: 'The models changed. Open Thread options and choose Change agent again to see the current models.',
 };
 const text = value => typeof value === 'string' && !!value.trim();
@@ -55,8 +55,8 @@ function createThreadReplace({ cc, namespace, nextId, now, onChange = () => {}, 
     finally { own.busy = false; onChange(id); }
     void Promise.resolve(refresh(id)).catch(() => {});
   }
-  const words = error => REASONS[refusal(error)] || (refusal(error) ? 'The agent could not be changed. Check the selection and try again.'
-    : 'Could not confirm the change. Try again to check.');
+  const words = error => REASONS[refusal(error)] || (refusal(error) ? 'Couldn’t start.'
+    : 'Try again.');
   async function control(id, frame) {
     try { await request(id, frame); } catch (error) { entry(id).notice = words(error); onChange(id); }
   }

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const { WebSocket } = require('ws');
 const { operator, general, tailnetArgs, proxy, temp, writeProfile, withProfileHost } = require('./fixtures/identity_host.cjs');
 
-const OPERATOR_ONLY = 'Only the operator can send files.';
+const OPERATOR_ONLY = 'Can’t attach this file';
 const documentUpload = { dataBase64: Buffer.from('made-up fixture notes\n').toString('base64'), sizeHintBytes: 22,
   purpose: 'chat_attachment', filename: 'fixture notes.txt' };
 const imageUpload = { dataBase64: Buffer.from('made-up image bytes').toString('base64'), sizeHintBytes: 19 };

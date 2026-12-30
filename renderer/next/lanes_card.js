@@ -1,6 +1,7 @@
 'use strict';
 
 const { projectDotAt } = require('../../pentacle-chat-core/src/services/lanesMap.ts');
+const { loadingRing } = require('./chat_status');
 
 // Drawing of the lanes card's screens as the phone draws them (`ReadableLanes.tsx`, `RoadMarks.tsx`, `GoalProgress.tsx`), in
 // the card's own DOM and the Web theme's tokens. The view models come from `lanes.js`; this file only draws them and
@@ -366,20 +367,16 @@ function drawHome(doc, body, model, ui, deps) {
 
 /* ---------- page states ---------- */
 
-/** A still loader line: its words for a screen reader, nothing that moves. */
+/** The ring of every wait. Its words are for a screen reader only. */
 function loading(doc, parent, id, text) {
-  const node = el(doc, 'p', 'next-lanes-loading', parent);
+  const node = loadingRing(doc, text);
   node.dataset.testid = id;
-  node.setAttribute('role', 'progressbar');
-  node.setAttribute('aria-busy', 'true');
-  node.setAttribute('aria-label', text);
-  node.textContent = text;
+  parent.appendChild(node);
   return node;
 }
 
-/** "<error> · Retry" as one button. */
-function retryLine(doc, parent, { id, error, laneId, kind, goalId }) {
-  const button = actionButton(doc, null, `${error} · Retry`, 'next-lanes-retry-line', parent, 'retry');
+function retryLine(doc, parent, { id, laneId, kind, goalId }) {
+  const button = actionButton(doc, null, 'Try again', 'next-lanes-retry-line', parent, 'retry');
   button.dataset.testid = id;
   button.dataset.laneId = laneId;
   button.dataset.readKind = kind;
@@ -477,7 +474,7 @@ function drawLanePage(doc, body, model, ui, deps) {
   // stands for the page in every state, so an open card keeps its place while the lane is read.
   if (model.state === 'waiting' || model.state === 'error' || model.state === 'loading' || model.error) {
     if (deps.questions) deps.questions(body);
-    if (model.state === 'waiting') { const wait = el(doc, 'p', 'next-lanes-wait', body); wait.dataset.testid = 'next-lanes-connection-wait'; wait.textContent = 'Waiting for connection'; }
+    if (model.state === 'waiting') loading(doc, body, 'next-lanes-connection-wait', 'Waiting for connection');
     // As the phone: a failed refresh shows its retry line in place of the page, even while the detail is held (F13).
     else if (model.state === 'error' || model.error) retryLine(doc, body, { id: 'next-lanes-detail-retry', error: model.error, laneId, kind: 'members' });
     else loading(doc, body, 'next-lanes-lane-loading', 'Loading lane');
@@ -548,7 +545,7 @@ function drawGoalPage(doc, body, model, ui, deps) {
   if (!model.complete) loading(doc, page, 'next-lanes-members-paging', 'Loading more specs');
   if (model.error) retryLine(doc, page, { id: 'next-lanes-goal-retry', error: model.error, laneId, kind: model.goalId ? 'goal' : 'members', goalId: model.goalId });
   if (model.segments && model.segments.total > 0) meter(doc, page, { segments: model.segments, unit: 'done', hours: model.hours, day: model.day, hatch: model.goalClass === 'waiting', testid: 'next-lanes-goal-bar' });
-  else { const none = el(doc, 'p', 'next-lanes-goal-none', page); none.dataset.testid = 'next-lanes-goal-no-items'; none.textContent = 'No items yet. The first one is not written.'; }
+  else { const none = el(doc, 'p', 'next-lanes-goal-none', page); none.dataset.testid = 'next-lanes-goal-no-items'; none.textContent = 'No items yet.'; }
   if (model.meta) { const meta = el(doc, 'p', 'next-lanes-goal-meta', page); meta.dataset.testid = 'next-lanes-goal-meta'; meta.textContent = model.meta; }
   if (model.facts.length) {
     const facts = el(doc, 'div', 'next-lanes-goal-facts', page);

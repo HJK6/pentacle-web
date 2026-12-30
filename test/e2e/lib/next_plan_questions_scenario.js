@@ -245,8 +245,8 @@ function installFixture({ question, thread, list, show, timeline }) {
 async function refuseOpen(ctx, form, answer) {
   const { session } = ctx;
   await session.eval(`window.__plan.bad = true; ${planButton(form)}.click(); true`);
-  const retry = `[...${el(form)}.querySelectorAll('button')].find(b => /retry/i.test(b.textContent))`;
-  await wait(ctx, `!!${retry}`, 'Retry after the plan read returns another notification');
+  const retry = `${el(form)}.querySelector('button.next-question-retry:enabled')`;
+  await wait(ctx, `${retry}?.textContent === 'Try again'`, 'Retry after the plan read returns another notification');
   assert.equal(await session.eval(`!!${el(reader)}`), false, 'a mismatched read cannot show an earlier copy');
   assert.ok(await session.eval(`(() => {
     const controls = ${el(form)}.querySelectorAll('.next-question-option,.next-question-own,.next-question-send,.next-question-skip');

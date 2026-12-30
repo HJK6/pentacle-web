@@ -10,7 +10,7 @@ const { visit, openChat, field } = require('./real_page');
 const json = JSON.stringify;
 const card = '.card.hosted-dashboard';
 const rows = "[...document.querySelectorAll('.popover:not([hidden]) .dashboard-choice')].map(row => row.textContent)";
-const RETRY = 'Hosted dashboards unavailable. Retry';
+const RETRY = 'Try again';
 const integrity = hash => `sha256-${Buffer.from(hash, 'hex').toString('base64')}`;
 
 function steps(ctx) {

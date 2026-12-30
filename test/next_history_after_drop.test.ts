@@ -944,3 +944,77 @@ test('random runs: no row is lost, none comes twice and no page is asked for in 
   t.diagnostic(`${runs} runs from seed ${from}`);
   assert.equal(failed.length, 0, `${failed.length} runs failed\n${failed.slice(0, Number(process.env.RANDOM_SHOW || 5)).join('\n')}`);
 });
+
+for (const own of [true, false]) {
+  test('Home filing reaches a confirmed input before its answer ' + (own ? 'in the sending tab' : 'in a second tab'), async t => {
+    const s = await open(t, 0, { primary: CHAT });
+    const text = 'Outline the walk', thread = 'thr-' + 'a'.repeat(32);
+    const input = () => s.store.selectSessionDetail(CHAT)?.transcriptItems.find(item => item.text === text);
+    const calls: number[][] = [];
+    let key = '', seq = 1, delivered = false;
+    s.client._capabilities = { thread_labels_v1: true };
+    s.answers.edit = (frame, asked) => {
+      if (asked.type !== 'thread_ledger.labels.read') return frame;
+      calls.push(asked.rows);
+      return { type: 'thread_ledger.labels.read.ok', request_id: asked.request_id, threads: { [thread]: { title: 'Walk' } },
+        rows: { [seq]: { message_id: key, thread_origin: { direction: 'for', thread_ids: [thread],
+          sent_thread_ids: delivered ? [thread] : [] } } } };
+    };
+    s.store.setSendBridge(async () => ({ ok: true }));
+    const id = own ? s.store.sendTurn(CHAT, text) : 'other-tab';
+    await flush();
+    s.history.invalidateOrigins(CHAT, true);
+    await flush();
+    assert.deepEqual(calls, [], 'no local input grants a label read');
+    key = id;
+    s.live(CHAT, { kind: 'USER', provider: 'composite', optimistic_id: id, message_id: id, text, raw: { assistant_composite: true, input_identity: id } });
+    await flush();
+    assert.ok(input());
+    assert.equal(input()?.threadOrigin, undefined);
+    if (own) {
+      const echo = s.store.getState().events.find(event => event.optimistic_id === id);
+      assert.equal(echo?.receiptDirectMatch, true);
+      assert.equal(echo?.correlatedDaemonSeq, 1);
+    }
+    const changed = () => s.history.invalidateOrigins(CHAT, false, { affected_seqs: [1] });
+    s.history.invalidateOrigins('fixture:other', false, { affected_seqs: [1] });
+    s.history.invalidateOrigins(CHAT, false, { affected_seqs: [2] });
+    await flush();
+    assert.deepEqual(calls, []);
+    s.history.invalidateOrigins(CHAT, true);
+    await flush();
+    assert.deepEqual(calls, [[1]], 'first filing refreshes the input by its server sequence');
+    assert.deepEqual(input()?.threadOrigin, { direction: 'for', threadIds: [thread], sentThreadIds: [] });
+    delivered = true;
+    changed();
+    await flush();
+    assert.deepEqual(input()?.threadOrigin, { direction: 'for', threadIds: [thread], sentThreadIds: [thread] });
+    key = 'other-input';
+    changed();
+    assert.equal(input()?.threadOrigin, undefined, 'withdraw before the read');
+    await flush();
+    assert.equal(input()?.threadOrigin, undefined, 'different message at the same sequence');
+    key = id;
+    seq = 2;
+    changed();
+    await flush();
+    assert.equal(input()?.threadOrigin, undefined, 'same message at a different sequence');
+    assert.deepEqual(calls, [[1], [1], [1], [1]]);
+  });
+}
+
+test('Home filing does not use an echo with another message identity', async t => {
+  const s = await open(t, 0, { primary: CHAT });
+  s.store.setSendBridge(async () => ({ ok: true }));
+  const text = 'Another walk', id = s.store.sendTurn(CHAT, text);
+  await flush();
+  s.live(CHAT, { kind: 'USER', provider: 'composite', optimistic_id: id, message_id: 'different',
+    text, raw: { assistant_composite: true } });
+  await flush();
+  const row = s.store.getState().events.find(event => event.optimistic_id === id);
+  assert.equal(row?.correlatedDaemonSeq, 1);
+  s.history.invalidateOrigins(CHAT, false, { affected_seqs: [1] });
+  await flush();
+  assert.deepEqual(s.labels, []);
+  assert.equal(s.store.selectSessionDetail(CHAT)?.transcriptItems.find(item => item.text === text)?.threadOrigin, undefined);
+});

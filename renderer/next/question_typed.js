@@ -2,10 +2,95 @@
 
 const { drawBlocks, icon, make } = require('./question_blocks');
 const model = require('./question_card_model');
+const { durableQuestionOptionBModel } = require('../durable_question_model');
 const { mountReview } = require('./question_review');
 const { mountReport } = require('./question_report');
 const { mountSecret } = require('./question_secret');
 const { mountPlanRow } = require('./question_plans');
+
+function drawHeading(doc, form, card, title, renderSource) {
+  // ---- head: kind, source, title, deadline
+  const kindRow = make(doc, 'div', 'nq-kind', form);
+  kindRow.dataset.testid = 'next-question-kind';
+  kindRow.appendChild(icon(doc, card.subkind === 'report' ? 'report' : model.isSecretCard(card) ? 'lock' : card.kind, 14));
+  make(doc, 'span', '', kindRow, model.kindLine(card));
+  renderSource?.(form);
+  make(doc, 'p', 'nq-title', form, title);
+}
+
+function drawDeadline(doc, form, card) {
+  if (card.deadline) {
+    const due = make(doc, 'div', 'nq-due', form);
+    due.appendChild(icon(doc, 'clock', 14));
+    make(doc, 'span', '', due, card.deadline);
+  }
+}
+
+function drawContext(doc, form, card, questionModel, drawEnv) {
+  if (card.blocks?.length) drawBlocks(doc, card.blocks, form, drawEnv);
+  else if ((questionModel.prompt || '').trim()) make(doc, 'p', 'next-question-prompt nq-body', form, questionModel.prompt.trim());
+}
+
+function recommendation(doc, card) {
+  const recommended = String(card.recommended ?? '');
+  return (target, option) => {
+    if (recommended && String(option.value) === recommended) make(doc, 'em', 'nq-rec', target, 'RECOMMENDED');
+  };
+}
+
+function drawOption(doc, button, option, mark) {
+  make(doc, 'span', 'next-question-mark', button).setAttribute('aria-hidden', 'true');
+  const words = make(doc, 'span', 'nq-option-words', button);
+  const titleRow = make(doc, 'span', 'nq-option-title', words);
+  make(doc, 'span', 'next-question-option-label', titleRow, option.label);
+  mark(titleRow, option);
+  if (option.description) make(doc, 'span', 'next-question-option-description', words, option.description);
+}
+
+// History uses the form's presentation without a draft, controls or send handlers.
+function completedQuestion(doc, notification, answer, key, transcriptKey, pictures) {
+  const question = durableQuestionOptionBModel(notification);
+  const card = model.cardOf(notification) || { kind: 'question' };
+  const options = model.rawOptions(model.shownNotification(notification));
+  const selected = options.filter((_, i) => answer.selectedIndices.includes(i + 1));
+  const labels = [...selected.map(option => option.label), answer.text].filter(Boolean);
+  const details = make(doc, 'details', 'next-question-card is-sent nq-completed', null);
+  details.dataset.disclosureKey = key;
+  details.dataset.transcriptKey = transcriptKey;
+  const summary = make(doc, 'summary', 'nq-form', details);
+  summary.setAttribute('aria-label', ['Answer sent', model.kindLine(card), question.header, ...labels].join(', '));
+  const receipt = make(doc, 'span', 'next-question-card-header', summary);
+  receipt.appendChild(icon(doc, 'ok', 14, 2.6));
+  make(doc, 'span', 'next-question-card-spacer', receipt, 'Answer sent');
+  receipt.appendChild(icon(doc, 'chevron', 15));
+  drawHeading(doc, summary, card, question.header);
+  const body = make(doc, 'div', 'nq-form', details);
+  drawDeadline(doc, body, card);
+  const env = { pictures };
+  drawContext(doc, body, card, question, env);
+  const mark = recommendation(doc, card);
+  function row(parent, option, on, compact) {
+    const node = make(doc, 'div', 'next-question-option', parent);
+    if (on) {
+      node.classList.add('is-selected');
+      node.setAttribute('role', 'group');
+      node.setAttribute('aria-label', 'Selected: ' + option.label);
+    }
+    if (!compact && option.image) node.appendChild(pictures.frame(option.image.blob, option.image.alt));
+    drawOption(doc, node, compact ? { label: option.label } : option, compact ? () => {} : mark);
+  }
+  const compact = make(doc, 'div', 'next-question-options nq-saved', summary);
+  for (const label of labels) row(compact, { label }, true, true);
+  if (options.length || answer.text) {
+    const list = make(doc, 'div', 'next-question-options nq-options', body);
+    options.forEach((option, i) => row(list, option, answer.selectedIndices.includes(i + 1), false));
+    if (answer.text && !selected.length) row(list, { label: answer.text }, true, false);
+  }
+  drawBlocks(doc, card.blocks_after, body, env);
+  if (answer.text && selected.length) make(doc, 'p', 'nq-body', body, answer.text);
+  if (answer.note) make(doc, 'p', 'nq-body', body, answer.note);
+  return details.outerHTML;
+}
 
 // The typed form: one question drawn as its card. It is built once per mount and painted in place
 // when its draft changes, so a note typed in one place appears in every other place that draws it.
@@ -40,23 +125,12 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
   if (card.subkind) form.dataset.subkind = card.subkind;
   const painters = [];
 
-  // ---- head: kind, source, title, deadline
-  const kindRow = make(doc, 'div', 'nq-kind', form);
-  kindRow.dataset.testid = 'next-question-kind';
-  kindRow.appendChild(icon(doc, reportCard ? 'report' : secretCard ? 'lock' : kind, 14));
-  make(doc, 'span', '', kindRow, model.kindLine(card));
-  opts.renderSource?.(form);
-  make(doc, 'p', 'nq-title', form, item.title);
-  if (card.deadline) {
-    const due = make(doc, 'div', 'nq-due', form);
-    due.appendChild(icon(doc, 'clock', 14));
-    make(doc, 'span', '', due, card.deadline);
-  }
+  drawHeading(doc, form, card, item.title, opts.renderSource);
+  drawDeadline(doc, form, card);
 
   const drawEnv = { pictures: api.pictures };
   const review = kind === 'review' && !reportCard ? mountReview(api, form, item, card, current) : null;
-  if (card.blocks?.length) drawBlocks(doc, card.blocks, form, drawEnv);
-  else if ((questionModel.prompt || '').trim()) make(doc, 'p', 'next-question-prompt nq-body', form, questionModel.prompt.trim());
+  drawContext(doc, form, card, questionModel, drawEnv);
   const report = reportCard ? mountReport(api, form, item, card, current) : null;
   const secret = secretCard ? mountSecret(api, form, item, card) : null;
 
@@ -198,10 +272,7 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
     const list = make(doc, 'div', 'next-question-options nq-options', form);
     list.setAttribute('role', multi ? 'group' : 'radiogroup');
     list.setAttribute('aria-label', 'Answers');
-    const recommended = String(card.recommended ?? '');
-    const mark = (target, option) => {
-      if (recommended && String(option.value) === recommended) make(doc, 'em', 'nq-rec', target, 'RECOMMENDED');
-    };
+    const mark = recommendation(doc, card);
     for (const row of model.optionRows(options)) {
       if (row.group !== undefined) buildGroupRow(list, row, mark);
       else if (row.option.entry) buildEntryRow(list, row.option, mark);
@@ -222,12 +293,7 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
     button.dataset.optionValue = String(option.value);
     button.setAttribute('role', multi ? 'checkbox' : 'radio');
     button.setAttribute('aria-checked', 'false');
-    make(doc, 'span', 'next-question-mark', button).setAttribute('aria-hidden', 'true');
-    const words = make(doc, 'span', 'nq-option-words', button);
-    const titleRow = make(doc, 'span', 'nq-option-title', words);
-    make(doc, 'span', 'next-question-option-label', titleRow, option.label);
-    mark(titleRow, option);
-    if (option.description) make(doc, 'span', 'next-question-option-description', words, option.description);
+    drawOption(doc, button, option, mark);
     button.addEventListener('click', () => select(option.value));
     painters.push(() => setSelected(button, draft.values.map(String).includes(String(option.value))));
   }
@@ -418,4 +484,4 @@ function mountTypedForm(api, parent, mount, item, card, opts = {}) {
   return form;
 }
 
-module.exports = { mountTypedForm };
+module.exports = { mountTypedForm, completedQuestion };

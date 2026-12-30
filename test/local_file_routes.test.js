@@ -151,8 +151,8 @@ test('retry preserves the displayed event and exact target tuple', async t => {
     const first = await fetch(base + urlFor({ target }));
     assert.equal(first.status, 404);
     const html = await first.text();
-    const retryHref = /<a class="download" href="([^"]+)">Retry<\/a>/.exec(html)?.[1];
-    assert.ok(retryHref, 'transient file failure offers Retry');
+    const retryHref = /<a class="download" href="([^"]+)">Try again<\/a>/.exec(html)?.[1];
+    assert.ok(retryHref, 'transient file failure offers Try again');
     const retryUrl = new URL(String(retryHref).replace(/&amp;/g, '&'), base);
     assert.equal(retryUrl.searchParams.get('stream_id'), STREAM);
     assert.equal(retryUrl.searchParams.get('generation'), GENERATION);
@@ -428,13 +428,24 @@ test('a drive-letter link reaches the reader with its drive mount and a POSIX li
   await withRoute(t, { text: 'Open [d](D:/reports/a.csv) or [m](/mnt/d/reports/a.csv)', openReader }, async ({ base }) => {
     const drive = await fetch(base + urlFor({ target: 'D:/reports/a.csv' }));
     assert.equal(drive.status, 503);
-    assert.match(await drive.text(), /drive is not available/);
+    assert.match(await drive.text(), /Can’t open this file/);
     await fetch(base + urlFor({ target: '/mnt/d/reports/a.csv' }));
   });
   assert.deepEqual(seen, [
     { hostId: 'fixture', filePath: '/mnt/d/reports/a.csv', mount: '/mnt/d' },
     { hostId: 'fixture', filePath: '/mnt/d/reports/a.csv', mount: undefined },
   ]);
+});
+
+test('a file without a preview says so and offers the original', async t => {
+  const target = '/tmp/notes.txt';
+  const openReader = async () => ({ basename: 'notes.txt', size: 5, stream: Readable.from([Buffer.from('notes')]), close: async () => {} });
+  await withRoute(t, { text: `Open [file](${target})`, openReader }, async ({ base }) => {
+    const reply = await fetch(base + urlFor({ target })), html = await reply.text();
+    assert.equal(reply.status, 200);
+    assert.match(html, /Preview is not available for this file\. Download the original\./);
+    assert.match(html, />Download original<\/a>/);
+  });
 });
 
 test('CSV preview keeps comma-only records and cells beyond the header width', () => {

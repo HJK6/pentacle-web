@@ -36,7 +36,7 @@ function shownNotification(notification) {
 }
 
 function kindLine(card) {
-  if (!card) return 'Question';
+  if (!card || !KIND_NAMES[card.kind]) return 'Question';
   const sub = card.kind === 'review' ? (card.subkind === 'report' ? 'REPORT' : 'DESIGN') : SUBKIND_NAMES[card.subkind];
   return [KIND_NAMES[card.kind], sub].filter(Boolean).join(' · ');
 }

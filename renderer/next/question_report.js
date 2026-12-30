@@ -38,7 +38,7 @@ function mountReport(api, form, item, card, current) {
   readError.setAttribute('role', 'alert');
   readError.hidden = true;
   const readErrorText = make(doc, 'span', 'nq-feedback-error nq-report-error-text', readError);
-  const retry = make(doc, 'button', 'next-question-retry nq-report-retry', readError, 'Retry');
+  const retry = make(doc, 'button', 'next-question-retry nq-report-retry', readError, 'Try again');
   retry.type = 'button';
   retry.addEventListener('click', () => { void reports.retry(report); });
 
@@ -241,15 +241,15 @@ function mountReport(api, form, item, card, current) {
       else if (sent?.delivery_status && sent.delivery_status !== 'delivered') receipt.textContent = 'Delivery failed';
       else if (sent) receipt.textContent = `Sent to ${reports.authorName(report.stream_id)} · ${sent.accepted} accepted · ${comments(sent.comments)} · ${sent.left} left`;
       writeError.textContent = info.v2 && info.asset?.revision !== report.revision
-        ? 'This publication is read-only. Open its new card to review it.' : info.writeError || '';
+        ? 'Open its new card to review' : info.writeError || '';
       writeError.hidden = !writeError.textContent;
       const open = reports.showing(report);
       chip.replaceChildren(icon(doc, 'expand', 12), open ? 'Open beside' : 'Open report');
       tile.classList.toggle('is-open', open);
       tile.setAttribute('aria-label', `${report.title}, ${open ? 'open beside' : 'open report'}`);
       readError.hidden = !info.error;
-      readErrorText.textContent = info.failed === 'comments' ? 'The comments on the report could not be read.' : 'The report could not be read.';
-      if (info.failed === 'review') readErrorText.textContent = 'The review could not be read.';
+      readErrorText.textContent = info.failed === 'comments' ? '' : '';
+      if (info.failed === 'review') readErrorText.textContent = '';
       retry.dataset.paintDisabled = String(!!info.loading);
       const rec = draft.reject;
       if (info.v2) rejectHost.remove();

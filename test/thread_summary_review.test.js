@@ -142,7 +142,7 @@ test('Event log marks incomplete history when the independent timeline read time
   assert.match(content,/Visible authored history/);
   assert.match(content,/Partial history|History unavailable/);
   timelineAvailable = true;
-  [...doc.querySelectorAll('button')].find(b=>b.textContent==='Retry thread history').click(); await flush(); await flush();
+  [...doc.querySelectorAll('button')].find(b=>b.textContent==='Try again').click(); await flush(); await flush();
   assert.equal(timelineReads, 2); assert.doesNotMatch(doc.querySelector('.thread-status-content').textContent,/History unavailable/);
 });
 

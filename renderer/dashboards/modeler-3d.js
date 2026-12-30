@@ -26,7 +26,9 @@
     function setState(state, message) {
       shell.dataset.modelerState = state;
       container.dataset.boardState = state === 'loaded' ? 'ready' : state === 'loading' ? 'loading' : state === 'unavailable' ? 'unavailable' : 'error';
-      status.textContent = message; reload.textContent = state === 'blocked' ? 'Retry' : 'Reload';
+      if (state === 'loading') status.innerHTML = '<i class="next-ring" role="img" aria-label="Loading dashboard"></i>';
+      else status.textContent = message;
+      reload.textContent = state === 'blocked' ? 'Try again' : 'Reload';
       root.PentacleHarness?.emit?.('dashboard:state', { subsystem: 'dashboards', bug_ref: 'hosted_dashboards_registry', data: { state } });
     }
     function clearFrame() {
@@ -56,21 +58,21 @@
     }
     async function load() {
       if (refs.disposed) return;
-      clearFrame(); openError.hidden = true; setState('loading', 'Loading dashboard…');
+      clearFrame(); openError.hidden = true; setState('loading');
       const generation = refs.generation;
       const url = await admission(generation); if (!url) return;
       const frame = doc.createElement('iframe'); frame.title = `${name} viewer`;
       frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups'); frame.setAttribute('referrerpolicy', 'no-referrer');
       frame.setAttribute('allow', 'xr-spatial-tracking; fullscreen'); frame.setAttribute('loading', 'lazy');
-      function finish(state, message) {
+      function finish(state) {
         if (refs.disposed || refs.generation !== generation || shell.dataset.modelerState !== 'loading') return;
-        clearTimeout(refs.timer); refs.timer = null; setState(state, message);
+        clearTimeout(refs.timer); refs.timer = null; setState(state, '');
       }
-      const onLoad = () => finish('loaded', 'Loaded');
-      const onError = () => finish('blocked', 'Could not open dashboard. Retry.');
+      const onLoad = () => finish('loaded');
+      const onError = () => finish('blocked');
       frame.addEventListener('load', onLoad); frame.addEventListener('error', onError);
       refs.cleanupFrame = () => { frame.removeEventListener('load', onLoad); frame.removeEventListener('error', onError); };
-      refs.frame = frame; refs.timer = setTimeout(() => finish('blocked', 'Could not open dashboard: navigation timed out. Retry.'), 15000);
+      refs.frame = frame; refs.timer = setTimeout(() => finish('blocked'), 15000);
       // Both admission results are current at the sole iframe assignment.
       frame.src = url; viewport.appendChild(frame);
     }

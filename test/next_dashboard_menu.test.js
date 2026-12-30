@@ -174,7 +174,7 @@ test('a republished catalog runs the new version when reopened, a rollback the o
     refused();
     page.openMenu();
     await flush();
-    assert.deepEqual(page.menu().map(row => row.textContent), ['Design', 'Hosted dashboards unavailable. Retry']);
+    assert.deepEqual(page.menu().map(row => row.textContent), ['Design', 'Try again']);
     assert.equal(page.$('.hosted-dashboard').hidden, true, 'the open board of the old catalog is closed');
     assert.equal(body(), '');
     page.openMenu();

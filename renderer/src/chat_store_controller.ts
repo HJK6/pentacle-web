@@ -4,6 +4,7 @@ import {
   applyPentacleEvent,
   applyFetchedStreamEvents,
   decodeThreadOrigin,
+  threadOriginSequence,
   replaceThreadOrigins,
   applyPentacleWorkingState,
   applyPentacleHostStatus,
@@ -662,6 +663,11 @@ export class ChatStoreController {
     const current = this.state.historyExpandedStreamIds ?? [];
     if (current.includes(streamId)) return;
     this.setState({ ...this.state, historyExpandedStreamIds: [...current, streamId] });
+  }
+
+  // The private echo proof belongs to the store bundle, not the page bundle.
+  threadOriginSequence(event: PentacleEvent): number | undefined {
+    return threadOriginSequence(event);
   }
 
   /** Current immutable read-path state. */
@@ -1415,7 +1421,7 @@ export class ChatStoreController {
           try {
             await registered.verify();
             if (registered.waits) generation = this.socketGeneration;
-            else if (this.socketGeneration !== generation) throw new Error("Couldn’t verify the thread’s agent. Your draft is saved.");
+            else if (this.socketGeneration !== generation) throw new Error('Not sent');
           } catch (error) {
             try { registered.onRefused?.(error); } catch (_) { /* The delivery state still records the refusal. */ }
             delete registered.onRefused;
@@ -1448,7 +1454,7 @@ export class ChatStoreController {
       .then((result) => {
         if (this.disposed) return;
         if (result && result.ok === false) {
-          const changed = result.code === 'thread_chat_stale' ? 'The thread’s agent changed.' : '';
+          const changed = result.code === 'thread_chat_stale' ? 'Not sent' : '';
           if (changed) try { refused?.(new Error(changed)); } catch (_) { /* The failed row still records the refusal. */ }
           // Refused before anything was typed.
           const refusal = !!changed || result.phase === 'not_started' || result.delivery === 'not_landed';

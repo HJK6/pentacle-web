@@ -11,7 +11,7 @@ async function nextHostedDashboards(ctx) {
   if (!configureModeler || !modelerFixtureUrl || !catalog) throw new Error('Hermetic dashboard fixture hooks are missing');
   const rows = "[...document.querySelectorAll('.popover:not([hidden]) .dashboard-choice')].map(row => row.textContent)";
   const card = '.card.hosted-dashboard';
-  const retryName = 'Hosted dashboards unavailable. Retry';
+  const retryName = 'Try again';
   const observe = () => session.eval(`(() => {
     const card = document.querySelector(${JSON.stringify(card)});
     const frame = card?.querySelector('iframe');
@@ -71,7 +71,7 @@ async function nextHostedDashboards(ctx) {
     await openMenu();
     await session.waitFor(`${rows}.includes(${JSON.stringify(retryName)})`, { timeoutMs });
     const failed = await session.eval(rows);
-    report.ok('a removed catalog drops its views and shows one explicit Retry row after the built-ins',
+    report.ok('a removed catalog drops its views and shows one Try again row after the built-ins',
       failed[0] === 'Design' && !failed.includes('3D Modeler') && failed.filter(name => name === retryName).length === 1
       && failed.at(-1) === retryName, { failed });
     await session.waitFor(`document.querySelector('${card}').hidden === true`, { timeoutMs });
@@ -79,7 +79,7 @@ async function nextHostedDashboards(ctx) {
     catalog.publishBody(body);
     await choose(retryName);
     await session.waitFor(`!${rows}.includes(${JSON.stringify(retryName)}) && ${rows}.includes('3D Modeler')`, { timeoutMs });
-    report.ok('Retry reads at once and keeps the menu open', await session.eval("document.querySelector('.popover:not([hidden]) .dashboard-choice') !== null"));
+    report.ok('Try again reads at once and keeps the menu open', await session.eval("document.querySelector('.popover:not([hidden]) .dashboard-choice') !== null"));
   } finally {
     if (configured) await configureModeler(null);
   }

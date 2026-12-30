@@ -44,11 +44,11 @@ function createQuestionLater({ document, cc, threadHome = () => false, openThrea
     redraw();
     try {
       const result = await cc.promptSnooze({ question_id: item.id, until });
-      if (!result?.ok) throw new Error(result?.error || 'Could not update the return time.');
+      if (!result?.ok) throw new Error(result?.error || 'Try again.');
       state.mode = null;
       onSnoozed?.(item, until);
     } catch (error) {
-      state.error = error?.message || 'Could not update the return time.';
+      state.error = error?.message || 'Try again.';
     } finally {
       state.sending = false;
       redraw();
@@ -61,15 +61,15 @@ function createQuestionLater({ document, cc, threadHome = () => false, openThrea
     state.error = '';
     try {
       if (state.sendId) {
-        if (!retryLaterMessage?.(state.sendId)) throw new Error('Message could not be sent.');
+        if (!retryLaterMessage?.(state.sendId)) throw new Error('Not sent');
       } else {
         // The agent gets its own words back: the title as asked, not as drawn in the device zone.
         const asked = String(item.notification?.title || item.notification?.question?.title || '').trim() || item.title;
         state.sendId = sendLaterMessage?.(questionLaterMessage(item.id, asked, state.draft)) || '';
-        if (!state.sendId) throw new Error('Message could not be sent.');
+        if (!state.sendId) throw new Error('Not sent');
       }
     } catch (error) {
-      state.error = error?.message || 'Message could not be sent.';
+      state.error = error?.message || 'Not sent';
     }
     redraw();
   }

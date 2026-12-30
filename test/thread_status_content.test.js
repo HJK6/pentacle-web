@@ -122,8 +122,9 @@ test('unknown denominator has no arc, waiting without an exact card has no amber
   assert.doesNotMatch(root.textContent, /Objective|unknown/);
   assert.equal(root.querySelector('.thread-status-freshness'), null);
   assert.doesNotMatch(root.textContent, /Keep two tracks|Which phone|One grid/);
-  [...root.querySelectorAll('button')].find(b => b.textContent === 'Retry status').click();
-  [...root.querySelectorAll('button')].find(b => b.textContent === 'Retry thread history').click();
+  const again = [...root.querySelectorAll('button')].filter(b => b.textContent === 'Try again');
+  assert.equal(again.length, 2);
+  for (const button of again) button.click();
   assert.deepEqual(retry, [true, 'older']);
 });
 

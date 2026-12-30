@@ -1573,17 +1573,14 @@ test('an existing linked draft still opens and can be unlinked without losing it
   assert.equal(sent.input, 'Keep these words');
 });
 
-test('source navigation is offered only for an accessible link in the current detail', async t => {
+test('a thread that was started from another one shows no link to it', async t => {
   const id = 'thr-' + 'c'.repeat(32);
   const older = {...wire.list.threads[0], thread_id: id, canonical_thread_id: id, title: 'Origin'};
   const list = {...wire.list, threads: [...wire.list.threads, older]};
-  const page = await recordPanel(t, { list, show: frame => frame.thread_id === id ?
-    {...noLead, ...older} : {...noLead, linked_from: id} });
-  page.button('Open source').click(); await flush();
-  assert.equal(page.calls('thread_ledger.thread.show').at(-1).thread_id, id);
+  const page = await recordPanel(t, { list, show: () => ({...noLead, linked_from: id}) });
+  assert.ok(page.doc.querySelector('.threads-detail .threads-links'));
   assert.equal(page.button('Open source'), undefined);
-  const hidden = await recordPanel(t, { show: () => ({...noLead, linked_from: id}) });
-  assert.equal(hidden.button('Open source'), undefined);
+  assert.equal(page.doc.querySelector('.threads-links').hidden, true);
 });
 
 test('an explicit first send opens the returned conversation from the refreshed list', async t => {
@@ -1781,7 +1778,7 @@ test('removing an image during upload cannot send the changed draft or the old p
   finish(uploaded); await flush();
   assert.equal(page.calls(appendV2).length, 0);
   assert.equal(page.input.value, 'Caption');
-  assert.match(page.doc.body.textContent, /Draft changed/);
+  assert.match(page.doc.body.textContent, /Not sent/);
 });
 
 test('linked first send keeps the original source and image across a lost reply', async t => {
@@ -2508,7 +2505,7 @@ test('mounted By lane reacts to inventory alone and retains opening draft, focus
   assert.equal(opening.value, 'Keep my draft');
   assert.deepEqual([opening.selectionStart, opening.selectionEnd], [2, 5]);
   current = { ...current, inventoryCurrent: false }; listener();
-  assert.deepEqual(headings(), ['Lane unavailable', 'Lane unavailable']);
+  assert.deepEqual(headings(), ['', '']);
   assert.equal(document.querySelectorAll('.threads-row').length, 2);
   assert.equal(reads, 1);
   connectionEpoch = 2;
@@ -3348,10 +3345,10 @@ test('Back during a held thread send leaves one claim, the words and one later S
   assert.equal(page.doc.querySelectorAll('.voice-host').length, 1);
   assert.equal(box(page).value, 'say it once');
   page.button('Send').click(); await flush();
-  assert.match(page.doc.querySelector('.composer-host').textContent, /A message is already sending\. Please wait\./);
+  assert.match(page.doc.querySelector('.composer-host').textContent, /Sending/);
   assert.equal(page.calls(appendV2).length, 0);
   first(); await flush(); await flush();
-  assert.doesNotMatch(page.doc.querySelector('.composer-host').textContent, /already sending/, 'the notice ends with the abandoned send');
+  assert.doesNotMatch(page.doc.querySelector('.composer-host').textContent, /Sending/, 'the notice ends with the abandoned send');
   assert.equal(page.calls(appendV2).length, 0); assert.equal(box(page).value, 'say it once');
   page.button('Send').click(); await flush(); await flush();
   assert.deepEqual(page.calls(appendV2).map(frame => frame.input), ['say it once']);
@@ -3651,7 +3648,7 @@ test('a picture-only Send from a second box does not replace the words of the fi
   const send = async () => { second.querySelector('[data-next-send]').click(); await by.rest(); };
   await send();
   assert.deepEqual([by.sent(page), second.querySelector('[data-next-message]').value, second.querySelector('[role=alert]').textContent],
-    [[], 'words of the first box', 'Draft changed. Check your message and send again.']);
+    [[], 'words of the first box', 'Not sent']);
   await send();
   assert.deepEqual(by.sent(page), [['words of the first box', 'a.png']]);
 });
@@ -3848,3 +3845,39 @@ for (const boundary of ['more', 'end', 'unknown']) {
     }
   });
 }
+
+test('a failed first read of the saved first message never opens an empty box over it', async t => {
+  const backing = storeFixture(); let fail = false, failures = 0;
+  const store = { close() {}, transact: fn => backing.transact(tx => fn({ ...tx, get: async key => {
+    if (fail && String(key).includes('public-opening-v2')) { fail = false; failures++; throw new Error('one failed read'); }
+    return tx.get(key);
+  } })) };
+  const first = await openFirstMessage(t, { store }); await first.edit('Previously saved'); await first.close();
+  const open = () => recordPanel(t, { store, select: false, list: blankList });
+  fail = true;
+  const back = await open(); await flush();
+  assert.equal(failures, 1);
+  assert.equal([...back.doc.querySelectorAll('.threads-compose button')].some(button => button.textContent === 'New thread' && !button.closest('[hidden]')), false);
+  await back.close();
+  const again = await open(); await flush();
+  assert.equal(again.doc.querySelector('[aria-label="First message"]').value, 'Previously saved');
+});
+
+for (const down of ['the list and the status', 'only the status'])
+  test(`a first message whose answer was lost is found again after ${down} could not be read`, async t => {
+    const page = await openFirstMessage(t, { reply: async () => { throw new Error('temporary outage'); } });
+    await page.edit('Only once'); page.button('Send').click(); await flush();
+    const [original] = page.calls(startV2); await page.close();
+    let outage = true;
+    const back = await recordPanel(t, { store: page.store, select: false,
+      list: () => { if (outage && down !== 'only the status') throw new Error('temporary outage'); return blankList; },
+      reply: frame => { if (outage) throw new Error('temporary outage'); return { state: 'saved', dispatch_id: 'saved-1', original_request_id: frame.original_request_id }; } });
+    await flush(); await flush();
+    outage = false;
+    await back.refresh(); await flush();
+    back.button('Check status')?.click(); await flush(); await flush();
+    assert.equal(back.doc.querySelector('.threads-compose-note').textContent, 'Sent');
+    assert.equal(back.calls(startV2).length, 0);
+    assert.ok(back.calls(startStatus).length);
+    assert.ok(back.calls(startStatus).every(frame => frame.original_request_id === original.request_id));
+  });

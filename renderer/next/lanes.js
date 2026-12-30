@@ -648,7 +648,7 @@ function specDetailView(lane, route, reads, questions, now) {
     meta: [worked, seats || readableUnassigned(member), checks?.bar ? null : estimate].filter(Boolean).join(' · '),
     summary: member.summary_line || null,
     checks,
-    checksBar: checks?.bar && { ...checks.bar, label: ` checks resolved${estimate ? ` · ${estimate}` : ''}`, hatch: blocked },
+    checksBar: checks?.bar && { ...checks.bar, label: ` checks${estimate ? ` · ${estimate}` : ''}`, hatch: blocked },
     trouble: readableTrouble(member, now).join(' · ') || null,
     facts,
     recent,

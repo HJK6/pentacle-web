@@ -2,6 +2,7 @@
 
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const { leadsByThread } = require('./thread_replace');
+const { NOT_SENT } = require('./draft_claim');
 const present = value => typeof value === 'string' && !!value.trim();
 const same = (a, b) => present(a?.stream_id) && present(a.generation)
   && a.stream_id === b?.stream_id && a.generation === b?.generation;
@@ -93,8 +94,8 @@ function createThreadChat({ namespace, store, cc }) {
 // write. A fresh socket may have the same account but a different epoch.
 function registeredSendGuard({ cc, namespace, threadId, streamId, generation }) {
   const expected = { stream_id: streamId, generation };
-  const unavailable = () => new Error('Couldn’t verify the thread’s agent. Your draft is saved.');
-  const changed = () => new Error('The thread’s agent changed.');
+  const unavailable = () => new Error(NOT_SENT);
+  const changed = () => new Error(NOT_SENT);
   const verify = async () => {
     if (!namespace || !present(threadId) || !present(streamId) || !present(generation)) throw unavailable();
     let scope, result, current;

@@ -1,6 +1,7 @@
 'use strict';
 
 const layout = require('./layout');
+const { loadingRing } = require('./chat_status');
 const selector = '.slot-chat-media-button[data-next-picture]';
 
 function pictureFrom(transcript, button) {
@@ -50,7 +51,7 @@ function createPictureCard(card, { close, full }) {
     clear();
     const current = generation;
     title.textContent = title.title = img.alt = picture.name;
-    status.textContent = 'Loading picture…';
+    status.replaceChildren(loadingRing(doc, 'Loading picture'));
     status.hidden = false;
     const unavailable = () => {
       if (current !== generation) return;

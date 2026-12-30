@@ -53,7 +53,7 @@ test('unknown status never exposes retry even when an older stored state was not
   const view = await mountThreadComposer(x.dom.window.document.querySelector('#host'), x.options);
   t.after(async () => { await view.dispose(); x.dom.window.close(); }); await flush();
   const row = x.dom.window.document.querySelector('[data-thread-request-id="original"]');
-  assert.match(row.textContent, /Delivery unknown/);
+  assert.match(row.textContent, /Sending/);
   assert.equal([...row.querySelectorAll('button')].some(item => item.textContent === 'Retry' && !item.hidden), false);
 });
 

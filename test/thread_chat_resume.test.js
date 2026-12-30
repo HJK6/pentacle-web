@@ -57,7 +57,7 @@ test('a verified one-hop resume permits a new Web reply after restart and fences
   f.replace({ ...show(resumed), chat_resume: proof });
   const target = await f.resolve();
   assert.deepEqual(target, resumed, 'authorized resumed generation must replace the exact previous receipt');
-  await assert.rejects(f.pending(), /agent changed/);
+  await assert.rejects(f.pending(), /Not sent/);
   await f.prepare(target, 'after restart')();
   assert.deepEqual(f.writes, [['before restart', 'first'], ['after restart', 'second']]);
   f.replace(show(resumed));
@@ -107,7 +107,7 @@ test('a Web receipt survives two verified resumes without retargeting a pending 
   f.replace({ ...show(live), chat_resume: chain });
   const target = await f.resolve();
   assert.deepEqual(target, live, 'the saved receipt must match the verified resume chain');
-  await assert.rejects(f.pending(), /agent changed/);
+  await assert.rejects(f.pending(), /Not sent/);
   await f.prepare(target, 'after two resumes')();
   f.replace(show(live));
   assert.deepEqual(await f.resolve(), live);

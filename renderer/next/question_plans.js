@@ -1,9 +1,8 @@
 'use strict';
 
 const { durableQuestionNotificationId } = require('../durable_question_model');
+const { loadingRing } = require('./chat_status');
 const { parseMarkdown } = require('../../pentacle-chat-core/src/services/markdown.ts');
-
-const UNREADABLE = 'The plan could not be read.';
 
 const plainText = tokens => tokens.map(token => token.value ?? (token.children ? plainText(token.children) : ' ')).join('');
 
@@ -40,7 +39,7 @@ function createQuestionPlans({ cc, env, changed }) {
       || question.question_id !== item.id || question.notification_id !== durableQuestionNotificationId(item.notification)
       || plan?.revision !== item.card.plan.revision || typeof plan.markdown !== 'string'
       || await revisionOf(plan.markdown, env.crypto.subtle) !== plan.revision
-      || (await cc.threadScopeGet()).namespace !== scope.namespace) throw new Error(UNREADABLE);
+      || (await cc.threadScopeGet()).namespace !== scope.namespace) throw new Error('plan refused');
     return { revision: plan.revision, markdown: plan.markdown, threadId: question.current_thread_id };
   }
 
@@ -56,7 +55,7 @@ function createQuestionPlans({ cc, env, changed }) {
     if (state.running === ticket) state.running = null;
     if (held.get(item.id) !== state || state.ticket !== ticket) return null;
     if (plan && state.plan?.revision !== plan.revision) state.heading = planHeading(plan.markdown);
-    Object.assign(state, { plan, phase: plan ? 'ready' : 'failed', message: plan ? '' : UNREADABLE });
+    Object.assign(state, { plan, phase: plan ? 'ready' : 'failed', message: '' });
     changed(item.id);
     return plan;
   }
@@ -81,7 +80,8 @@ function createQuestionPlans({ cc, env, changed }) {
   };
 }
 
-// The row on the card that opens the plan, and what stands in the way of it.
+// The row on the card that opens the plan, a ring while it is read, and what stands in the way of it: always
+// Try again, and `message` where the answer was not sent or the question is not here any more.
 function mountPlanRow({ make, icon, doc, parent, state, onOpen, onRetry }) {
   const box = make(doc, 'div', 'nq-plan', parent);
   const open = make(doc, 'button', 'nq-plan-open', box);
@@ -91,23 +91,25 @@ function mountPlanRow({ make, icon, doc, parent, state, onOpen, onRetry }) {
   make(doc, 'b', '', words, 'Read full plan');
   const heading = make(doc, 'span', 'nq-plan-heading', words);
   make(doc, 'span', 'nq-plan-go', open, 'Open').setAttribute('aria-hidden', 'true');
+  const ring = loadingRing(doc, 'Checking the plan…');
   let problem = null;
   open.addEventListener('click', onOpen);
   return function paint() {
-    const { phase, heading: title, message: words } = state();
+    const { phase, heading: title, message } = state();
     open.dataset.paintDisabled = String(phase !== 'ready');
-    heading.textContent = phase === 'ready' ? title : phase === 'failed' ? '' : 'Checking the plan…';
+    heading.textContent = phase === 'ready' ? title : '';
     heading.hidden = !heading.textContent;
+    if (phase === 'ready' || phase === 'failed') ring.remove(); else if (!ring.isConnected) words.append(ring);
     if (phase !== 'failed') { problem?.remove(); problem = null; return; }
     if (!problem) {
       problem = make(doc, 'div', 'nq-plan-problem', box);
       problem.setAttribute('role', 'status');
       make(doc, 'span', '', problem);
-      const retry = make(doc, 'button', 'next-question-retry', problem, 'Retry');
+      const retry = make(doc, 'button', 'next-question-retry', problem, 'Try again');
       retry.type = 'button';
       retry.addEventListener('click', onRetry);
     }
-    problem.firstChild.textContent = words;
+    problem.firstChild.textContent = message;
   };
 }
 

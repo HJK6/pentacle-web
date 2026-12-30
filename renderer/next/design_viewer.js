@@ -4,6 +4,7 @@ const { getDesignTarget } = require('./design_board');
 const { designThumbnailUrl, mountDesignCanvas, pointerIcon } = require('./design_canvas');
 const { boardScreens, isSectioned, reviewOf, sectionByTitle, sectionDesign, sectionGroups, setDesign } = require('./design_scope');
 const { dashboardHome, drawDashboardTile, drawProjectChoices } = require('./dashboard_home');
+const { loadingRing } = require('./chat_status');
 
 const catalogInterval = 10_000;
 const seenKey = 'pentacle.next.design.seen';
@@ -325,7 +326,8 @@ function createDesignViewer(root, options = {}) {
     homeContents.replaceChildren();
     if (pinnedTarget && !active) {
       const message = add(homeContents, 'div', 'design-empty');
-      add(message, 'p', '', pinnedFailure || 'Loading saved design revision…').setAttribute('role', 'status');
+      if (pinnedFailure) add(message, 'p', '', pinnedFailure).setAttribute('role', 'status');
+      else message.append(loadingRing(document, 'Loading design…'));
       if (pinnedFailure) {
         const current = getDesignTarget(catalog?.projects ?? [], pinnedTarget);
         if (current.design) {
@@ -345,7 +347,7 @@ function createDesignViewer(root, options = {}) {
     if (notice) add(homeContents, 'p', 'design-notice', notice).setAttribute('role', 'status');
     if (!catalog) {
       const message = add(homeContents, 'div', 'design-empty');
-      add(message, 'p', '', failed ? 'Design did not load' : 'Loading…').setAttribute('role', 'status');
+      if (!failed) message.append(loadingRing(document, 'Loading designs…'));
       if (failed) control(message, 'Try again', '', 'Try again', () => { failed = false; renderHome(); void refresh(); });
       return;
     }
@@ -744,7 +746,7 @@ function createDesignViewer(root, options = {}) {
 
   async function loadPinned(signal) {
     const target = pinnedTarget;
-    const missing = 'This design revision is no longer available.';
+    const missing = 'Not available any more';
     let failure = missing;
     try {
       const response = await fetch(`/api/designs/${target.project_id}/${target.revision_id}`, { signal });
@@ -763,11 +765,11 @@ function createDesignViewer(root, options = {}) {
             openDesign(project, design, screen, null, true, ids.length ? { set: { ids } } : {});
             return;
           }
-          failure = 'The requested board or screen is unavailable in this design revision.';
+          failure = 'Not available any more';
         }
-      } else if (response.status !== 404) failure = 'Saved design revision did not load.';
+      } else if (response.status !== 404) failure = 'Design did not load';
     } catch (error) {
-      failure = 'Saved design revision did not load.';
+      failure = 'Design did not load';
     }
     if (!signal.aborted && target === pinnedTarget) {
       pinnedFailure = failure;

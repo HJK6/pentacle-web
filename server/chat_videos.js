@@ -13,7 +13,7 @@ const LEAVE_MS = 5_000;
 const HEADERS = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff',
   'cross-origin-resource-policy': 'same-origin' };
 const STATUS = { chat_video_unknown: 404, chat_video_off: 404, chat_video_gone: 410, chat_video_range_invalid: 416 };
-const AWAY = { error: 'Not available right now', code: 'chat_video_away' };
+const AWAY = { error: 'Not available', code: 'chat_video_away' };
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /** At most `limit` tasks at a time, first come first served. */
@@ -64,7 +64,7 @@ function createChatVideoRoute({ client, authorize = () => false, originAllowed =
     setTimeout(() => { if (!req.complete) socket.destroy(); }, LEAVE_MS).unref();
   }
 
-  const notFound = (req, res) => json(req, res, 404, { error: 'This video does not exist.', code: 'chat_video_unknown' });
+  const notFound = (req, res) => json(req, res, 404, { error: 'Not available', code: 'chat_video_unknown' });
 
   function refuse(req, res, error, otherwise) {
     const status = STATUS[error?.error_code];

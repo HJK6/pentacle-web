@@ -55,10 +55,10 @@ async function reportReview(ctx) {
     await wait('q(\'.rail-button[aria-label^="Questions"]\')?.dataset.count === "1"', 'report question in queue');
     await click('.rail-button[aria-label^="Questions"]');
     await wait('q(".nq-report-error")?.hidden === false', 'failed first read');
-    await check('33: one disabled button, Retry and no Reject', `q('.nq-report-submit')?.disabled && !q('.nq-report-reject') && q('.nq-report-retry')`);
+    await check('33: one disabled button, Try again and no Reject', `q('.nq-report-submit')?.disabled && !q('.nq-report-reject') && q('.nq-report-retry')`);
     await run('plan.failRead = false');
     await click('.nq-report-retry');
-    await wait('!!q(".nq-report-counts")?.innerText.includes("7 left")', 'counts after Retry');
+    await wait('!!q(".nq-report-counts")?.innerText.includes("7 left")', 'counts after Try again');
     await check('8, 9, 31: read names this build and card has Submit and Later', `
       plan.log[0][1].report_schema === 2 && plan.log[0][1].client_name === 'web' &&
       plan.log[0][1].client_build === window.__PENTACLE_CONFIG__.buildId && !!plan.log[0][1].client_build &&
@@ -95,7 +95,7 @@ async function reportReview(ctx) {
       await click('.rv-send');
     };
     await speak();
-    await wait('q(".rv-compose .nq-report-comment-error")?.textContent.includes("transcribed")', 'inline transcription error');
+    await wait('q(".rv-compose .nq-report-comment-error")?.textContent === "Not recorded. Try again."', 'inline transcription error');
     await check('28: failed voice returns the field and adds nothing', `!q('.rv-box textarea').hidden && !plan.review.comments.length`);
     await run('fixtureAudio.close()');
     await run(`plan.transcript = 'Check all sites'`);

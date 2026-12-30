@@ -1,5 +1,6 @@
 'use strict';
 
+const { loadingRing } = require('./chat_status');
 const { setLaneHue } = require('./thread_filing');
 const { utcLocalizer } = require('../../pentacle-chat-core/src/services/utcProse.ts');
 
@@ -37,7 +38,6 @@ function mountThreadDecision(host, controller, context) {
     const note = add(host, 'section', 'thread-recap');
     add(note, 'small', '', 'Recap');
     add(note, 'strong', '', localize(recap.summary));
-    if (recap.owner) add(note, 'span', '', 'Owner · ' + recap.owner);
     if (recap.next) add(note, 'span', '', 'Next · ' + localize(recap.next));
   }
   if (back) button(host, 'threads-review-link', '‹ All pending', back);
@@ -49,8 +49,7 @@ function mountThreadDecision(host, controller, context) {
       if (kind === 'merge') {
         const info = add(host, 'div', 'threads-merge-preview');
         add(info, 'strong', '', 'Merge into ' + preview.survivor_title);
-        add(info, 'span', '', preview.link_count + (preview.link_count === 1 ? ' link' : ' links')
-          + (preview.released_lead ? ' · Lead released: ' + preview.released_lead.stream_id : ''));
+        add(info, 'span', '', preview.link_count + (preview.link_count === 1 ? ' link' : ' links'));
       }
       if (kind === 'defer') add(host, 'p', 'threads-review-date', localize('Return ' + proposal.due_at));
       Object.assign(context, { proposal, sendReview });
@@ -78,7 +77,6 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
   back.setAttribute('aria-label', 'Back to threads');
   const title = add(head, 'div', '');
   add(title, 'h2', '', 'All pending');
-  const count = add(title, 'span', '');
   const body = add(root, 'div', 'threads-pending-body');
   const list = add(body, 'div', 'threads-pending-list');
   const doc = root.ownerDocument;
@@ -125,7 +123,6 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
     prior = signature;
     unmount?.(); unmount = null;
     list.replaceChildren();
-    count.textContent = items.length + (items.length === 1 ? ' decision' : ' decisions');
     if (notice) add(list, 'p', 'threads-review-notice', notice).setAttribute('role', 'status');
     if (!items.length) add(list, 'p', 'threads-empty', 'Nothing pending.');
     current = active?.id;
@@ -164,16 +161,16 @@ function mountAllPending(root, { controller, mark, browseState, onBack, onThread
         const host = add(list, 'div', 'threads-pending-answer');
         if (proposal) unmount = mountThreadDecision(host, controller, context);
         else {
-          host.textContent = 'Checking question…';
+          host.append(loadingRing(doc, 'Checking question…'));
           unmount = () => { context.threadScope.active = false; };
           void verify(context.questions[0], thread.id).catch(() => false).then(valid => {
             if (!context.threadScope.active) return;
             const saved = takeEditor();
-            host.textContent = valid ? '' : 'Question unavailable in this thread.';
+            host.textContent = '';
             if (valid) {
               unmount = mountThreadDecision(host, controller, context);
               if (saved) controller.restoreFocus?.(saved.focus, { host, top: saved.top, refocus: saved.refocus });
-            } else button(host, 'threads-review-link', 'Retry', () => {
+            } else button(host, 'threads-review-link', 'Try again', () => {
               prior = null;
               browseState.pendingTop = body.scrollTop;
               update(decisions, notice);

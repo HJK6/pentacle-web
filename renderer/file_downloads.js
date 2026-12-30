@@ -34,7 +34,7 @@ function createFileDownloads({ fetchBlob, urlApi = globalThis.URL, cryptoApi = g
     record.state = 'loading';
     node.dataset.fileState = 'loading';
     node.setAttribute('aria-disabled', 'true');
-    if (status) status.textContent = 'Loading file';
+    if (status) status.innerHTML = '<i class="next-ring" role="img" aria-label="Loading file"></i>';
     try {
       if (!/^[0-9a-f]{64}$/.test(key) || !FILE_TYPES.has(mime) || !Number.isSafeInteger(size) || size <= 0 || size > MAX_BYTES) throw new Error('metadata_invalid');
       const response = await fetchBlob(key); // Existing authenticated bridge only.

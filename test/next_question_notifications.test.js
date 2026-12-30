@@ -79,3 +79,28 @@ test('a withheld secret question is rebuilt by neither the snapshot nor the open
   assert.equal(before.values().some(record => record.question?.question_id === 'q-secret'), true,
     'what the open list used to carry is rebuilt into a plain question');
 });
+
+test('history reads only loaded identities, respects surface and thread scope and ignores a stale connection', async () => {
+  const calls = [];
+  const store = createQuestionNotifications(undefined, {
+    notificationList: args => new Promise(resolve => calls.push({ args, resolve })),
+  });
+  const answers = Array.from({ length: 101 }, (_, index) =>
+    ({ eventCase: 'agent-question-answer', notificationId: 'n' + index, questionId: 'q' + index }));
+  const first = answers[0];
+  const record = { notification_id: 'n0', state: 'answered', producer: 'agent_question.v1',
+    surfaced_to_stream_id: 'sample:home', question: { question_id: 'q0', producer_stream_id: 'sample:child',
+      state: 'answered', answer: { text: 'Saved' } } };
+  store.history([...answers, first, { notificationId: 'not-a-question' }], 'sample:home');
+  assert.deepEqual(calls.map(call => call.args.notification_ids.length), [100, 1]);
+  store.frame({ type: '__reconnect' });
+  calls[0].resolve({ notifications: [record] });
+  await Promise.resolve();
+  assert.deepEqual(store.history([first], 'sample:home'), []);
+  calls[2].resolve({ notifications: [record] });
+  await Promise.resolve();
+  assert.equal(store.history([first], 'sample:home').length, 1);
+  assert.equal(store.history([first], 'sample:child').length, 0);
+  assert.equal(store.history([first]).length, 1);
+  assert.equal(store.history([{ ...first, questionId: 'other' }]).length, 0);
+});

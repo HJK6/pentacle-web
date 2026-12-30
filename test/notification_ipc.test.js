@@ -117,3 +117,10 @@ test('an answer to a plan names its revision on the daemon wire and a refusal ke
   await resolve({});
   assert.equal(Object.hasOwn(calls[2], 'plan_revision'), false, 'an answer without a plan keeps its wire form');
 });
+
+test('an exact notification history lookup reaches the daemon without widening its scope', async () => {
+  const client = require('../main/chat_stream_client');
+  const args = { notification_ids: ['loaded-answer'] };
+  const sent = await client.notificationList.call({ sendCommand: payload => payload }, args);
+  assert.deepEqual(sent, { type: 'notification.list', ...args });
+});

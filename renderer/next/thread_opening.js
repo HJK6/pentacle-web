@@ -93,7 +93,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
   async function run(explicit = false, input = box.value, media, consume, claimed) {
     if (busy || disposed || (media && (!canMedia || pending))) return false;
     if (!canMedia && pending?.state === 'failed' && (pending.attachments || pending.voice)) {
-      note.textContent = 'Thread media unavailable.';
+      note.textContent = 'Not sent';
       return false;
     }
     const original = pending;
@@ -112,7 +112,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
         }, source, media);
       pending = result.saved.pending; source = result.saved.linked_from;
       refused = result.saved.refused ?? [];
-      note.textContent = result.threadId ? 'Sent' : pending?.state === 'failed' ? 'Failed' : pending ? 'Sending' : '';
+      note.textContent = result.threadId ? 'Sent' : pending?.state === 'failed' ? 'Not sent' : pending ? 'Sending' : '';
       if (result.threadId) {
         expanded = !!box.value || !!editor?.snapshot().attachmentCount;
         await refresh(explicit && !expanded ? result.threadId : null);
@@ -150,7 +150,7 @@ function threadOpeningView({ doc, env, cc, media, namespace, store, checkScope, 
       pending = saved.pending;
       refused = saved.refused ?? [];
       if (pending?.state === 'sending') void run();
-      if (pending?.state === 'failed') note.textContent = 'Failed';
+      if (pending?.state === 'failed') note.textContent = 'Not sent';
       render();
     } catch { failed(); }
   } };

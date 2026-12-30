@@ -1,6 +1,7 @@
 'use strict';
 const { mountNewChatForm } = require('./new_chat');
 const { createDictation } = require('./question_dictation');
+const { loadingRing } = require('./chat_status');
 const { agentName } = require('./thread_replace');
 
 const SWAP = '<svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5v5h-5"/><path d="M18.4 15a7 7 0 1 1-.5-7.2L19 10"/></svg>';
@@ -42,7 +43,7 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
 
   function sentence({ state, name }) {
     if (state === 'running') return 'Starting ' + (name || 'a new agent');
-    if (state === 'desk') return `The change to ${name || 'the new agent'} is not finished. The front desk is checking it.`;
+    if (state === 'desk') return 'Change not finished';
     const lead = agent(model.lead), here = lead?.alive && agentName(lead.model);
     return `${name || 'The new agent'} couldn’t start.` + (here ? ` ${here} is still here.` : '');
   }
@@ -75,7 +76,7 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
     const source = model, dialog = make('dialog', 'thread-replace-picker');
     dialog.setAttribute('aria-label', 'Swap model');
     const x = make('button', 'icon-button thread-replace-close', 'Close'); x.textContent = '×'; x.onclick = () => close();
-    const body = make('div', 'thread-replace-body'); body.textContent = 'Loading…';
+    const body = make('div', 'thread-replace-body'); body.append(loadingRing(doc, 'Loading models…'));
     dialog.append(x, body);
     card.append(dialog);
     const own = modal = { dialog, id: source.id, lead: source.lead };

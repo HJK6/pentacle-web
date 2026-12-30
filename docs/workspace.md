@@ -253,9 +253,15 @@ content loads, but a row they open there is left where they clicked it. A card
 that was hidden or showed another chat returns to its reader's place once the
 stage has its final widths.
 
+An answered question in Chat opens from **Answer sent**. Its title and saved
+choice stay visible when closed. Open it to read the original context, choices
+and note. A recommendation remains a suggestion. Only the saved choices are
+marked selected. When the original question is unavailable, Chat keeps the
+answer alone.
+
 Messages from other agents, daemon notices and child reports are compact rows
 that open to the full text and stay open across updates. A run of consecutive
-agent reports, or of answered questions, is one group. An opened group stays
+agent reports or older answer-only rows is one group. An opened group stays
 open while it shares a member with the group that was open, so it survives
 items joining at either end, and a row opened on its own that joins a group
 opens the group with it. A group its reader closed stays closed. Tables, code, commands,

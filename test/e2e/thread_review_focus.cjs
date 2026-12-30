@@ -77,7 +77,8 @@ async function exercise(page) {
     await page.getByRole('button', { name: 'Open ' + title + ' in chat', exact: true }).waitFor();
     await page.waitForFunction(n => window.review.gates.length === n, n);
     assert.equal(await editor.count(), 0);
-    assert.equal(await page.locator('.threads-pending-answer').textContent(), 'Checking question…');
+    assert.equal(await page.locator('.threads-pending-answer .next-ring').count(), 1);
+    assert.equal(await page.locator('.threads-pending-answer').textContent(), '');
   }
   async function release(n) {
     await page.evaluate(n => { window.review.gates[n - 1](); }, n);

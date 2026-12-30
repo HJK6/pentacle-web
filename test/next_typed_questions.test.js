@@ -1163,7 +1163,7 @@ test('Design closes when the question is answered, left, or sent to Later, only 
 test('a newer revision shows the line and the review opens and steps through the saved revision', async t => {
   const { s, bridge, item } = reviewSetup(t, { fresh: false, current: false });
   const design = item.question.card.design;
-  assert.equal(s.$('.nq-stale').textContent, `A newer version has been published. These pictures are ${design.label}.`);
+  assert.equal(s.$('.nq-stale').textContent, 'New version');
   assert.equal(s.$('.nq-shot-chip').textContent, 'Open reviewed version');
   s.$('.nq-shot').click();
   await flush();
@@ -1318,7 +1318,7 @@ test('feedback: the panel cancel returns the box with its text; a failed or empt
   assert.equal(s.$('.nq-feedback-text').value, 'keep this');
   assert.equal(s.calls.length, 0);
 
-  for (const [options, message] of [[{ fail: true }, 'no speech'], [{ text: '' }, 'Nothing was heard.']]) {
+  for (const [options, message] of [[{ fail: true }, 'no speech'], [{ text: '' }, 'Not recorded. Try again.']]) {
     const failing = dictation(t, options);
     const again = reviewSetup(t, { fresh: true, extra: { options: { dictation: failing } } });
     await recordFeedback(again.s, 'typed words');
@@ -1668,7 +1668,7 @@ for (const step of ['open', 'resume']) {
     setHidden(s.document, false); await flush();
     assert.deepEqual(tracks(), [true]);
     assert.deepEqual(voice.microphone.recorders, []);
-    assert.deepEqual(box(), [false, 'typed', 'Recording did not start because the page was hidden.']);
+    assert.deepEqual(box(), [false, 'typed', 'Recording did not start']);
     assert.equal(s.calls.length, 0); assert.equal(voice.listeners(), 0);
     voice.microphone.media[step] = null;
     s.$('.nq-mic').click(); await flush();
@@ -1695,7 +1695,7 @@ test('feedback: a stream that ended while audio started stays ended when the pag
   setHidden(s.document, true); setHidden(s.document, false);
   held.resolve(); await flush();
   assert.deepEqual(tracks(), [true]);
-  assert.deepEqual(box(), [false, 'typed', 'Recording did not start because the page was hidden.']);
+  assert.deepEqual(box(), [false, 'typed', 'Recording did not start']);
 });
 
 test('feedback: a recording cancelled while the microphone opens never starts and says nothing', async t => {
@@ -1728,7 +1728,7 @@ test('feedback: words that cannot be read after hiding leave the typed text and 
   await recordFeedback(s, 'typed');
   setHidden(s.document, true); await flush();
   voice.lose(); await flush();
-  assert.deepEqual(box(), [false, 'typed', 'The recording could not be transcribed.']);
+  assert.deepEqual(box(), [false, 'typed', 'Not recorded. Try again.']);
   assert.equal(s.calls.length, 0);
 });
 

@@ -8,7 +8,7 @@ const { mountComposer } = require('../renderer/next/composer');
 const { createBrowserRecorder } = require('../renderer/web_voice');
 const { deferred, fakeMicrophone, setHidden } = require('./helpers/fake_microphone');
 
-const HIDDEN = 'Recording did not start because the page was hidden.';
+const HIDDEN = 'Recording did not start';
 const flush = async (turns = 4) => { for (let i = 0; i < turns; i++) await new Promise(resolve => setImmediate(resolve)); };
 
 function fixture(t, { recorder } = {}) {

@@ -46,15 +46,15 @@ function fileNameHeader(name) {
 }
 
 function parseRequest(req) {
-  if (req.method !== 'GET') throw new RouteError(405, 'Only GET is supported.');
+  if (req.method !== 'GET') throw new RouteError(405, 'Can’t open this file');
   const url = new URL(req.url, 'http://localhost');
   const allowed = new Set(['stream_id', 'generation', 'seq', 'target', 'mode']);
   for (const key of url.searchParams.keys()) {
-    if (!allowed.has(key)) throw new RouteError(400, 'The file link is invalid.');
+    if (!allowed.has(key)) throw new RouteError(400, 'Can’t open this file');
   }
   const get = key => {
     const values = url.searchParams.getAll(key);
-    if (values.length > 1) throw new RouteError(400, 'The file link is invalid.');
+    if (values.length > 1) throw new RouteError(400, 'Can’t open this file');
     return values[0] ?? '';
   };
   const streamId = get('stream_id');
@@ -69,7 +69,7 @@ function parseRequest(req) {
       || !/^\d{1,16}$/.test(seqText) || !Number.isSafeInteger(seq) || seq <= 0
       || !target || target.length > 8192 || /[\0\r\n]/.test(target)
       || !['preview', 'download'].includes(mode)) {
-    throw new RouteError(400, 'The file link is invalid.');
+    throw new RouteError(400, 'Can’t open this file');
   }
   return { streamId, generation, seq, target, mode };
 }
@@ -109,29 +109,29 @@ async function readDisplayedEvent(chatStreamClient, identity) {
   try {
     reply = await chatStreamClient.requestStreamEventsRaw(request);
   } catch (error) {
-    if (!unknownGeneration(error)) throw new RouteError(404, 'This chat history is unavailable.');
+    if (!unknownGeneration(error)) throw new RouteError(404, 'Can’t open this file');
     // Some visible historical transcripts have no generation checkpoint. The
     // existing current-history read returns the lifecycle it actually read;
     // accept it only when it matches the generation shown by this row.
     try {
       reply = await chatStreamClient.requestStreamEventsRaw({ ...request, generation: undefined });
     } catch {
-      throw new RouteError(404, 'This chat history is unavailable.');
+      throw new RouteError(404, 'Can’t open this file');
     }
   }
   if (!reply || reply.type !== 'request_stream_events.ok' || reply.stream_id !== identity.streamId
       || reply.session_generation !== identity.generation || !Array.isArray(reply.events)) {
-    throw new RouteError(404, 'This chat history is unavailable.');
+    throw new RouteError(404, 'Can’t open this file');
   }
   const event = reply.events.find(item => Number(item?.daemon_seq) === identity.seq);
   const kind = String(event?.kind || '').toUpperCase();
   if (!event || (event.stream_id !== undefined && event.stream_id !== identity.streamId)
       || !['ASSIST', 'ASSIST_TEXT', 'TELL'].includes(kind)
       || typeof event.text !== 'string') {
-    throw new RouteError(404, 'This message is unavailable.');
+    throw new RouteError(404, 'Can’t open this file');
   }
   const hostId = displayedAuthorHost(event, kind, reply, identity);
-  if (!hostId) throw new RouteError(404, 'This file origin is unavailable.');
+  if (!hostId) throw new RouteError(404, 'Can’t open this file');
   if (!eventInterpreterPromise) {
     eventInterpreterPromise = Promise.all([
       import('../pentacle-chat-core/src/services/pentacleEventInterpreter.ts'),
@@ -152,7 +152,7 @@ async function readDisplayedEvent(chatStreamClient, identity) {
     disclosureText: interpreted.disclosure?.expandedText,
   });
   const matched = display.localFileActions.find(action => action.href === identity.target);
-  if (!matched) throw new RouteError(404, 'This file link is unavailable.');
+  if (!matched) throw new RouteError(404, 'Can’t open this file');
   return { event, hostId, filePath: matched.destination, mount: matched.mount };
 }
 
@@ -224,7 +224,7 @@ function runXlsxPreview(buffer, { spawnProcess = spawn, signal } = {}) {
     child.stdin?.on('error', () => {});
     let output = Buffer.alloc(0), settled = false;
     const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); fn(value); };
-    const abort = () => { child.kill('SIGTERM'); finish(reject, new RouteError(499, 'Request canceled.')); };
+    const abort = () => { child.kill('SIGTERM'); finish(reject, new RouteError(499, 'Can’t open this file')); };
     const timer = setTimeout(() => { child.kill('SIGKILL'); finish(resolve, { ok: false, reason: 'unavailable' }); }, 3000);
     timer.unref?.();
     signal?.addEventListener('abort', abort, { once: true });
@@ -267,7 +267,7 @@ function renderPage(identity, fileName, content, notice = '') {
     && typeof identity.target === 'string' && identity.target.length > 0;
   const download = validIdentity ? `<a class="download" href="${escapeHtml(renderDownloadHref(identity))}" download>Download original</a>` : '';
   const retry = validIdentity && notice
-    ? `<a class="download" href="${escapeHtml(renderRetryHref(identity))}">Retry</a>` : '';
+    ? `<a class="download" href="${escapeHtml(renderRetryHref(identity))}">Try again</a>` : '';
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">`
     + `<title>${escapeHtml(fileName)} · Pentacle file</title><style>
       :root{color-scheme:light dark;font:14px system-ui,sans-serif}body{margin:0;padding:24px;background:Canvas;color:CanvasText}
@@ -291,21 +291,21 @@ function sheetCss(count) {
 
 function renderCsvPreview(result) {
   if (!result.ok) return { content: '', notice: result.reason === 'too_large'
-    ? 'This file is too large to preview. Download the original.' : 'This CSV could not be previewed. Download the original.' };
+    ? 'Too large to preview' : 'Can’t open this file' };
   // Records wider than the header keep their extra cells under blank headings.
   const width = Math.max(result.headers.length, ...result.rows.map(row => row.length));
   const columns = Array.from({ length: width }, (_value, index) => index);
   const headers = columns.map(index => `<th scope="col">${escapeHtml(result.headers[index] ?? '')}</th>`).join('');
   const rows = result.rows.map(row => `<tr>${columns.map(index => `<td>${escapeHtml(row[index] ?? '')}</td>`).join('')}</tr>`).join('');
   const table = `<div class="table-wrap"><table><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table></div>`;
-  const notice = result.truncated ? 'Preview reached its row limit. Download the original for the remaining rows.' : '';
+  const notice = result.truncated ? 'Only part of this file is shown' : '';
   return { content: table, notice };
 }
 
 function renderXlsxPreview(result) {
   if (!result?.ok || !Array.isArray(result.sheets) || !result.sheets.length) return { content: '', notice:
-    result?.reason === 'too_large' ? 'This workbook is too large to preview. Download the original.'
-      : 'This workbook could not be previewed. Download the original.' };
+    result?.reason === 'too_large' ? 'Too large to preview'
+      : 'Can’t open this file' };
   const start = Math.max(0, result.sheets.findIndex(sheet => sheet.name === result.startSheet));
   let controls = '', panes = '';
   for (let index = 0; index < result.sheets.length; index++) {
@@ -316,7 +316,7 @@ function renderXlsxPreview(result) {
     panes += `<section class="sheet-pane" data-index="${index}" aria-label="${escapeHtml(sheet.name)}">${table}</section>`;
   }
   const content = `<div class="sheet-tabs">${controls}<div class="sheet-panes">${panes}</div></div>`;
-  const notice = result.truncated ? 'Preview reached its cell limit. Download the original for the remaining cells.' : '';
+  const notice = result.truncated ? 'Only part of this file is shown' : '';
   return { content, notice, sheetCount: result.sheets.length };
 }
 
@@ -334,14 +334,14 @@ function statusFor(error) {
 function publicReason(error) {
   if (error instanceof RouteError) return error.message;
   if (error instanceof FileReadError) {
-    if (error.code === 'not_found') return 'The linked file is not available.';
-    if (error.code === 'permission_denied') return 'The Web service account cannot read this file.';
-    if (error.code === 'not_regular') return 'Only regular files can be opened.';
-    if (error.code === 'origin_unavailable' || error.code === 'transport_unavailable') return 'The source machine is unavailable.';
-    if (error.code === 'drive_unavailable') return 'The linked drive is not available on the source machine.';
-    if (error.code === 'invalid_path') return 'The linked file path is invalid.';
+    if (error.code === 'not_found') return 'Can’t open this file';
+    if (error.code === 'permission_denied') return 'Can’t open this file';
+    if (error.code === 'not_regular') return 'Can’t open this file';
+    if (error.code === 'origin_unavailable' || error.code === 'transport_unavailable') return 'Can’t open this file';
+    if (error.code === 'drive_unavailable') return 'Can’t open this file';
+    if (error.code === 'invalid_path') return 'Can’t open this file';
   }
-  return 'The file could not be opened.';
+  return 'Can’t open this file';
 }
 
 function readStreamBuffer(stream, size, maxBytes, signal) {
@@ -356,17 +356,17 @@ function readStreamBuffer(stream, size, maxBytes, signal) {
     const fail = error => { if (done) return; done = true; cleanup(); reject(error); };
     const onData = chunk => {
       const value = Buffer.from(chunk); total += value.length;
-      if (total > maxBytes) { fail(new RouteError(413, 'Preview limit exceeded.')); return; }
+      if (total > maxBytes) { fail(new RouteError(413, 'Can’t open this file')); return; }
       chunks.push(value);
     };
     const onEnd = () => {
       if (done) return;
       done = true; cleanup();
-      if (total !== size) reject(new RouteError(503, 'The file changed during preview.'));
+      if (total !== size) reject(new RouteError(503, 'Can’t open this file'));
       else resolve(Buffer.concat(chunks, total));
     };
-    const onError = () => fail(new RouteError(503, 'The source read was interrupted.'));
-    const onAbort = () => fail(new RouteError(499, 'Request canceled.'));
+    const onError = () => fail(new RouteError(503, 'Can’t open this file'));
+    const onAbort = () => fail(new RouteError(499, 'Can’t open this file'));
     stream.on('data', onData); stream.once('end', onEnd); stream.once('error', onError);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
@@ -379,10 +379,10 @@ function sendDownload(res, reader) {
     const bounded = new Transform({ highWaterMark: 64 * 1024,
       transform(chunk, _encoding, callback) {
         sent += chunk.length;
-        callback(sent <= reader.size ? null : new RouteError(503, 'The file changed during download.'), chunk);
+        callback(sent <= reader.size ? null : new RouteError(503, 'Can’t open this file'), chunk);
       },
       flush(callback) {
-        callback(sent === reader.size ? null : new RouteError(503, 'The file changed during download.'));
+        callback(sent === reader.size ? null : new RouteError(503, 'Can’t open this file'));
       },
     });
     const finish = (fn, value) => {
@@ -402,7 +402,7 @@ function sendDownload(res, reader) {
     const onStreamError = () => {
       bounded.destroy();
       res.destroy();
-      finish(reject, new RouteError(503, 'The source read was interrupted.'));
+      finish(reject, new RouteError(503, 'Can’t open this file'));
     };
     res.once('finish', onFinish); res.once('close', onClose); reader.stream.once('error', onStreamError);
     bounded.once('error', onStreamError);
@@ -417,17 +417,17 @@ function createLocalFileRoute({ CONFIG, chatStreamClient, authorize = () => fals
   let activeReaders = 0;
   async function handleRequest(req, res) {
     for (const [key, value] of Object.entries(PRIVATE_HEADERS)) res.setHeader(key, value);
-    if (!authorize(req)) { sendHtml(res, 401, renderPage({ streamId: '', generation: '', seq: 0, target: '' }, 'File unavailable', '', 'Authentication is required.')); return true; }
+    if (!authorize(req)) { sendHtml(res, 401, renderPage({ streamId: '', generation: '', seq: 0, target: '' }, 'File unavailable', '', 'Can’t open this file')); return true; }
     let identity;
     try { identity = parseRequest(req); }
     catch (error) {
       res.setHeader('allow', 'GET');
       sendHtml(res, error instanceof RouteError ? error.status : 400,
-        renderPage({ streamId: '', generation: '', seq: 0, target: '' }, 'File unavailable', '', error.message || 'The file link is invalid.'));
+        renderPage({ streamId: '', generation: '', seq: 0, target: '' }, 'File unavailable', '', error.message || 'Can’t open this file'));
       return true;
     }
     if (activeReaders >= maxReaders) {
-      sendHtml(res, 429, renderPage(identity, 'File unavailable', '', 'Too many file reads are active. Try again shortly.'));
+      sendHtml(res, 429, renderPage(identity, 'File unavailable', '', 'Can’t open this file'));
       return true;
     }
     activeReaders++;
@@ -453,14 +453,13 @@ function createLocalFileRoute({ CONFIG, chatStreamClient, authorize = () => fals
       }
       if (reader.size > max) {
         const name = reader.basename;
-        const label = ext === '.csv' ? 'This CSV is too large to preview.' : 'This workbook is too large to preview.';
-        sendHtml(res, 200, renderPage(identity, name, '', `${label} Download the original.`));
+        sendHtml(res, 200, renderPage(identity, name, '', 'Too large to preview'));
         return true;
       }
       const name = reader.basename;
       const buffer = await readStreamBuffer(reader.stream, reader.size, max, aborter.signal);
       if (!buffer) {
-        sendHtml(res, 200, renderPage(identity, name, '', 'Preview limit exceeded. Download the original.'));
+        sendHtml(res, 200, renderPage(identity, name, '', 'Too large to preview'));
         return true;
       }
       const result = ext === '.csv' ? parseCsv(buffer) : await runXlsxPreview(buffer, { spawnProcess, signal: aborter.signal });

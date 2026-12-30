@@ -88,7 +88,7 @@ function eventLine(doc, record, words) {
   const copy = node('span', 'thread-event-copy');
   copy.append(node('small', '', factLabel(record)), node('b', '', record.kind === 'decision' ? record.choice : record.text));
   head.append(eventMark(doc, record), copy,
-    node('span', 'thread-event-number', record.kind === 'decision' ? `P${record.sequence}` : ''));
+    node('span', 'thread-event-number', ''));
   line.append(head);
   if (words) line.append(node('div', 'thread-event-words', words));
   return line;

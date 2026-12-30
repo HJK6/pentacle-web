@@ -124,7 +124,7 @@ test('a refused choice stays in the picker with its reason, and another choice i
   s.answers.push('thread_replacement_unchanged');
   await s.choose();
   s.$('dialog .start').click(); await s.settle();
-  assert.match(s.$('dialog [role=alert]').textContent, /already runs with that choice/);
+  assert.match(s.$('dialog [role=alert]').textContent, /^Already here\.$/);
   s.$('[data-testid="set-effort-max"]').click();
   s.$('dialog .start').click(); await s.settle();
   assert.equal(s.sent.length, 2); assert.notEqual(s.sent[0].request_id, s.sent[1].request_id); assert.equal(s.sent[1].target.effort, 'max');
@@ -143,7 +143,7 @@ test('after a lost answer the same choice repeats the same request', async t => 
   s.answers.push(new Error('Thread read timed out'));
   await s.choose();
   s.$('dialog .start').click(); await s.settle();
-  assert.match(s.$('dialog [role=alert]').textContent, /Could not confirm/);
+  assert.match(s.$('dialog [role=alert]').textContent, /^Try again\.$/);
   s.$('dialog .start').click(); await s.settle();
   assert.deepEqual(s.sent[1], s.sent[0]);
 });
@@ -186,7 +186,7 @@ test('a failed change says who is still here, and Try again repeats the choice a
   assert.equal(s.row(), 'Astra couldn’t start. Fable 5 is still here.');
   s.answers.push('thread_revision_conflict');
   s.$('.thread-replace-again').click(); await s.settle();
-  assert.match(s.row(), /just changed/);
+  assert.match(s.row(), /^Couldn’t start\.$/);
   s.$('.thread-replace-again').click(); await s.settle();
   assert.deepEqual(s.sent[1], { type: REPLACE, thread_id: id, request_id: s.sent[1].request_id, expected_lead: lead, target, prompt: 'Keep it short' });
   assert.equal(s.row(), 'Starting Astra 00:08');
@@ -205,7 +205,7 @@ test('a change that needs the desk offers no Try again', async t => {
   const s = await open(t);
   s.run('recovery');
   await s.poll(5000);
-  assert.match(s.row(), /front desk is checking/);
+  assert.match(s.row(), /^Change not finished$/);
   assert.equal(s.$('.thread-replace-again').hidden, true); assert.equal(s.$('.thread-replace-dismiss').hidden, true);
 });
 

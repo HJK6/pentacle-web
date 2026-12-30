@@ -12,7 +12,7 @@ const { statusRollup, nextMode } = require('./status_card');
 const { createTerminalView, disposeTerminalView } = require('../terminal_view');
 const { createTerminalPaste } = require('../terminal_paste');
 const { holdTyping } = require('./terminal_library');
-const { mountWorkingRow, modelAndEffort } = require('./chat_status');
+const { mountWorkingRow, modelAndEffort, loadingRing } = require('./chat_status');
 const { mountThreadStatus } = require('./thread_summary_view');
 const { setLaneHue } = require('./thread_filing');
 let machineSigil;
@@ -246,13 +246,13 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     });
   }
 
-  // The host ends a tab's terminals with its connection. Say so while it is down,
+  // The host ends a tab's terminals with its connection. Show the ring while it is down,
   // and open the terminal again in a card that still shows one.
   function setConnected(connected) {
     if (mode !== 'terminal' || card.hidden) return;
     if (!connected) {
       disposeTerminal();
-      terminalMount.textContent = 'Connection lost. The terminal opens again when the connection is back.';
+      terminalMount.replaceChildren(loadingRing(terminalMount.ownerDocument, 'Connecting…'));
     } else if (!terminal) startTerminal();
   }
 
@@ -272,7 +272,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
   }
 
   async function paintNewChat(generation) {
-    newChatMount.textContent = 'Loading…';
+    newChatMount.replaceChildren(loadingRing(newChatMount.ownerDocument, 'Loading models…'));
     try {
       const response = await catalogLoader.load({ refresh: true });
       if (generation !== selection) return;

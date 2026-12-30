@@ -898,7 +898,7 @@ test('fresh spec mount hydrates stored answers and keeps the blocked reason unti
   assert.equal(reason(), null, 'a stored answer replaces the reason');
   assert.equal(root.querySelector('.next-question-you-said-label')?.textContent, 'You said');
   assert.equal(root.querySelector('.next-question-you-said-answer')?.textContent, 'Continue');
-  assert.equal(root.querySelector('[data-testid="next-lanes-spec-bar-label"]')?.textContent, '2/4 checks resolved');
+  assert.equal(root.querySelector('[data-testid="next-lanes-spec-bar-label"]')?.textContent, '2/4 checks');
   assert.equal(root.querySelector('[data-testid="next-lanes-spec-bar"] .next-lanes-roadbar-bar i')?.style.width, '50%');
   assert.ok(root.querySelector('[data-testid="next-lanes-spec-bar-hatch"]'), 'a blocked item\'s checks bar is hatched');
   control.destroy();
@@ -1095,8 +1095,8 @@ test('item page: only checks that agree with their list are shown as resolved, a
   for (const { name, member: fields, shown } of itemCheckCases) {
     const page = itemPage(member('spec-case', 'goal-a', fields));
     page.row().click();
-    assert.deepEqual(shownChecks(page.root), { ...shown, bar: shown.bar && `${shown.bar} checks resolved` }, name);
-    assert.equal(/resolved/i.test(page.root.textContent), !!shown.bar, `${name}: the whole page`);
+    assert.deepEqual(shownChecks(page.root), { ...shown, bar: shown.bar && `${shown.bar} checks` }, name);
+    assert.doesNotMatch(page.root.textContent, /resolved/i, `${name}: the whole page`);
     page.close();
   }
 });
@@ -1122,7 +1122,7 @@ test('item page: every reading the daemon can send shows its own numbers and all
     const shown = shownChecks(page.root);
     if (!counts.total) assert.deepEqual([shown.summary, shown.groups], [null, []], name);
     else {
-      assert.equal(shown.bar, `${counts.total - left.length}/${counts.total} checks resolved`, name);
+      assert.equal(shown.bar, `${counts.total - left.length}/${counts.total} checks`, name);
       assert.equal(shown.notice, rows.length > 40 ? `Showing 40 of ${rows.length} checks` : null, name);
       const titles = shown.groups.filter(([group]) => group !== 'Waived').flatMap(([, , lines]) => lines.map(line => line.slice(3)));
       assert.deepEqual(titles.sort(), left.map(row => row.title).sort(), name);
@@ -1346,7 +1346,7 @@ test('goal page: a working seat on an item counts only while its goal is worked 
   assert.equal(groupOf({ working: false, moving: 1 }), 'next-lanes-goal-group-in_progress', 'a goal not worked on shows its led item in progress, not working');
 });
 
-test('lane page: it says Waiting for connection while the inventory is not current, and a failed read is its error and Retry, which reads again (D41)', () => {
+test('lane page: it shows the ring while the inventory is not current, and after a failed read Try again, which reads again (D41)', () => {
   const item = lane();
   const page = (state, read) => {
     const retries = [];
@@ -1357,13 +1357,14 @@ test('lane page: it says Waiting for connection while the inventory is not curre
     return { root, retries, finish() { control.destroy(); dom.window.close(); }, byId: id => root.querySelector(`[data-testid="${id}"]`), dom };
   };
   const offline = page({ current: false }, { status: 'idle', reply: null });
-  assert.equal(offline.byId('next-lanes-connection-wait')?.textContent, 'Waiting for connection');
+  assert.ok(offline.byId('next-lanes-connection-wait')?.querySelector('.next-ring'));
+  assert.equal(offline.byId('next-lanes-connection-wait').textContent, '');
   assert.equal(offline.root.querySelector('.next-lanes-goalrow'), null);
   offline.finish();
 
   const failed = page({}, { status: 'failed', error: { message: 'Request timed out' } });
   const retry = failed.byId('next-lanes-detail-retry');
-  assert.equal(retry?.textContent, 'Request timed out · Retry');
+  assert.equal(retry?.textContent, 'Try again');
   retry.dispatchEvent(new failed.dom.window.MouseEvent('click', { bubbles: true }));
   assert.deepEqual(failed.retries, [[item.lane_id, 'members', undefined]]);
   failed.finish();
@@ -1404,7 +1405,7 @@ test('goal page: the head is the goal badge with its lane, state word and age; t
   assert.ok(byId('next-lanes-spec-right-spec-w').classList.contains('working'), 'a working row\'s age is in the working colour');
 
   control.openGoal(item.lane_id, 'goal-b', 'Empty goal');
-  assert.equal(byId('next-lanes-goal-no-items').textContent, 'No items yet. The first one is not written.');
+  assert.equal(byId('next-lanes-goal-no-items').textContent, 'No items yet.');
   assert.equal(byId('next-lanes-goal-parked-reason').textContent, 'Parked Dec 14 · waiting for keys');
   control.destroy();
   dom.window.close();
@@ -1486,7 +1487,7 @@ test('F13: a lane page whose refresh fails while its detail is held shows the re
   assert.deepEqual(page('held'), { page: true, retry: null }, 'held detail draws the page');
   const failed = page('failed');
   assert.equal(failed.page, false, 'a failed refresh does not keep the held page');
-  assert.match(failed.retry || '', / · Retry$/, 'it shows its retry line');
+  assert.match(failed.retry || '', /^Try again$/, 'it shows its retry line');
 });
 
 test('F13: a screen head\'s crumb is in capitals and its title runs to two lines, as the phone\'s header', () => {

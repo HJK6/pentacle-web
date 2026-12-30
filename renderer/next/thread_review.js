@@ -62,10 +62,10 @@ function proposalNotification({ question }) {
     created_at: question.created_at, question: { ...question.envelope, state: question.state } };
 }
 
-const changed = 'Thread changed. Review the latest details before deciding.';
-const unknown = 'Couldn’t confirm this decision. Check the thread before trying again.';
-const messages = { feedback: 'Feedback sent. No action approved.',
-  held: 'Thread kept open.', dismissed: 'Suggestion dismissed.', closed: 'Thread closed.', deferred: 'Thread deferred.', merged: 'Threads merged.' };
+const changed = 'Not sent';
+const unknown = 'Try again.';
+const messages = { feedback: '',
+  held: '', dismissed: '', closed: '', deferred: '', merged: '' };
 
 // A retry of the same explicit Send uses the same request ID even across
 // panel changes and reconnects. No replay or write is triggered by refresh.

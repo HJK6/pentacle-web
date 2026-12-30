@@ -221,7 +221,8 @@ test('Enter saves, and Save is disabled while the call is in flight', async t =>
   await flush();
   assert.equal(s.puts.length, 1);
   assert.equal(s.save().disabled, true);
-  assert.equal(s.save().textContent, 'Saving…');
+  assert.ok(s.save().querySelector('.next-ring'), 'a ring while it is saved');
+  assert.equal(s.save().textContent, '');
   s.save().click();
   input.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   await flush();
@@ -236,7 +237,7 @@ test('a refused save keeps the card and its values with fixed words, never the t
   s.type(s.field('token'), value);
   s.save().click();
   await until(() => !s.$('#card .nq-secret-error').hidden);
-  assert.equal(s.$('#card .nq-secret-error').textContent, 'The secret store did not take it. Some fields may not be saved: check and enter the whole set again.');
+  assert.equal(s.$('#card .nq-secret-error').textContent, 'Not saved. Try again.');
   assert.equal(s.field('token').value, value, 'the value stays in the field');
   assert.equal(s.save().disabled, false, 'he can try again');
   assert.equal(s.$('#card .next-question-sent-label'), null);
@@ -244,7 +245,7 @@ test('a refused save keeps the card and its values with fixed words, never the t
   unknown.type(unknown.field('token'), value);
   unknown.save().click();
   await until(() => !unknown.$('#card .nq-secret-error').hidden);
-  assert.equal(unknown.$('#card .nq-secret-error').textContent, 'No reply came back, so it may or may not be saved. If the card stays open, try again.');
+  assert.equal(unknown.$('#card .nq-secret-error').textContent, 'Try again.');
   assert.equal(unknown.document.body.textContent.includes(`transport ${value}`), false);
   assert.equal(unknown.document.body.textContent.includes(`boom ${value}`), false);
 });
@@ -313,6 +314,10 @@ test('"I don’t have it" answers at once with the decline, and Skip sends the s
   await flush();
   assert.deepEqual(k.resolves[0][2], { custom_text: QUESTION_SKIP_TEXT, submit: true });
   assert.equal(k.puts.length, 0);
+});
+
+test('a secret card says that secrets are entered only here', async t => {
+  assert.match(setup(t).$('#card').textContent, /Enter secrets only here\./);
 });
 
 test('Later keeps its presets but offers no "Something else" on a secret card', async t => {
@@ -387,12 +392,12 @@ test('the bridge passes only the question and the name back, and on a refusal on
   }
 });
 
-test('a timed-out save says the outcome is unknown', async t => {
+test('a timed-out save does not say that nothing was saved', async t => {
   const s = setup(t, { put: async () => ({ ok: false, error: 'timed_out' }) });
   s.type(s.field('token'), canary());
   s.save().click();
   await until(() => !s.$('#card .nq-secret-error').hidden);
-  assert.match(s.$('#card .nq-secret-error').textContent, /may or may not be saved/);
+  assert.equal(s.$('#card .nq-secret-error').textContent, 'Try again.');
 });
 
 test('while a save is in flight, Skip, the decline and Later are inactive and ignore input, and the card then reads Saved', async t => {
@@ -445,7 +450,8 @@ test('a save in flight stays in flight across leaving and reopening the card: Sk
     assert.equal(control.disabled, true, `${name} is disabled while the save is still in flight`);
     control.dispatchEvent(new s.window.MouseEvent('click', { bubbles: true }));
   }
-  assert.equal(s.save().textContent, 'Saving…');
+  assert.ok(s.save().querySelector('.next-ring'), 'a ring while it is saved');
+  assert.equal(s.save().textContent, '');
   await flush(20);
   assert.equal(s.resolves.length, 0);
   assert.equal(s.snoozes.length, 0);

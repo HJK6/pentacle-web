@@ -86,7 +86,7 @@ test('review: an aborted intent commit reports storage failure and retains a ret
   input.value = 'unsent'; input.dispatchEvent(new x.dom.window.Event('input', { bubbles: true })); send.click();
   await flush(); await flush(); await flush(); assert.equal(x.sent.length, 0); assert.equal(input.value, 'unsent');
   assert.equal(send.disabled, false, 'a known pre-transport failure permits a new explicit attempt');
-  assert.match(x.dom.window.document.querySelector('[aria-live="polite"]').textContent, /sav|storage/i);
+  assert.match(x.dom.window.document.querySelector('[aria-live="polite"]').textContent, /^Not sent$/);
 });
 
 test('review: delayed first acknowledgement cannot erase a newer draft from another tab', async t => {
@@ -183,19 +183,20 @@ test('review: delivered per-turn status is not labelled pending', async t => {
   const { panel, input, send } = await openReview(x); t.after(async () => { await panel.destroy(); x.dom.window.close(); });
   input.value = 'hello'; input.dispatchEvent(new x.dom.window.Event('input', { bubbles: true })); send.click();
   await flush(); await flush(); await flush(); await flush();
-  assert.match(x.dom.window.document.querySelector('[aria-label="Pending thread inputs"]').textContent, /Delivered/);
+  assert.match(x.dom.window.document.querySelector('[aria-label="Pending thread inputs"]').textContent, /Sent/);
 });
 
 test('review: answered status retires the recovery row and no delivery step is announced', async t => {
   let answer = false; const x = reviewHarness({ namespace: '8'.repeat(64) });
   x.cc.threadStatus = async (_scope, id, original, request) => ({ type: 'thread_ledger.thread.append.status.ok',
     thread_id: id, original_request_id: original, request_id: request, state: answer ? 'answered' : 'delivered', dispatch_id: 'dispatch' });
+  const timers = refreshTimers(x.options.env);
   const { panel, input, send } = await openReview(x); t.after(async () => { await panel.destroy(); x.dom.window.close(); });
   input.value = 'hello'; input.dispatchEvent(new x.dom.window.Event('input', { bubbles: true })); send.click();
   await flush(); await flush(); await flush(); await flush();
   assert.equal(x.dom.window.document.querySelector('[aria-live="polite"]').textContent, '');
   answer = true;
-  [...x.dom.window.document.querySelectorAll('button')].find(item => item.textContent === 'Check status').click();
+  await timers.runNext();
   await flush(); await flush();
   assert.equal(x.dom.window.document.querySelectorAll('[aria-label="Pending thread inputs"] [data-thread-request-id]').length, 0);
   assert.equal(x.dom.window.document.querySelector('[aria-live="polite"]').textContent, '');

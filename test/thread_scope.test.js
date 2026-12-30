@@ -444,3 +444,50 @@ test('browse updates require notice delivery to each browser sharing one service
   assert.equal((await a.read()).thread_list_changes_v1, undefined);
   assert.equal((await b.read()).thread_list_changes_v1, true);
 });
+
+test('visible label reads share one pending service request within a reader and recheck every tab', async t => {
+  const client = new (require('../main/chat_stream_client').constructor)();
+  t.after(() => client.destroy());
+  const streamId = 'fixture:assistant', type = 'thread_ledger.labels.read', thread = 'thr-' + 'a'.repeat(32);
+  client._sessions = [{stream_id:streamId,session_kind:'assistant_composite',session_generation:'g'}];
+  client._capabilities = {thread_labels_v1:true};
+  const pending = [], readers = new Map();
+  client.requestStreamEventsRaw = () => assert.fail('link refresh must not read history');
+  client.sendCommand = (frame, prefix) => {
+    assert.equal(prefix, type);
+    assert.deepEqual(frame, {type,stream_id:streamId,rows:[3,4]});
+    const gate = Promise.withResolvers(); pending.push(gate); return gate.promise;
+  };
+  const bridge = createWsBridge({authorizeThreadOrigins({sender}) {
+    const namespace = readers.get(sender);
+    return namespace && Object.assign(() => readers.get(sender) === namespace, {namespace});
+  }, table: {'chat-stream:request-stream-events': {mode:'invoke', handler: (_,args) => client.requestStreamEvents(args)}}});
+  function tab(namespace) {
+    const frames = [], socket = {send: value => frames.push(JSON.parse(value))};
+    const sender = bridge.addSocket(socket);
+    readers.set(sender, namespace);
+    return {frames, sender, read: () => bridge.handleMessage(socket, JSON.stringify({id:1,method:'chat-stream:request-stream-events',
+      args:[{streamId,includeThreadOrigins:true,atomicThreadOrigins:true,originsOnly:true,originRows:[3,4]}]}))};
+  }
+  const one = tab('a'), two = tab('a'), other = tab('b');
+  const all = [one.read(),two.read(),other.read()];
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.length, 2);
+  readers.delete(two.sender);
+  const reply = {type:type+'.ok',threads:{[thread]:{title:'Study'}},rows:{
+    3:{message_id:'question',thread_origin:{direction:'for',thread_ids:[thread],sent_thread_ids:[thread]}},
+    4:{message_id:'answer',thread_origin:{direction:'from',thread_id:thread,handover:true}}}};
+  pending.forEach(task => task.resolve(reply));
+  await Promise.all(all);
+  assert.equal(two.frames[0].result.threadOriginsDenied, true);
+  assert.equal(two.frames[0].result.originEvents, undefined);
+  assert.deepEqual(one.frames[0].result.originEvents[0].raw.thread_origin.sent_thread_ids, [thread]);
+  assert.equal(one.frames[0].result.originEvents[1].raw.thread_origin.title, 'Study');
+  assert.equal(other.frames[0].result.threadOriginNamespace, 'b');
+  const denied = one.read();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.length, 3, 'no reuse after completion');
+  pending[2].reject({error_code:'thread_labels_unauthorized'});
+  await denied;
+  assert.equal(one.frames.at(-1).result.threadOriginsDenied, true);
+});

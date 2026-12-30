@@ -9,7 +9,7 @@ function dashboardChoices(width, visibleSlot, { hosted = null, hiddenBoards = []
     ...(hosted?.entries || []).filter(entry => !hiddenBoards.includes(entry.id)).map(entry => entry.kind === 'web-adapter'
       ? { name: entry.name, adapterId: entry.id, active: visibleSlot === 'adapter:' + entry.id || (visibleSlot?.startsWith('adapter:' + entry.id + '/') ?? false) }
       : { name: entry.name, hostedId: entry.id, active: visibleSlot === 'hosted:' + entry.id }),
-    ...(hosted?.failed ? [{ name: 'Hosted dashboards unavailable. Retry', retry: true, active: false }] : []),
+    ...(hosted?.failed ? [{ name: 'Try again', retry: true, active: false }] : []),
   ];
 }
 

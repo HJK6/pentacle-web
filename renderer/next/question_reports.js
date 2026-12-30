@@ -1,36 +1,37 @@
 'use strict';
 
+const { loadingRing } = require('./chat_status');
 const { createReportReview } = require('./report_review');
 const { renderReport, updateComments } = require('../report_render');
 
 const refusals = {
-  asset_invalid: 'The report or request is invalid.',
-  asset_body_too_large: 'This report is too large.',
-  report_projection_too_large: 'This report is too large for the older viewer.',
-  report_schema_off: 'Publishing this report format is disabled.',
-  report_schema_downgrade: 'This report cannot return to an older format.',
-  report_producer_immutable: 'This report cannot be replaced.',
-  report_changed_unmarked: 'The author must mark the changed sections.',
-  asset_not_found: 'This report is no longer available.',
-  asset_unauthorized: 'You do not have access to this report.',
-  asset_spec_ambiguous: 'More than one report matches this request.',
-  report_version_1: 'This report uses the older review controls.',
-  review_operator_only: 'Only the operator can review this report.',
-  report_needs_new_client: 'Update the app to review this report.',
-  report_stale: 'This report has a newer version.',
-  report_card_missing: 'This card is no longer open.',
-  comment_anchor_invalid: 'This part of the report is no longer available.',
-  comment_parent_invalid: 'This comment cannot take a reply or be resolved.',
-  comment_id_taken: 'A comment with this ID already exists.',
-  comment_not_found: 'This comment is no longer available.',
-  comment_not_yours: 'You can only change your own comments.',
-  comment_sent: 'This comment has already been sent.',
-  accept_sent: 'This acceptance has already been sent.',
-  comment_unsent: 'Send this comment before resolving it.',
-  report_nothing_unsent: 'Accept a section or add a comment before submitting.',
-  submit_id_conflict: 'This submission belongs to another review.',
-  report_unsent_pending: 'This review still has changes to send.',
-  report_card_open: 'Close the review before deleting the report.',
+  asset_invalid: 'Not saved. Try again.',
+  asset_body_too_large: 'Not saved. Try again.',
+  report_projection_too_large: 'Not saved. Try again.',
+  report_schema_off: 'Not saved. Try again.',
+  report_schema_downgrade: 'Not saved. Try again.',
+  report_producer_immutable: 'Not saved. Try again.',
+  report_changed_unmarked: 'Not saved. Try again.',
+  asset_not_found: 'Not available any more',
+  asset_unauthorized: 'No access to this report',
+  asset_spec_ambiguous: 'Not saved. Try again.',
+  report_version_1: 'Not saved. Try again.',
+  review_operator_only: 'No access to this report',
+  report_needs_new_client: 'Update Pentacle to review',
+  report_stale: 'Not available any more',
+  report_card_missing: 'Not available any more',
+  comment_anchor_invalid: 'Not available any more',
+  comment_parent_invalid: 'Not saved',
+  comment_id_taken: 'Not saved',
+  comment_not_found: 'Not available any more',
+  comment_not_yours: 'Not saved',
+  comment_sent: 'Not saved',
+  accept_sent: 'Not saved',
+  comment_unsent: 'Not saved',
+  report_nothing_unsent: 'Not saved',
+  submit_id_conflict: 'Not saved',
+  report_unsent_pending: 'Not saved',
+  report_card_open: 'Not saved. Try again.',
 };
 
 // The legacy renderer handles unsupported schemas and displays malformed payloads as-is.
@@ -167,7 +168,7 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
       } catch (error) {
         const code = error?.error_code || error?.message;
         console.warn('Report review write failed', method, code && /^[a-z0-9_]+$/.test(code) ? code : 'unknown');
-        entry.writeError = Object.hasOwn(refusals, code) ? refusals[code] : 'The review could not be saved. Try again.';
+        entry.writeError = Object.hasOwn(refusals, code) ? refusals[code] : 'Not saved. Try again.';
         result = null;
       }
       if (result && method !== 'assetReviewSubmit') {
@@ -211,9 +212,10 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
     owner.viewer = null;
     if (!entry.asset || (entry.v2 && !entry.review)) {
       host.replaceChildren();
+      if (!entry.error) { host.appendChild(loadingRing(doc, 'Opening the report…')); return; }
       const line = doc.createElement('p');
       line.className = 'nq-report-state';
-      line.textContent = entry.error || 'Opening the report…';
+      line.textContent = entry.error;
       host.appendChild(line);
       return;
     }
@@ -313,7 +315,7 @@ function createQuestionReports({ cc, doc, seat, buildId, authorName, onChange })
         if (entry.key !== key) continue;
         if (frame.type === 'asset.removed') {
           entry.asset = null;
-          mark(entry, 'report', 'The report was deleted.');
+          mark(entry, 'report', 'Not available any more');
           if (entry.v2) mountViewer(entry);
           onChange();
           continue;

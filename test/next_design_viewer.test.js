@@ -90,7 +90,7 @@ test('a missing pinned revision keeps its address and offers the current board b
   ui.response(sample(3), 3);
   await ui.viewer.open(pinned);
   assert.deepEqual(ui.handled.at(-1), pinned);
-  assert.match(ui.root.querySelector('.design-home-contents').textContent, /revision is no longer available/i);
+  assert.match(ui.root.querySelector('.design-home-contents').textContent, /Not available any more/);
   assert.equal(ui.root.querySelector('.design-grid'), null);
   const button = [...ui.root.querySelectorAll('button')].find(b => b.textContent === 'Open current board: Delivery board');
   assert.ok(button);
@@ -151,7 +151,7 @@ test('a pinned revision with a missing requested screen stays unavailable instea
   await ui.viewer.open(pinned);
   assert.deepEqual(ui.handled.at(-1), pinned);
   assert.equal(ui.root.querySelector('.design-board').hidden, true);
-  assert.match(ui.root.querySelector('.design-home-contents').textContent, /requested board or screen is unavailable/);
+  assert.match(ui.root.querySelector('.design-home-contents').textContent, /Not available any more/);
 });
 
 test('Design refresh updates Home conditionally and keeps its scroll and opened indicator', async t => {
@@ -214,7 +214,7 @@ test('Design retries a failed first load and resolves deleted targets at their s
   const ui = setup(t, { embedded: true });
   ui.status(503);
   await ui.viewer.open({ ...target, view_id: 'deleted' });
-  assert.match(ui.root.textContent, /Design did not load/);
+  assert.ok(ui.root.querySelector('button[title="Try again"]'));
   ui.response(sample(1), 1);
   ui.root.querySelector('button[title="Try again"]').click();
   await new Promise(setImmediate);

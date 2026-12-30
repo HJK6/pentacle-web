@@ -42,7 +42,8 @@ async function open(t, changes = {}) {
   const settle = async () => { for (let i = 0; i < 12; i++) await flush(); };
   const tool = name => host.querySelector(`.card-head [aria-label="${name}"]`);
   return { host, env, service, answers, sent, settle, tool, closed: () => closed,
-    notice: () => host.querySelector('.thread-notice')?.textContent ?? null,
+    notice: () => host.querySelector('.thread-notice')?.textContent.replace('×', '') ?? null,
+    again: () => [...host.querySelectorAll('.thread-notice button')].find(button => button.textContent === 'Try again'),
     async rename(name, key = 'Enter') {
       tool('Thread options').click(); tool('Rename').click();
       const input = host.querySelector('.next-chat-edit');
@@ -54,6 +55,14 @@ async function open(t, changes = {}) {
       tool('Thread options').click(); tool('Delete').click();
       host.querySelector('.next-chat-' + button).click();
       await settle();
+    },
+    // Try again asks once more and sends nothing by itself.
+    async deleteAgain() {
+      const before = sent.length;
+      this.again().click(); await settle();
+      assert.equal(sent.length, before);
+      assert.equal(host.querySelector('.next-chat-question').textContent, 'Archive this thread? Its history is kept.');
+      host.querySelector('.next-chat-confirm').click(); await settle();
     } };
 }
 
@@ -77,8 +86,12 @@ test('Rename saves once and the title stays after the thread is read again', asy
   assert.equal(s.tool('Rename').disabled, false);
   s.answers.push('thread_title_invalid');
   await s.rename('Refused');
-  assert.match(s.notice(), /one line/);
+  assert.equal(s.notice(), 'Use a name on one line');
   assert.equal(s.host.querySelector('.next-chat-title').textContent, 'Garden plan');
+  s.answers.push('thread_lead_handoff_in_flight');
+  await s.rename('Second plan');
+  assert.equal(s.notice(), 'Not renamed');
+  assert.equal(s.again(), undefined, 'only Delete has Try again');
 });
 
 test('Delete names the revision and agent, then leaves the thread', async t => {
@@ -102,34 +115,43 @@ test('an agent that changed while the question was open is never closed', async 
   s.host.querySelector('.next-chat-confirm').click();
   await s.settle();
   assert.deepEqual(s.sent, []);
-  assert.match(s.notice(), /just changed/);
+  assert.equal(s.notice(), 'Not deletedTry again');
   assert.equal(s.closed(), 0);
+  s.again().click();
+  await s.settle();
+  assert.equal(s.host.querySelector('.next-chat-question').textContent, 'Archive this thread? Its history is kept.', 'the changed thread is asked about again');
+  assert.deepEqual(s.sent, []);
 });
 
-test('a refused Delete says why, keeps the thread and its draft, and a new try is a new request', async t => {
+test('a refused Delete says what to do first, keeps the thread and its draft, and a new try is a new request', async t => {
   const s = await open(t);
   const input = s.host.querySelector('[data-next-message]');
   input.value = 'Draft stays'; input.dispatchEvent(new s.env.Event('input', { bubbles: true }));
-  s.answers.push('thread_pending_reply', 'thread_accountable_lane_open', 'thread_close_unsettled');
+  s.answers.push('thread_question_pending', 'thread_accountable_lane_open', 'thread_report_pending', 'thread_close_unsettled');
   await s.remove();
-  assert.match(s.notice(), /still waits for its answer/);
+  assert.equal(s.notice(), 'Answer the open question first');
   assert.equal(s.host.querySelector('[data-next-message]').value, 'Draft stays');
   s.host.querySelector('.thread-notice button').click();
   assert.equal(s.notice(), null);
   await s.remove();
-  assert.match(s.notice(), /open work/);
+  assert.equal(s.notice(), 'Work is still open');
   assert.notEqual(s.sent[0].request_id, s.sent[1].request_id);
   await s.remove();
-  assert.match(s.notice(), /points of this thread to settle/);
+  assert.equal(s.notice(), 'Review the open report first');
+  await s.remove();
+  assert.equal(s.notice(), 'Not deletedTry again');
   assert.equal(s.closed(), 0);
+  await s.deleteAgain();
+  assert.equal(s.sent.length, 5);
+  assert.equal(s.closed(), 1);
 });
 
 test('after a lost answer Delete repeats the same request while the thread is unchanged', async t => {
   const s = await open(t);
   s.answers.push(new Error('Thread read timed out'));
   await s.remove();
-  assert.match(s.notice(), /Could not confirm/);
-  await s.remove();
+  assert.equal(s.notice(), 'Try again', 'it may be deleted');
+  await s.deleteAgain();
   assert.deepEqual(s.sent[1], s.sent[0]);
   assert.equal(s.closed(), 1);
 });
@@ -165,7 +187,7 @@ test('an offer withdrawn while the question is open sends nothing', async t => {
   s.host.querySelector('.next-chat-confirm').click();
   await s.settle();
   assert.deepEqual(s.sent, []);
-  assert.match(s.notice(), /cannot be deleted right now/);
+  assert.equal(s.notice(), 'Not deleted');
   assert.equal(s.closed(), 0);
 });
 
@@ -193,3 +215,14 @@ test('the Web change route forwards only complete changes of one scope and retur
   current = false;
   await assert.rejects(rpc.change({ sender }, namespace, archive), /scope/);
 });
+
+for (const when of ['before Try again', 'between two reads'])
+  test(`after a lost answer a thread that changed ${when} is never deleted without a new question`, async t => {
+    const s = await open(t); s.answers.push(new Error('timeout'));
+    await s.remove(); assert.equal(s.notice(), 'Try again');
+    let reads = 0;
+    Object.defineProperty(s.service, 'revision', { enumerable: true, get: () => ++reads === 1 && when !== 'before Try again' ? 'r1' : 'r9' });
+    s.again().click(); await s.settle();
+    assert.deepEqual(s.sent.map(frame => frame.expected_revision), ['r1']);
+    assert.ok(s.host.querySelector('.next-chat-question'));
+  });

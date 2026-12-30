@@ -24,7 +24,8 @@ test('New chat says it is loading, shows why the catalog failed, and asks again 
   await settle();
   const first = await openNewChat(app, 'fixture:a');
   const form = card => card.querySelector('.new-chat-host');
-  assert.equal(form(first).textContent, 'Loading…');
+  assert.equal(form(first).textContent, '');
+  assert.ok(form(first).querySelector('.next-ring'));
   answer({ ok: false, error: 'spawn_catalog_get timed out' });
   await settle();
   assert.equal(form(first).textContent, 'spawn_catalog_get timed out');

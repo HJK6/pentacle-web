@@ -307,7 +307,7 @@ test('when the read again fails, the card stays with its words and recording, ab
   page.world.fail();
   await settle();
   const state = page.look();
-  assert.match(state.retry || '', /^Request timed out · Retry$/, 'the retry line, as F13');
+  assert.match(state.retry || '', /^Try again$/, 'the retry line, as F13');
   assert.equal(state.lanePage, false, 'in place of the page, as F13');
   assert.equal(state.loading, false);
   assert.equal(state.card, true, 'the card stays');
@@ -319,7 +319,7 @@ test('when the read again fails, the card stays with its words and recording, ab
   assert.ok(page.placements.every(placement => placement === 'lane_goal:g-south'), page.placements.join(' '));
 });
 
-test('before the first answer of a visit the lane page says Loading lane, with its question cards above it', async t => {
+test('before the first answer of a visit the lane page shows the ring, with its question cards above it', async t => {
   const world = createWorld();
   const page = mount(t, world);
   // The question is placed through a first, answered read; the page itself is opened while its own read is held.
@@ -388,7 +388,7 @@ test('a drawn item page of an item past the preview keeps its page and card whil
   page.world.fail();
   await settle();
   const failed = page.look();
-  assert.match(failed.retry || '', /^Request timed out · Retry$/, 'the retry line');
+  assert.match(failed.retry || '', /^Try again$/, 'the retry line');
   assert.equal(failed.title, 'Mooring 10', 'above the item it kept');
   assert.ok(page.root.querySelector('[data-testid="next-lanes-item-stage"]'), 'the kept item is drawn below it');
   assert.equal(failed.card, true, 'the card stays when the read fails');

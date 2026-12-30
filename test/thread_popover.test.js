@@ -80,7 +80,7 @@ test('closing during initial list does not permit a namespace switch on reopen',
   assert.equal(calls.length, 1);
   calls[0](wire.list);
   await flush();
-  assert.equal(host.textContent, 'Threads unavailable. See the Web guide for setup.');
+  assert.equal(host.textContent, 'Threads unavailable');
 });
 
 test('browse tab, lane identity and list scroll survive closing and reopening within one scope', async t => {
@@ -436,4 +436,15 @@ test('browse updates follow new questions without rolling review and ignore unch
   assert.equal(calls.length, 3);
   calls[2](wire.list);
   await flush();
+});
+
+test('a refused thread list says Threads unavailable, not that there are none', async t => {
+  const { host, calls, open, readBrowse } = fixture(t);
+  await open(); calls[0](wire.list); await flush();
+  assert.ok(host.querySelector('.threads-row'));
+  const refresh = readBrowse({ refresh: true }); await flush();
+  calls[1]({ type: 'error', code: 'thread_ledger_unauthorized' });
+  assert.equal(await refresh, null); await flush();
+  assert.equal(host.querySelector('.threads-row'), null);
+  assert.match(host.textContent, /Threads unavailable/); assert.doesNotMatch(host.textContent, /No threads/);
 });

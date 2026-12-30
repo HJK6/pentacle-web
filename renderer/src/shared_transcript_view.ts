@@ -47,6 +47,8 @@ import type {
   ChatVideo,
   DesignLink,
 } from 'pentacle-chat-core';
+import { completedQuestion } from '../next/question_typed.js';
+import { savedQuestionAnswer, privateQuestionCard, type SavedQuestionAnswer } from 'pentacle-chat-core';
 import { chatVideoAttachment, chatVideoDurationLabel, chatVideoSizeLabel, splitFencedText, buildDesignPath, isDesignLink, buildWebTranscriptDisplayBody, formatAssistantActivity, isDateOrRangeStartText, localizeUtcInText, parsePentacleQuestionAnswerText, interpretPentacleEvent, MESSAGE_DUTY_LABELS, parseSecretViewNotification } from 'pentacle-chat-core';
 import { validVoiceMetadata } from './voice_metadata';
 
@@ -73,10 +75,12 @@ export type TranscriptRenderOptions = {
   pictureCards?: boolean;
   allowQueuedSendNow?: boolean;
   allowFailedDiscard?: boolean;
+  document?: Document;
   resolvedQuestions?: readonly ResolvedQuestionRecord[];
   secretViewQuestions?: readonly unknown[];
   threadId?: string | null;
   assistantThreadLabels?: ReadonlyMap<string, AssistantThreadLabel>;
+  loadedItems?: readonly PentacleTranscriptItem[];
 };
 
 export type DashboardBoard = { id: string; name: string; kind: 'hosted-view' | 'web-adapter' | string };
@@ -109,12 +113,17 @@ function webLocalFileContext(item: PentacleTranscriptItem, options: TranscriptRe
 }
 
 export type ResolvedQuestionRecord = {
+  title?: string;
+  body?: string;
+  created_at?: string;
   notification_id?: string;
   state?: string;
   resolved_at?: string;
   resolution?: { at?: string };
   question?: {
     question_id?: string;
+    card?: unknown;
+    response_mode?: string;
     state?: string;
     answered_at?: string;
     options?: { label?: string; value?: unknown }[];
@@ -122,32 +131,45 @@ export type ResolvedQuestionRecord = {
   };
 };
 
+type AnswerRow = PentacleTranscriptItem & {
+  completed?: { record: ResolvedQuestionRecord; answer: SavedQuestionAnswer };
+};
+
 // Durable answers can arrive without an event echo (including on reload).
 // Interleave by immutable resolution time, then suppress only a matching identity.
-export function withResolvedQuestionAnswers(items: readonly PentacleTranscriptItem[], records: readonly ResolvedQuestionRecord[] = []): PentacleTranscriptItem[] {
-  const result = [...items];
-  const echoed = new Set(items.filter(item => item.eventCase === 'agent-question-answer').map(item => item.notificationId));
+export function withResolvedQuestionAnswers(items: readonly PentacleTranscriptItem[], records: readonly ResolvedQuestionRecord[] = []): AnswerRow[] {
+  const result: AnswerRow[] = [...items];
   const seen = new Set<string>();
   const time = (record: ResolvedQuestionRecord) => record.resolved_at || record.question?.answered_at || record.resolution?.at || record.question?.answer?.at || '';
   const ordered = [...records].sort((a, b) => (Date.parse(time(a)) || Infinity) - (Date.parse(time(b)) || Infinity) || String(a.notification_id).localeCompare(String(b.notification_id)));
   for (const record of ordered) {
     const id = record.notification_id;
     const question = record.question;
-    if ((question as { card?: { subkind?: string } } | undefined)?.card?.subkind === 'secret_view') continue;
-    const answer = question?.answer;
-    if (!id || !answer || echoed.has(id) || seen.has(id) || record.state === 'open' || question?.state === 'open') continue;
+    if (!id || !question || seen.has(id)) continue;
+    const secret = privateQuestionCard(question.card);
+    const answer = ['answered', 'resolved'].includes(record.state || '') && savedQuestionAnswer(question);
+    if (!answer && !secret) continue;
     seen.add(id);
-    const values = answer.selections || (answer.value !== undefined ? [answer.value] : []);
-    const selections = values.map(value => question?.options?.find(option => String(option.value) === String(value))?.label || String(value));
-    const text = answer.custom_text || answer.text || '';
-    if (!text && !selections.length) continue;
+    const completed = answer && question.question_id && record.title?.trim() ? { record, answer } : undefined;
+    // Preserve the server row's anchor, even when a replay delivered it twice.
+    let echoed = false;
+    for (let index = 0; index < result.length; index++) {
+      const item = result[index];
+      if (item.eventCase !== 'agent-question-answer' || item.notificationId !== id) continue;
+      if (secret || echoed) { result.splice(index--, 1); continue; }
+      echoed = true;
+      if (completed) result[index] = { ...item, completed };
+    }
+    if (echoed || !answer) continue;
+    const selections = answer.selectedIndices.map(index => question.options?.[index - 1]?.label);
+    const text = answer.text;
     const timestamp = time(record);
     const interpreted = interpretPentacleEvent({
       daemon_seq: Number.NaN, host: '', provider: '', stream_id: '', session_id: '', session_name: '', timestamp,
       kind: 'USER', text: JSON.stringify({ type: 'notification.answer', answer: { notification_id: id, text, selections, note: answer.note } }),
     });
-    const row: PentacleTranscriptItem = {
-      id: `answer:${id}:${question?.question_id || ''}`, timestamp, timestampLabel: '', label: interpreted.label,
+    const row: AnswerRow = {
+      completed, id: `answer:${id}:${question?.question_id || ''}`, timestamp, timestampLabel: '', label: interpreted.label,
       tone: interpreted.tone, provider: '', source: 'durable-question', text: interpreted.text,
       kind: 'USER', isUser: false, eventCase: interpreted.caseId, displayRule: interpreted.displayRule, notificationId: id,
     };
@@ -200,19 +222,26 @@ function assistantThreadOpen(label: AssistantThreadLabel, text = '') {
   return `<button type="button" class="assistant-thread-open" data-assistant-thread-open="${escapeHtml(label.id)}" aria-label="${escapeHtml('Open thread ' + label.title)}" title="${escapeHtml(label.title)}" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}">${assistantThreadMark(label)}${text ? `<span>${escapeHtml(text)}</span>` : ''}</button>`;
 }
 
-export function renderAssistantInputLabels(labels: readonly AssistantThreadLabel[], multiple = labels.length > 1, key?: string, state?: string): string {
-  if (!labels.length) return '';
-  return `<div class="assistant-thread-input-labels${multiple ? ' multiple' : ''}"${key ? ` data-chat-control-key="${escapeHtml(key)}"` : ''}>${labels.map(label => assistantThreadOpen(label, multiple ? '' : label.title)).join('')}${state ? `<span class="assistant-thread-state">· ${state}</span>` : ''}</div>`;
+// A message handed to a thread and its answer: the line itself says what a tap does.
+function handoverOpen(label: AssistantThreadLabel, before: string, after = '') {
+  return `<button type="button" class="assistant-thread-open" data-assistant-thread-open="${escapeHtml(label.id)}" title="${escapeHtml(label.title)}" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}">${assistantThreadMark(label)}<span>${escapeHtml(`${before} ${label.title}`)}</span>${after ? `<span class="assistant-thread-state"> · ${after}</span>` : ''}</button>`;
 }
 
-export function renderAssistantThreadReply(label: AssistantThreadLabel, quote: AssistantThreadQuote | null, bodyHtml: string, messageId = ''): string {
-  const hasQuote = !!quote?.text.trim() && !!quote.sourceKey;
-  const origin = hasQuote
-    ? `${assistantThreadOpen(label)}<button type="button" class="assistant-thread-quote" data-assistant-thread-source="${escapeHtml(quote.sourceKey)}" title="${escapeHtml(quote.text)}" aria-label="${escapeHtml('Show original message in ' + label.title)}">“${escapeHtml(quote.text)}”</button>`
-    : assistantThreadOpen(label, label.title);
+export function renderAssistantInputLabels(labels: readonly AssistantThreadLabel[], multiple = labels.length > 1, key?: string, state?: string, sent?: readonly string[]): string {
+  if (!labels.length) return '';
+  return `<div class="assistant-thread-input-labels${multiple && !sent ? ' multiple' : ''}"${key ? ` data-chat-control-key="${escapeHtml(key)}"` : ''}>${labels.map(label => sent?.includes(label.id) ? handoverOpen(label, 'Sent to') : assistantThreadOpen(label, label.title)).join('')}${state ? `<span class="assistant-thread-state">· ${state}</span>` : ''}</div>`;
+}
+
+export function renderAssistantThreadReply(label: AssistantThreadLabel, quote: AssistantThreadQuote | null, bodyHtml: string, messageId = '', handover = false): string {
+  const quoted = quote?.text.trim() ? quote.text : '';
+  const hasQuote = !!quoted && !!quote?.sourceKey;
+  const source = hasQuote
+    ? `<button type="button" class="assistant-thread-quote" data-assistant-thread-source="${escapeHtml(quote.sourceKey)}" title="${escapeHtml(quoted)}" aria-label="${escapeHtml('Show original message in ' + label.title)}">“${escapeHtml(quoted)}”</button>` : '';
+  const origin = handover ? handoverOpen(label, 'From', 'Open thread') : assistantThreadOpen(label, hasQuote ? '' : label.title);
   const reply = label.writable
     ? `<button type="button" class="assistant-thread-reply-action" data-assistant-thread-reply="${escapeHtml(label.id)}"${messageId ? ` data-assistant-thread-message="${escapeHtml(messageId)}"` : ''} aria-label="${escapeHtml('Reply in ' + label.title)}" title="${escapeHtml('Reply in ' + label.title)}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3L2.5 6.5 6 10M2.5 6.5H9a4.5 4.5 0 0 1 4.5 4.5V13"/></svg></button>` : '';
-  return `<div class="assistant-thread-reply" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}"><div class="assistant-thread-reply-header">${origin}${reply}</div><div class="assistant-thread-reply-body">${bodyHtml}</div></div>`;
+  const header = handover ? origin + reply + source : origin + source + reply;
+  return `<div class="assistant-thread-reply${handover ? ' is-handover' : ''}" style="--assistant-thread-lane:${assistantThreadColor(label.hue)}"><div class="assistant-thread-reply-header">${header}</div><div class="assistant-thread-reply-body">${bodyHtml}</div></div>`;
 }
 
 function renderCopyButton(text: string, label: string, className = ''): string {
@@ -498,7 +527,7 @@ function renderAttachmentHtml(attachment: RenderAttachment, index: number, pictu
   if (fileTypes.includes(mime) && /^[0-9a-f]{64}$/.test(key) && Number.isSafeInteger(fileSize) && fileSize > 0 && fileSize <= 25 * 1024 * 1024) {
     const name = String(attachment.filename || attachment.name || 'Attachment').split(/[\\/]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, '') || 'Attachment';
     const size = fileSize;
-    return `<div class="slot-chat-file-attachment"><a class="slot-chat-file-download" data-attachment-key="${escapeHtml(key)}" data-attachment-mime="${escapeHtml(mime)}"${Number.isSafeInteger(size) && size >= 0 ? ` data-attachment-size="${size}"` : ''} download="${escapeHtml(name)}" aria-disabled="true" tabindex="0">${escapeHtml(name)}</a> <span class="slot-chat-file-type">${escapeHtml(mime)}</span><span class="slot-chat-file-status" role="status">Loading file</span></div>`;
+    return `<div class="slot-chat-file-attachment"><a class="slot-chat-file-download" data-attachment-key="${escapeHtml(key)}" data-attachment-mime="${escapeHtml(mime)}"${Number.isSafeInteger(size) && size >= 0 ? ` data-attachment-size="${size}"` : ''} download="${escapeHtml(name)}" aria-disabled="true" tabindex="0">${escapeHtml(name)}</a> <span class="slot-chat-file-type">${escapeHtml(mime)}</span><span class="slot-chat-file-status" role="status"><i class="next-ring" role="img" aria-label="Loading file"></i></span></div>`;
   }
   if (mime !== 'image/jpeg' && mime !== 'image/png') {
     return `<span class="slot-chat-media-unsupported" data-attachment-mime="${escapeHtml(mime)}">${escapeHtml(attachment.name || 'Unsupported attachment')} · unavailable preview</span>`;
@@ -510,8 +539,22 @@ function renderAttachmentHtml(attachment: RenderAttachment, index: number, pictu
     : '';
   return `<button type="button" class="slot-chat-media-button"${pictureId ? ` data-next-picture="${escapeHtml(pictureId)}" aria-pressed="false"` : ''}${src ? ` data-viewer-src="${escapeHtml(src)}"` : ''}${key ? ` data-attachment-key="${escapeHtml(key)}"` : ''} data-attachment-mime="${escapeHtml(attachment.mime || '')}" aria-label="${escapeHtml(alt)}"${ratioStyle}>
     <img class="slot-chat-media-img"${src ? ` src="${escapeHtml(src)}"` : ' data-needs-blob="1"'} alt="${escapeHtml(alt)}" loading="lazy">
-    ${!src && key ? '<span class="slot-chat-media-loading">Loading image</span>' : ''}
+    ${!src && key ? '<span class="slot-chat-media-loading"><i class="next-ring" role="img" aria-label="Loading image"></i></span>' : ''}
   </button>`;
+}
+
+// A new reading of the links comes without the quoted words. They are taken from the original in this
+// chat, only while its own link proves that it reached the thread of the answer. Without words its file is named.
+function loadedOriginal(options: TranscriptRenderOptions, threadId: string, parent: { messageId: string; daemonSeq: number }): string {
+  const found = options.loadedItems?.filter(item => item.messageId === parent.messageId) || [];
+  const original = found[0] as (PentacleTranscriptItem & { attachments?: RenderAttachment[] }) | undefined, origin = original?.threadOrigin;
+  if (!original || found.length !== 1 || !original.isUser || original.kind !== 'USER' || original.daemonSeq !== parent.daemonSeq
+    || origin?.direction !== 'for' || !origin.sentThreadIds?.includes(threadId)) return '';
+  // The same length as the service gives.
+  const words = Array.from(original.text.replace(/\s+/g, ' ').trim());
+  if (words.length) return words.length > 160 ? words.slice(0, 159).join('') + '…' : words.join('');
+  const file = original.attachments?.[0];
+  return String(file?.filename || file?.name || '').split(/[\\/]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, '');
 }
 
 function renderAttachmentsHtml(attachments: RenderAttachment[] | undefined, pictureItem?: string): string {
@@ -960,8 +1003,8 @@ function renderTranscriptItemBodyHtml(
   const label = origin?.direction === 'from' ? options.assistantThreadLabels?.get(origin.threadId) : undefined;
   const parent = origin?.direction === 'from' ? origin.parent : undefined;
   const quote = label && parent && parent.streamId === options.streamId && parent.messageId === item.replyToMessageId
-    ? { text: parent.preview, sourceKey: JSON.stringify([parent.streamId, parent.messageId, parent.daemonSeq, label.id, item.messageId, item.daemonSeq]) } : null;
-  return `<article class="slot-chat-row" data-copy-kind="message">${label ? renderAssistantThreadReply(label, quote, answerHtml, item.messageId) : answerHtml}${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}</article>`;
+    ? { text: parent.preview ?? loadedOriginal(options, label.id, parent), sourceKey: JSON.stringify([parent.streamId, parent.messageId, parent.daemonSeq, label.id, item.messageId, item.daemonSeq]) } : null;
+  return `<article class="slot-chat-row" data-copy-kind="message">${label ? renderAssistantThreadReply(label, quote, answerHtml, item.messageId, origin?.direction === 'from' && origin.handover) : answerHtml}${renderCopyButton(item.text, 'Copy message', 'slot-chat-message-copy')}</article>`;
 }
 
 export function renderTranscriptItemHtml(
@@ -986,11 +1029,13 @@ export function renderTranscriptItemHtml(
   const rendered = html.replace(/^(<(?:article|div)\b[^>]*)(>)/, (_match, open, close) =>
     `${open} data-transcript-key="${escapeHtml(JSON.stringify([options.streamId || '', item.id]))}"${item.timestamp ? ` title="${escapeHtml(item.timestamp)}"` : ''}${description ? ` aria-description="${description}"` : ''}${item.threadRequestId ? ` data-thread-request-id="${escapeHtml(item.threadRequestId)}"` : ''}${close}`);
   const origin = item.threadOrigin;
+  // The name of a filed thread stands at once. It says "Sent to" when the service names it as reached.
+  const sent = origin?.direction === 'for' ? origin.sentThreadIds : undefined;
   const labels = item.isUser && origin?.direction === 'for' && options.assistantThreadLabels
     ? renderAssistantInputLabels(origin.threadIds.flatMap(id => {
       const label = options.assistantThreadLabels?.get(id); return label ? [label] : [];
     }), origin.threadIds.length > 1, JSON.stringify([options.streamId, item.id, 'assistant-labels']),
-      item.duty && MESSAGE_DUTY_LABELS[item.duty.state]) : '';
+      sent ? undefined : item.duty && MESSAGE_DUTY_LABELS[item.duty.state], sent) : '';
   const note = item.threadSourceMissing ? 'Source unavailable' : item.threadPreview ? 'Preview' : '';
   return rendered + labels + (note ? `<div class="threads-entry-label">${note}</div>` : '');
 }
@@ -1076,7 +1121,8 @@ export function renderTranscriptTimelineHtml(
 ): string {
   options = { ...options, streamId: detail?.streamId || options.streamId,
     sessionGeneration: detail?.sessionGeneration ?? options.sessionGeneration,
-    allowQueuedSendNow: detail?.sessionKind !== 'assistant_composite' && options.allowQueuedSendNow !== false };
+    allowQueuedSendNow: detail?.sessionKind !== 'assistant_composite' && options.allowQueuedSendNow !== false,
+    loadedItems: detail?.transcriptItems };
   const viewNotificationIds = new Set((options.secretViewQuestions || []).flatMap((record: any) =>
     record?.question?.card?.subkind === 'secret_view' && typeof record.notification_id === 'string' ? [record.notification_id] : []));
   const items = withResolvedQuestionAnswers(detail?.transcriptItems || [], options.resolvedQuestions)
@@ -1108,10 +1154,26 @@ export function renderTranscriptTimelineHtml(
       flushTurn();
       output.push(`<div class="slot-chat-timestamp" role="separator" title="${escapeHtml(item.timestamp)}">${escapeHtml(exactTime(item))}</div>`);
     }
+    if (item.completed) {
+      flushTurn();
+      const { record, answer } = item.completed;
+      const key = JSON.stringify([options.streamId, record.notification_id, record.question?.question_id]);
+      const doc = options.document || document;
+      const pictures = {
+        frame(blob: { sha: string; mime: string }, alt: string) {
+          const template = doc.createElement('template');
+          template.innerHTML = renderAttachmentHtml({ key: blob.sha, mime: blob.mime, name: alt }, 0, key + blob.sha);
+          return template.content;
+        },
+      };
+      output.push(completedQuestion(doc, record, answer, key, JSON.stringify([options.streamId || '', item.id]), pictures));
+      lastTime = time;
+      continue;
+    }
     if (display.presentation === 'answer') {
       flushTurn();
       const group = [item];
-      while (rows[index + 1]?.display.presentation === 'answer') group.push(rows[++index].item);
+      while (rows[index + 1]?.display.presentation === 'answer' && !rows[index + 1].item.completed) group.push(rows[++index].item);
       output.push(renderAnswers(group, options));
       lastTime = Date.parse(group[group.length - 1].timestamp || '');
       continue;

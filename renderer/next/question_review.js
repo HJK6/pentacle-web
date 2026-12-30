@@ -14,7 +14,6 @@ function mountFeedbackChoice(api, host, id, getDraft, getOption) {
   make(doc, 'span', 'next-question-mark', button).setAttribute('aria-hidden', 'true');
   const words = make(doc, 'span', 'nq-option-words', button);
   const label = make(doc, 'span', 'next-question-option-label', words);
-  make(doc, 'span', 'next-question-option-description', words, 'Include this choice as feedback only. The design will still need approval.');
   button.addEventListener('click', () => {
     const feedback = getDraft().feedback;
     if (!feedback || voice.live(feedback)) return;
@@ -44,7 +43,7 @@ function mountReview(api, form, item, card, current) {
   const board = { project_id: design.project_id, design_id: design.design_id, revision_id: design.revision_id };
 
   const area = make(doc, 'div', 'nq-review', form);
-  const stale = make(doc, 'p', 'nq-stale', area);
+  const stale = make(doc, 'p', 'nq-stale', area, 'New version');
   stale.hidden = true;
   const shot = make(doc, 'button', 'nq-shot', area);
   shot.type = 'button';
@@ -102,7 +101,6 @@ function mountReview(api, form, item, card, current) {
     }
     const old = isStale();
     stale.hidden = !old;
-    stale.textContent = old ? `A newer version has been published. These pictures are ${latestDesign().label}.` : '';
     chip.replaceChildren(icon(doc, 'expand', 12), old ? 'Open reviewed version' : 'Open in Design');
     shot.setAttribute('aria-label', old ? 'Open reviewed version' : 'Open in Design');
     where.replaceChildren();
