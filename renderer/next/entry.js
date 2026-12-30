@@ -1294,6 +1294,7 @@ function renderPopover() {
     popover.classList.toggle('next-chat-list-popover', !!threadSwitch);
     if (!threadsControl) threadsControl = mountThreadPopover(popover, {
       initialThreadId: ordinaryThreadLink,  env: window, recorderOptions: microphone.recorderOptions, onClose: closeThread, onReady: anchorPopover,
+      onAvailable() { threadsControl = null; renderPopover(); },
       onNavigate: navigateThread, onBinding: bindThread, onSummary: updateThreadSummary, jumpNativeSource, markLinks,
       questionController: () => questionsControl, resolvedQuestions: questionNotifications.history, onDeliveryStates: followRecords,
       onQuestion: async (id, control, valid) => {
