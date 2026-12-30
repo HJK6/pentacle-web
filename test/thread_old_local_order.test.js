@@ -47,3 +47,38 @@ test('confirmed projection is last without a device timestamp until a later late
     assert.equal(rows[0].happenedAt, echo.happenedAt);
   }
 });
+
+test('an own thread message goes to the end from a place further up, a kept older one does not', t => {
+  const { JSDOM } = require('jsdom');
+  const { createChatWindow, mountChat } = require('../renderer/next/chat');
+  const { installSharedChatView } = require('./fixtures/shared_chat_view.cjs');
+  const dom = new JSDOM('<main><section><div></div></section></main>', { pretendToBeVisual: true, runScripts: 'outside-only' }), env = dom.window;
+  installSharedChatView(env);
+  const host = env.document.querySelector('section > div'), scroller = host.parentElement;
+  let top = 0;
+  const box = (y, height) => ({ top: y, bottom: y + height, height, width: 300, left: 0, right: 300 });
+  const rows = () => [...host.querySelectorAll('[data-transcript-key]')], end = () => rows().length * 100 - 400;
+  Object.defineProperties(scroller, { clientHeight: { get: () => 400 }, scrollHeight: { get: () => rows().length * 100 },
+    scrollTop: { get: () => top, set: value => { top = Math.max(0, Math.min(value, end())); } } });
+  env.Element.prototype.getBoundingClientRect = function () {
+    const index = rows().indexOf(this);
+    return this === scroller ? box(0, 400) : index < 0 ? box(0, 0) : box(index * 100 - top, 100);
+  };
+  const scroll = createChatWindow({ source: {}, actions: { cc: {} }, extras: {}, env }).attachTranscriptScroll(host, undefined, { counted: true });
+  const chat = mountChat(host); chat.setScroll(scroll);
+  t.after(() => { chat.destroy(); env.close(); });
+  const history = Array.from({ length: 20 }, (_, n) => ({ kind: n % 2 ? 'reply' : 'input', text: 'Entry ' + n, fullText: true,
+    happenedAt: new Date(Date.UTC(2026, 11, 20, 3, n)).toISOString(), identity: ['row', String(n)] }));
+  const turn = (text, happenedAt) => ({ local: true, text, happenedAt, sendState: 'sending' });
+  const up = () => { scroller.scrollTop = 300; scroller.dispatchEvent(new env.Event('scroll')); };
+
+  chat.ledger({ history }); up();
+  const kept = ['kept', turn('Kept from before', '2026-12-20T02:00:00Z')];
+  chat.ledger({ history, sends: new Map([kept]) });
+  assert.notEqual(top, end(), 'a message of an earlier visit does not move the reader');
+  const sends = new Map([kept, ['own', turn('Own message', new Date().toISOString())]]);
+  chat.ledger({ history, sends });
+  assert.equal(top, end(), 'the own message is in view');
+  up(); chat.ledger({ history, sends: new Map(sends) });
+  assert.notEqual(top, end(), 'the reader who moves up again is left there');
+});

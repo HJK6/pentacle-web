@@ -261,7 +261,8 @@ function mountChat(host, conversation = {}) {
   if (chatMounts.has(host)) throw new Error('Chat is already mounted in this pane');
   let current = conversation, pending = null, paintedHistory = [], paintedSummary = null, paintedHue = null, pendingPosition = null, restoredPosition = false;
   let activeEditor = null, scroll = null, destroyed = false, questionHost = null, questionUnmount = null, questionContext = null, questionController = null, questionKey = null;
-  let paintedThread = null, unwatch = null, paintedSummaries;
+  let paintedThread = null, unwatch = null, paintedSummaries, paintedSince = 0;
+  const followed = new Set();
   const doc = host.ownerDocument, scroller = host.parentElement;
   const view = () => sharedView(host);
   const messageSummaries = () => doc.defaultView?.PentacleChatStore?.getState?.().messageSummaries;
@@ -322,10 +323,14 @@ function mountChat(host, conversation = {}) {
     // With nothing new said, a status change or a held place keeps a reader who is above the end.
     // An older page lands before the first row shown, so it is not something new said.
     const existing = new Set(oldIds), from = newIds.findIndex(row => existing.has(row));
-    const keep = from >= 0 && newIds.slice(from).every(row => existing.has(row)) && history.at(-1)?.text === paintedHistory.at(-1)?.text
+    if (!paintedHistory.length) paintedSince = Date.now();
+    // Sending goes to the end, also from a place that a jump or the reader held.
+    const own = [...(thread.sends || [])].find(([id, turn]) => turn.local && !followed.has(id) && Date.parse(turn.happenedAt) >= paintedSince);
+    if (own) followed.add(own[0]);
+    const keep = !own && from >= 0 && newIds.slice(from).every(row => existing.has(row)) && history.at(-1)?.text === paintedHistory.at(-1)?.text
       && previousHeight - scroller.clientHeight - previousTop > 2
       && (paneFor(host).heldTop === previousTop || (thread.summary ?? null) !== (paintedSummary ?? null));
-    const pinned = !keep && (scroll?.atLatest() ?? previousHeight - scroller.clientHeight - previousTop <= 2);
+    const pinned = !!own || !keep && (scroll?.atLatest() ?? previousHeight - scroller.clientHeight - previousTop <= 2);
     const viewportTop = scroller.getBoundingClientRect().top;
     const anchor = [...host.querySelectorAll('[data-transcript-key]')].find(row => row.getBoundingClientRect().bottom > viewportTop);
     const anchorKey = anchor?.getAttribute('data-transcript-key'), anchorTop = anchor?.getBoundingClientRect().top;
@@ -658,7 +663,7 @@ function createChatWindow({ source, actions, extras, env }) {
     if (element.dataset.streamId !== (id || '')) {
       nativeSourceItems.delete(element);
       delete element.dataset.rendered;
-      Object.assign(pane, { rows: FIRST_ROWS, top: null, tail: null, anchor: null, loading: false, older: null, pinned: true, deferred: false, touched: 0, opened: true, waiting: false, lastTop: 0, heldTop: null, tailText: null, summary: null, fillDone: false, fillPending: false, fillAwait: null, lastFill: null, generation: {}, expanded: false, holding: false });
+      Object.assign(pane, { rows: FIRST_ROWS, top: null, tail: null, anchor: null, loading: false, older: null, pinned: true, deferred: false, touched: 0, opened: true, waiting: false, lastTop: 0, heldTop: null, tailText: null, summary: null, fillDone: false, fillPending: false, fillAwait: null, lastFill: null, generation: {}, expanded: false, holding: false, own: null });
     }
     element.dataset.streamId = id || '';
     // A held viewport or text selection must never restore withdrawn words.
@@ -688,6 +693,13 @@ function createChatWindow({ source, actions, extras, env }) {
       if (settled && (marked || summaryChanged)) pane.pinned = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
       // A new message ends the refresh hold even if a scroll event is still pending.
       else if (!settled && pane.heldTop !== null) { pane.pinned = atLatest(scroller); pane.heldTop = null; }
+    }
+    // Sending goes to the end, also from a place that a jump or the reader held.
+    const own = store.selectSessionDetail(id, { visibleCount: 1, includeDraft: false })?.transcriptItems?.at(-1)?.optimisticId;
+    if (own && own !== pane.own) {
+      if (element.dataset.rendered !== undefined && store.getState?.().optimisticSends?.[own])
+        Object.assign(pane, { pinned: true, expanded: false, holding: false, rows: FIRST_ROWS, heldTop: null, fillDone: true });
+      pane.own = own;
     }
     const stick = !element.dataset.rendered || pane.pinned;
     if (!flushOrigins && pane.holding && !stick) return;
