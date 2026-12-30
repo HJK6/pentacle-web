@@ -134,6 +134,8 @@ function applyLaneFrame(frame) {
   if (next === laneInventory) { invalidateLaneInventory(); return; }
   laneInventory = next;
   laneInventoryCurrent = laneConnection.connected;
+  const roster = laneInventoryCurrent ? layout.laneRoster(state.layout, next.lanes.length > 0) : state.layout;
+  if (roster !== state.layout) { state.layout = roster; if (roster.autoLanes) syncLayout(); }
   laneReads.updateInventory(next);
   for (const listener of laneListeners) listener(next);
   if (laneInventoryCurrent && pendingLaneLink && next.lanes.some(lane => lane.lane_id === pendingLaneLink)) {

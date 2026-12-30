@@ -13,11 +13,25 @@ const {
   toggleFullScreen,
   markUsed,
   settle,
+  laneRoster,
 } = require('../renderer/next/layout');
 
 const view = (state, width) => fits(state, width);
 
 const cases = [
+  {
+    journey: 'compact: without any lane the lanes stay closed until the first one exists',
+    run() {
+      const empty = laneRoster(createLayoutState(1400), false);
+      assert.deepEqual(view(empty, 1400), { cards: [], assistant: true });
+      assert.deepEqual(view(laneRoster(empty, true), 1400), { cards: ['lanes'], assistant: true });
+      assert.equal(laneRoster(empty, false), empty);
+      // The person can open them all the same, and a first lane never moves a layout that they chose.
+      assert.deepEqual(view(show(empty, 'lanes', true, 1400), 1400), { cards: ['lanes'], assistant: true });
+      const chosen = show(empty, 'chat', 'chat-a', 1400);
+      assert.deepEqual(view(laneRoster(chosen, true), 1400), { cards: ['chat'], assistant: true });
+    },
+  },
   {
     journey: 'compact: lanes start open only when there is room',
     run() {
