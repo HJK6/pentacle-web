@@ -1084,11 +1084,19 @@ function paintChatStatus() {
   if (chatList) paintChatList();
 }
 let workingTimer = 0;
+// A short drop passes unseen. After it the line says so, and no working time counts on without a report.
+const CONNECTING_AFTER_MS = 2000;
+let connectionLostAt = Date.now();
+const connectionChanged = () => laneConnection.connected !== (connectionLostAt === null);
 function paintWorking() {
   const a = assistantSession();
   const now = Date.now();
-  brand.classList.toggle('assistant-working', !!working(a));
+  connectionLostAt = laneConnection.connected ? null : connectionLostAt ?? now;
+  const quiet = connectionLostAt === null || !versionNotice.hidden ? null : connectionLostAt + CONNECTING_AFTER_MS - now;
+  const connecting = quiet !== null && quiet <= 0;
+  brand.classList.toggle('assistant-working', !connecting && !!working(a));
   const tick = (s, draw) => {
+    if (connecting) { draw(false, '', true); return; }
     draw(working(s), clock.elapsed(s, draftFor(s), s ? store.getTurnState?.(s.stream_id) : undefined,
       s ? store.getWorkingElapsedMs?.(s.stream_id, now) : null, now));
   };
@@ -1100,7 +1108,8 @@ function paintWorking() {
   }
   // Wake just past the next whole second of a running time, so it steps evenly.
   window.clearTimeout(workingTimer);
-  const wait = clock.untilNextSecond(now);
+  const waits = [connecting ? null : clock.untilNextSecond(now), connecting ? null : quiet].filter(ms => ms !== null);
+  const wait = waits.length ? Math.min(...waits) : null;
   if (wait !== null) workingTimer = window.setTimeout(paintWorking, wait + 15);
 }
 function paintChatList() {
@@ -2111,6 +2120,7 @@ cc.onChatStreamFrame(frame => {
   if (frame?.type !== 'chat.event' || !historyReads.applyLive(frame)) applyStoreFrame(frame);
   historyReads.frame(frame);
   applyLaneFrame(frame);
+  if (connectionChanged()) paintWorking();
   const reconnected = frame?.type === '__reconnect';
   if (reconnected || (frame?.connected === false && !laneConnection.connected)) earlierAssistantReader?.close();
   if (frame?.type === 'pong') void earlierAssistantReader?.checkScope();
@@ -2218,6 +2228,7 @@ cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
   historyReads.setConnected(false);
   lanesControl?.render();
   store.webHostDisconnected?.(epoch);
+  paintWorking();
 });
 cc.onReconnect?.(({ epoch }) => { void askAccount(); hostedDashboards.resume(); questionsControl?.assetFrame({ type: '__reconnect' }); hostedDashboards.frame({ type: '__reconnect' }); recoveryEpoch = epoch; inventoryIds = null; for (const card of Object.values(cards)) card.setConnected(true); void loadSnapshot().catch(() => {}); checkForUpdate(); });
 const designRoute = initialDesignRoute(window, 'workspace');
