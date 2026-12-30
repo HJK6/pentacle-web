@@ -405,22 +405,25 @@ async function typedQuestionsDaemon(ctx, ownedIds, hooks) {
   const until = Date.parse(snoozed.snoozed_until);
   report.ok('prompt.list reads back snoozed_until for the Later chip and no answer', until > Date.now() + 50 * 60000 && until < Date.now() + 70 * 60000 && !snoozed.answer, { snoozed_until: snoozed.snoozed_until });
   const { openLinkedChat } = require('./next_linked_chat');
-  const saved = '.chat-card:not([hidden]) .thread-inner .nq-completed';
+  // Earlier scenarios can leave other completed questions in this producer's chat.
+  const key = JSON.stringify([H.PRODUCER, asked.spend.notification_id, asked.spend.question_id]);
+  const saved = `.chat-card:not([hidden]) .thread-inner .nq-completed[data-disclosure-key='${key}']`;
+  const card = `document.querySelector(${JSON.stringify(saved)})`;
   for (const phase of ['confirmed', 'reloaded']) {
     if (phase === 'reloaded') {
       await session.send('Page.reload');
       await wait('!!window.PentacleChatStore && !!window.__fixtureOpenLinkedChat', 'chat restarted');
     }
     await openLinkedChat(session, H.PRODUCER);
-    await wait(`document.querySelectorAll('${saved}').length === 1`, phase + ' answer in chat');
+    await wait(`document.querySelectorAll(${JSON.stringify(saved)}).length === 1`, phase + ' answer in chat');
     report.ok(phase + ' answer starts collapsed with the saved label', await session.eval(
-      `!document.querySelector('${saved}').open && document.querySelector('${saved} summary').textContent.includes('Don’t buy')`));
+      `!${card}.open && ${card}.querySelector('summary').textContent.includes('Don’t buy')`));
     await session.click(saved + ' summary');
     report.ok(phase + ' answer keeps the recommendation separate from the choice', await session.eval(
-      `document.querySelector('${saved} > div .is-selected').textContent.includes('Don’t buy')
-        && document.querySelector('${saved} > div .nq-rec').parentElement.textContent.includes('Approve')
-        && !document.querySelector('${saved} :is(input,textarea,.next-question-send)')`));
-    await session.eval(`document.querySelector('${saved}').scrollIntoView({block: "center"}); true`);
+      `${card}.querySelector(':scope > div .is-selected').textContent.includes('Don’t buy')
+        && ${card}.querySelector(':scope > div .nq-rec').parentElement.textContent.includes('Approve')
+        && !${card}.querySelector(':is(input,textarea,.next-question-send)')`));
+    await session.eval(`${card}.scrollIntoView({block: "center"}); true`);
     await session.screenshot(path.join(report.dir, 'completed-' + phase + '.png'));
   }
 }

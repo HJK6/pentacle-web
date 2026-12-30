@@ -97,7 +97,12 @@ async function journey() {
     };
     assert.equal(await pending.textContent(), 'All pending · 5 ›');
     assert.equal(await page.locator('.threads-row').count(), 7);
-    assert.match(await page.locator('.threads-list-body').textContent(), /Review · 3 · Showing 2/);
+    const review = page.getByRole('heading', { name: 'Review · 3', exact: true });
+    assert.equal(await review.evaluate(heading => {
+      let count = 0;
+      for (let row = heading.nextElementSibling; row?.classList.contains('threads-row'); row = row.nextElementSibling) count++;
+      return count;
+    }), 2);
     await shot('list');
     await pending.click();
     assert.equal(await page.locator('.threads-pending-row').count(), 5);

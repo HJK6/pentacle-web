@@ -397,9 +397,10 @@ async function refreshJourney(ctx) {
   ` });
   try {
     await open(ctx, design);
-    await wait(ctx, 'document.querySelector(".design-empty")?.textContent.includes("Design did not load")', 'failed first load');
+    const retry = '.design-empty button[title="Try again"]:enabled';
+    await wait(ctx, `document.querySelector('${retry}')?.textContent === 'Try again'`, 'failed first load offers retry');
     await session.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: init.identifier });
-    await click(ctx, '[title="Try again"]');
+    await click(ctx, retry);
     await homeReady(ctx);
     const newer = await stageFixture(scratch, { generation: 'b', additional: false });
     await wait(ctx, `!!document.querySelector('.design-tile[title="Delivery update"] .design-unread')`, 'new design appears on Home', 15000);
