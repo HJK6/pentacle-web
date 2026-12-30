@@ -842,6 +842,24 @@ test('a message on its way when its thread finishes is refused first and stays w
   assert.equal(page.calls(appendV2).length, 1);
 });
 
+for (const when of ['before it goes out', 'while the service takes it'])
+  test(`words typed on after Send stay in order when the thread finishes ${when}`, async t => {
+    let show = () => noLead, letGo;
+    const closed = [], page = await recordPanel(t, { show: () => show(), mount: (host, options) => mountThreadPanel(host, { ...options, onClose: () => closed.push(threadId) }),
+      reply(frame) { if (frame.type === appendV2) return new Promise((_, reject) => { letGo = () => reject({ type: appendV2 + '.error', request_id: frame.request_id, error_code: 'thread_transition_invalid' }); }); } });
+    typeIn(page, 'First'); await flush();
+    if (when === 'before it goes out') show = () => new Promise(resolve => { letGo = () => resolve(finished()); });
+    page.button('Send').click(); await flush();
+    assert.equal(typeof letGo, 'function'); assert.equal(page.input.value, '');
+    typeIn(page, 'Second'); await flush(); assert.deepEqual(closed, []);
+    letGo(); show = finished; for (let i = 0; i < 4 && !closed.length; i++) { await flush(); await page.refresh(); }
+    assert.ok(closed.length);
+    const rows = (await page.box.records.list(threadId)).map(row => [row.state, row.intent.input]), sent = page.calls(appendV2).length;
+    await page.close(); const again = await recordPanel(t, { store: page.store }); await again.refresh();
+    assert.deepEqual([rows, sent, again.input.value, again.calls(appendV2).length],
+      when === 'before it goes out' ? [[], 0, 'First\nSecond', 0] : [[['draft', 'First']], 1, 'Second', 0]);
+  });
+
 test('closing a finished thread leaves an unconfirmed message as it is stored', async t => {
   let show = noLead;
   const closed = [], reply = frame => {
