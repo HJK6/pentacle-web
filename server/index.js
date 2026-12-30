@@ -838,8 +838,8 @@ if (require.main === module) {
         process.exit(1);
       });
     }
-  } catch {
-    console.error('[desktop] configuration invalid');
+  } catch (error) {
+    console.error('[desktop] configuration invalid' + (error?.reason ? ': ' + error.reason : ''));
     process.exitCode = 1;
   }
 }

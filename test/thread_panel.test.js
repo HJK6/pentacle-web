@@ -1736,6 +1736,21 @@ for (const picker of [false, true]) {
   }
 }
 
+for (const code of ['claude_permission_mode_required', 'thread_spawn_pending']) {
+  test(`a refused start passes on ${code.startsWith('claude') ? 'what the person has to do' : 'no words of the service'}`, async t => {
+    let start;
+    const spawn = 'thread_ledger.thread.spawn', words = 'Answer two questions in a terminal, then try again.';
+    const page = await recordPanel(t, { select: false, onNavigate: (_, open) => { if (open) start = open; },
+      list: () => ({ ...wire.list, view: 'open_attention', start_protocol: 'composite_v2', chat_spawn: true }),
+      reply: () => ({ type: spawn + '.error', error_code: code, error: `${code}: ${words}` }) });
+    page.button('New thread').click(); await flush();
+    const result = await start({ idempotencyKey: 'choice-id', hostId: 'host', provider: 'provider', model: 'model',
+      effort: 'high', catalogVersion: '1', resolutionSource: 'test' }).catch(error => error);
+    if (code.startsWith('claude')) assert.deepEqual([result.message, result.rejected], [words, true]);
+    else assert.deepEqual(result, { ok: false, error: 'Try again.' });
+  });
+}
+
 test('Overdue follows the visible publication and ignores a late result after switching scope', async () => {
   const { promiseMarkers } = require('../renderer/next/promise_markers');
   const { window } = new JSDOM('<main><article></article><article></article></main>');

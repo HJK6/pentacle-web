@@ -14,9 +14,11 @@ function canonicalOrigin(origin) {
   return u.origin;
 }
 
-function check(condition) {
-  if (!condition) throw new Error('desktop configuration invalid');
+function check(condition, reason) {
+  if (!condition) throw Object.assign(new Error('desktop configuration invalid'), { reason });
 }
+const quoted = file => `'${file.replaceAll("'", "'\\''")}'`;
+const readable = (file, mode) => `other users of this computer can read ${file}. Run: chmod ${mode} ${quoted(file)}`;
 
 function outside(root, target) {
   const rel = path.relative(root, target);
@@ -32,15 +34,18 @@ function publicRoot() {
 // bundle. Read the same descriptor whose ownership and mode we checked.
 function privateFile(file, exactMode) {
   check(typeof file === 'string' && path.isAbsolute(file) && file === path.resolve(file));
+  check(fs.existsSync(file), `${file} does not exist`);
   const dir = path.dirname(file);
   check(fs.realpathSync(dir) === dir);
   const parent = fs.statSync(dir);
-  check(parent.isDirectory() && parent.uid === process.getuid() && !(parent.mode & 0o077));
+  check(parent.isDirectory() && parent.uid === process.getuid());
+  check(!(parent.mode & 0o077), readable(dir, 700));
   check(outside(publicRoot(), file));
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     const stat = fs.fstatSync(fd);
-    check(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && !(stat.mode & 0o077) && stat.size <= 1024 * 1024);
+    check(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid() && stat.size <= 1024 * 1024);
+    check(!(stat.mode & 0o077), readable(file, 600));
     if (exactMode) check((stat.mode & 0o777) === exactMode);
     return fs.readFileSync(fd, 'utf8');
   } finally { fs.closeSync(fd); }
@@ -67,7 +72,9 @@ function validateHosts(profile) {
 }
 
 function readDesktopConfig(configPath) {
-  const config = JSON.parse(privateFile(configPath));
+  let config;
+  const written = privateFile(configPath);
+  try { config = JSON.parse(written); } catch { check(false, `${configPath} is not valid JSON`); }
   check(['127.0.0.1', '::1'].includes(config.bind) && Number.isInteger(config.port) && config.port >= 1 && config.port <= 65535);
   const credential = privateFile(config.credential, 0o600).trim();
   check(credential);
@@ -125,7 +132,7 @@ function readDesktopConfig(configPath) {
 
 function checkedInputs(configPath) {
   try { return readDesktopConfig(configPath); }
-  catch { throw new Error('desktop configuration invalid'); }
+  catch (error) { throw Object.assign(new Error('desktop configuration invalid'), { reason: error?.reason }); }
 }
 
 function validateDesktopConfig(configPath) {

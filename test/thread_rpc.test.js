@@ -133,6 +133,27 @@ test('show completed across a daemon reconnect cannot grant a V2 append', async 
   await assert.rejects(reading, /unavailable/);
 });
 
+test('a start that needs the person first reaches the page with its reason, any other failure stays hidden', async () => {
+  const sender = {}, scope = 'a'.repeat(64), type = 'thread_ledger.thread.spawn';
+  let failure;
+  const client = { _ws: {}, _socketGeneration: 1, sendCommand: async (frame, prefix) => {
+    if (prefix === type) throw failure;
+    return { type: prefix + '.ok', chat_spawn: true, request_id: frame.request_id };
+  } };
+  const rpc = createThreadRpc({ client, authority: { isCurrent: () => true } });
+  await rpc.list({ sender }, scope);
+  const spawn = () => rpc.spawn({ sender }, scope, { type, request_id: 'choice', host: 'local', provider: 'claude',
+    model: 'example', effort: 'high', catalog_version: 'v1', resolution_source: 'explicit_override' });
+  const refused = { type: type + '.error', request_id: 'choice', error_code: 'claude_permission_mode_required',
+    error: 'claude_permission_mode_required: Run this first.' };
+  failure = { ...refused, stream_id: 'private' };
+  assert.deepEqual(await spawn(), refused);
+  for (const other of [{ ...refused, error_code: 'thread_spawn_unavailable' }, { ...refused, request_id: 'another' }, new Error('lost')]) {
+    failure = other;
+    await assert.rejects(spawn(), error => error === other);
+  }
+});
+
 test('promise read is scoped and passes exactly one destination', async () => {
   const sender = {};
   let allowed = true;

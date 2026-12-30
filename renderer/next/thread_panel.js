@@ -703,7 +703,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       await receipt.complete();
       if (!disposed) view.open(receipt.id);
       return { ok: true };
-    } catch {
+    } catch (error) {
+      if (error?.rejected) throw error;
       return { ok: false, error: 'Try again.' };
     }
   }
