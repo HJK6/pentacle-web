@@ -7,22 +7,6 @@ const present = value => typeof value === 'string' && !!value.trim();
 const same = (a, b) => present(a?.stream_id) && present(a.generation)
   && a.stream_id === b?.stream_id && a.generation === b?.generation;
 
-// Only the service can attest every hop since the saved registration.
-// A prior receipt may predate several uninterrupted native resumes.
-function resumes(id, prior, chat, proof) {
-  if (!proof || typeof proof !== 'object' || Array.isArray(proof)) return false;
-  const multiple = Object.hasOwn(proof, 'earlier_generations');
-  if (Object.keys(proof).length !== (multiple ? 5 : 4)
-    || !['thread_id', 'stream_id', 'previous_generation', 'generation'].every(key =>
-      Object.hasOwn(proof, key) && present(proof[key]))
-    || proof.thread_id !== id || !same(chat, proof) || prior.stream_id !== chat.stream_id) return false;
-  const earlier = multiple ? proof.earlier_generations : [];
-  if (!Array.isArray(earlier) || (multiple && !earlier.length)) return false;
-  const history = [...earlier, proof.previous_generation];
-  return history.every(present) && history.includes(prior.generation)
-    && new Set([...history, proof.generation]).size === history.length + 1;
-}
-
 const NEEDS_PERSON = ['claude_folder_trust_required', 'claude_permission_mode_required', 'codex_sign_in_required'];
 
 // The Chat form holds the key during a submit. Keep the same choice across
@@ -74,15 +58,16 @@ function createThreadChat({ namespace, store, cc }) {
         if (native && route && show.canonical_thread_id === id && show.merged_into === null
           && show.lead_qualifies === true && present(lead?.stream_id) && present(lead.generation)
           && present(prior.stream_id) && present(prior.generation)
-          && prior.stream_id !== lead.stream_id && prior.generation !== lead.generation)
+          && prior.generation !== lead.generation)
           return { native: false, chat: null, change: { prior, lead } };
         return { native, chat: null };
       }
       const valid = show.state === 'open' && show.canonical_thread_id === id && show.merged_into === null
         && show.lead_qualifies === true && same(show.chat, show.lead);
       if (valid && prior && !same(show.chat, prior)) {
-        if (!resumes(id, prior, show.chat, show.chat_resume) || currentShow?.() !== true)
-          return { native: true, chat: null };
+        // The service names the agent that leads the thread now. The saved one only fills the time without
+        // an answer, so a late answer never replaces it. The service checks the agent again at every send.
+        if (currentShow?.() !== true) return { native: true, chat: null };
         await tx.put(bindingKey(id), show.chat);
         // Throw inside the transaction to abort the write on a late disconnect.
         if (currentShow() !== true) throw new Error('Thread binding changed');

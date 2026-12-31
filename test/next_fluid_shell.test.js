@@ -2130,12 +2130,12 @@ test('New thread uses Chat picker, retries the same empty start and opens the ac
   assert.equal(s.focused.at(-1).includes('fixture:a'), false);
 });
 
-test('a contradictory spawn receipt never grants either composer, even with another live agent', async t => {
+test('the agent the service names decides over a contradictory spawn receipt', async t => {
   const s = boundShell(t, {chat:{stream_id:'fixture:b',generation:'generation-b'}});
   await s.start();
-  await eventually(() => s.$('.thread-card:not([hidden]) .threads-history .thread-inner')?.textContent);
-  assert.equal(s.$('.chat-card:not([hidden]) [data-next-message]'), null);
-  assert.equal(s.focused.some(ids => ids.includes('fixture:b')), false);
+  const card = await eventually(() => s.$('.chat-card:not([hidden]) [data-next-message]')?.closest('.chat-card'));
+  assert.match(card.querySelector('.thread-inner').textContent, /Transcript for fixture:b/);
+  assert.equal(s.focused.some(ids => ids.includes('fixture:a')), false);
 });
 
 test('a listed binding opens Chat once, keeps its draft and restores saved history when the agent leaves', async t => {
@@ -3362,6 +3362,87 @@ for (const face of ['record', 'agent chat']) for (const files of [[], ['photo.pn
     await page.leave();
     page = world.page(); at = finishable(world, page); await page.open();
     assert.equal(page.box().value, 'Half written', 'also after a reload');
+  });
+
+// The service names the agent that leads the thread. What this browser saved about an earlier one never takes the box away.
+const woken = { stream_id: binding.stream_id, generation: 'generation-a2' }, another = { stream_id: 'fixture:b', generation: 'generation-b' };
+function leadBy(world, page, chat) {
+  Object.assign(world, { chat, lead: chat });
+  page.rows.find(row => row.stream_id === chat.stream_id).session_generation = chat.generation; page.inventory();
+}
+async function sendsTo(page, chat, text) {
+  const store = page.window.PentacleChatStore, { sendTurn } = store, sent = [];
+  store.sendTurn = (stream, words, files, options) => {
+    sent.push([stream, words, options.registered.verify]); return sendTurn(stream, words, files, options); };
+  assert.ok(page.box(), 'the thread has its message box');
+  await page.write(text); page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await eventually(() => sent.length); store.sendTurn = sendTurn;
+  assert.deepEqual(sent.map(([stream, words, { registration }]) => [stream, words, registration.threadId, registration.generation]),
+    [[chat.stream_id, text, threadWire.show.thread_id, chat.generation]]);
+  await sent[0][2]();
+}
+for (const [who, chat] of [['the same agent woken again', woken], ['a new agent', another]]) for (const reload of [false, true])
+  test(`a thread reopened with ${who} has its message box${reload ? ' after a reload' : ''}`, async t => {
+    const world = draftBrowser(t); let page = world.page(); const at = finishable(world, page);
+    await page.settle(); await page.open(); await sendsTo(page, binding, 'Before');
+    world.finished = true; await at.look(); assert.equal(page.shown().length, 0);
+    world.finished = false;
+    if (reload) page = world.page();
+    leadBy(world, page, chat); await page.open();
+    await sendsTo(page, chat, 'After');
+  });
+for (const reload of [false, true])
+  test(`a thread whose agent was woken without closing keeps its message box${reload ? ' after a reload' : ''}`, async t => {
+    const world = draftBrowser(t); let page = world.page(), at = finishable(world, page);
+    await page.settle(); await page.open(); await page.write('Half written');
+    if (reload) { page = world.page(); leadBy(world, page, woken); await page.open(); }
+    else { leadBy(world, page, woken); await at.look(); }
+    assert.equal(page.box()?.value, 'Half written');
+    await sendsTo(page, woken, 'After');
+  });
+
+test('reopening shows the new lead’s answer without its staged start', async t => {
+  const world = draftBrowser(t), page = world.page(), at = finishable(world, page);
+  await page.settle(); await page.open();
+  world.finished = true; await at.look(); assert.equal(page.shown().length, 0);
+  world.finished = false;
+  leadBy(world, page, another);
+  const { real } = realSends(t, page);
+  useRealChatView(page.window);
+  page.window.PentacleChatStore.selectSessionDetail = real.selectSessionDetail.bind(real);
+  const pointer = 'Read /tmp/pentacle-prompt-stage/pentacle-initial-prompt-' + 'a'.repeat(64) + '.txt and follow the complete prompt exactly.';
+  const stream = another.stream_id, sender = 'fixture:assistant-backend-a171d726b51b', id = 'spawn-abc';
+  const rows = [
+    ['USER', `[from ${sender}] [send:${id}]\n${pointer}`, { input_source_kind: 'TELL', tell_id: id, private_thread_start: true }],
+    ['ASSIST_TEXT', 'Nothing new.', { private_last_line: true }],
+    ['USER', 'What grows in shade?'],
+    ['ASSIST_TEXT', 'Try mint.'],
+  ];
+  real.applyFrame({ type: 'stream_events', stream_id: stream, events: rows.map(([kind, text, raw], i) => ({
+    stream_id: stream, session_generation: another.generation, host: 'fixture', session_name: 'b', session_id: stream,
+    provider: 'claude', daemon_seq: i + 1, timestamp: new Date(1_800_000_000_000 + i).toISOString(), kind, text, raw,
+  })) });
+  await page.open(); await page.settle();
+  const words = page.box().closest('.card').textContent;
+  assert.match(words, /What grows in shade\?/);
+  assert.match(words, /Try mint\./);
+  assert.doesNotMatch(words, /pentacle-prompt-stage|Nothing new\./);
+});
+
+// A thread from New thread that is reopened with its own agent: the service names the lead and no chat.
+for (const reload of [false, true])
+  test(`a thread from New thread reopened with its own agent has its message box${reload ? ' after a reload' : ''}`, async t => {
+    const world = draftBrowser(t); let page = world.page(); const at = finishable(world, page);
+    await page.settle(); await page.open(); await sendsTo(page, binding, 'Before');
+    world.finished = true; await at.look(); assert.equal(page.shown().length, 0);
+    world.finished = false;
+    if (reload) page = world.page();
+    leadBy(world, page, woken); world.chat = null; await page.open();
+    assert.ok(page.box(), 'the thread has its message box');
+    await page.write('After'); page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await eventually(() => page.appends.length);
+    assert.deepEqual(page.appends.map(sent => [sent.type, sent.thread_id, sent.input]),
+      [['thread_ledger.thread.append.v2', threadWire.show.thread_id, 'After']]);
   });
 
 const saidIn = page => page.box().closest('.card').querySelector('.next-composer-error').textContent;
