@@ -2059,11 +2059,7 @@ test('Threads opens a chat pane, sends in its own scope and survives other menus
 
 const threadWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const binding = { stream_id: 'fixture:a', generation: 'generation-a' };
-async function eventually(read) {
-  for (let i = 0; i < 80 && !read(); i++) await flush();
-  assert.ok(read(), String(read));
-  return read();
-}
+const { eventually } = require('./helpers/eventually');
 function boundShell(t, { chat = binding, lose = false, admit = false, indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB() } = {}) {
   const starts = [], appends = [];
   let disconnect;

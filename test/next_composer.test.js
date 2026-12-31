@@ -88,13 +88,7 @@ async function startRecording(u) {
   await flush();
 }
 
-async function waitFor(predicate, description) {
-  for (let index = 0; index < 50; index++) {
-    if (predicate()) return;
-    await flush();
-  }
-  assert.fail(`Timed out waiting for ${description}`);
-}
+const { eventually: waitFor } = require('./helpers/eventually');
 
 test('U3: mic and send swap with text, Enter sends, and Shift+Enter keeps the line break path', async t => {
   const u = fixture(t);
