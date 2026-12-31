@@ -559,8 +559,10 @@ const threadDrafts = {
   },
   open(namespace, id, kept) {
     drafts.name(namespace);
-    const draft = draftRecord(drafts, threadDraftKey(id), window), { text, ...rest } = kept;
-    if (!draft.claim.held && draft.text !== text) { draft.text = text; draft.version++; }
+    const draft = draftRecord(drafts, threadDraftKey(id), window), { text, incoming, ...rest } = kept;
+    // The stored draft still includes the pending send. Add only the words from the other boxes.
+    const edit = draft.claim.held ? [draft.text, ...incoming].filter(Boolean).join('\n') : text;
+    if (draft.text !== edit) { draft.text = edit; draft.version++; }
     return Object.assign(draft, rest);
   },
   // Messages that were refused after their box was empty.

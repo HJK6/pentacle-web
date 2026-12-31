@@ -5371,3 +5371,21 @@ test('the empty lane map stays closed on a new installation and opens with the f
   assert.equal(lanes(), true);
   await flush();
 });
+
+for (const refused of [false, true])
+  test(`a draft from the agent chat survives a pending thread check (${refused ? 'refused' : 'admitted'})`, async t => {
+    const world = draftBrowser(t), page = world.page(), checks = [];
+    page.window.PentacleChatStore.sendTurn = (...args) => { checks.push(args[3].registered); return 'synthetic-optimistic'; };
+    await page.open(); await page.write('First request'); pressSend(page);
+    await eventually(() => checks.length);
+    await page.leave(); page.choose('a'); await page.settle();
+    await page.write('Written meanwhile'); await page.leave(); await page.open();
+    assert.equal(page.box().value, 'Written meanwhile');
+    if (refused) checks[0].onRefused(new Error('Not sent')); else checks[0].onAdmitted();
+    await page.settle();
+    const expected = refused ? 'First request\nWritten meanwhile' : 'Written meanwhile';
+    assert.equal(page.box().value, expected);
+    const after = world.page(); await after.open();
+    assert.equal(after.box().value, expected);
+    assert.equal(checks.length, 1);
+  });

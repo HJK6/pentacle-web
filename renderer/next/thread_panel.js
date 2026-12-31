@@ -651,7 +651,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     const key = threadDraftKey(id), [to, from] = face === 'thread' ? [id, key] : [key, id];
     const [kept, rest] = await Promise.all([to, from].map(place => draftQueue.load(place, draftOutbox)));
     const pictures = pagePictures(env, namespace, to), left = pagePictures(env, namespace, from);
-    let text = kept.text || '', images = kept.attachments || [];
+    let text = kept.text || '', images = kept.attachments || [], incoming = [];
     // The words of a message on its way are no draft. They come back only if it is refused.
     onItsWay = face === 'thread' ? threadDrafts.sending(namespace, id) : null;
     if (onItsWay) return;
@@ -659,7 +659,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       const former = new Set(session.snapshot().history.filter(row => row.subjectKind === 'direct_reply').map(row => row.author)).add(formerChat);
       former.delete(lead); former.delete(undefined);
       const agents = threadDrafts.take(namespace, lead, [...former], face === 'chat');
-      const words = [rest.text, ...agents.map(draft => draft.text)].filter(Boolean);
+      incoming = [rest.text, ...agents.map(draft => draft.text)].filter(Boolean);
       for (const source of [left, ...agents.map(draft => draft.pictures)]) {
         // A thread takes pictures only.
         const items = source.items.filter(item => !isDocument(item));
@@ -667,8 +667,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       }
       const missing = [...rest.missing || [], ...agents.flatMap(draft => draft.leftOut)];
       pictures.leaveOut(missing); left.forgetLeftOut();
-      if (words.length || rest.attachments || missing.length) {
-        text = [text, ...words].filter(Boolean).join('\n'); images = [...images, ...rest.attachments || []];
+      if (incoming.length || rest.attachments || missing.length) {
+        text = [text, ...incoming].filter(Boolean).join('\n'); images = [...images, ...rest.attachments || []];
         // The other place gives its words up only once they are kept here.
         await draftQueue.save(to, text, undefined, images, undefined, [...kept.missing || [], ...missing])
           .then(() => (rest.text || rest.attachments || rest.missing) && draftQueue.save(from, '')).catch(() => {});
@@ -676,7 +676,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     }
     if (face === 'thread') return;
     pictures.restore(images); pictures.leaveOut(kept.missing);
-    chatDraft = threadDrafts.open(namespace, id, { text, pictures, save() {
+    chatDraft = threadDrafts.open(namespace, id, { text, incoming, pictures, save() {
       const { version } = this;
       draftQueue.save(key, this.claim.words(this.text), undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version, pictures.missing())
         .catch(() => { /* The queue keeps the words for this page. */ });
