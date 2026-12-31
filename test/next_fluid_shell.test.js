@@ -3401,6 +3401,34 @@ for (const reload of [false, true])
     await sendsTo(page, woken, 'After');
   });
 
+test('reopening shows the new lead’s answer without its staged start', async t => {
+  const world = draftBrowser(t), page = world.page(), at = finishable(world, page);
+  await page.settle(); await page.open();
+  world.finished = true; await at.look(); assert.equal(page.shown().length, 0);
+  world.finished = false;
+  leadBy(world, page, another);
+  const { real } = realSends(t, page);
+  useRealChatView(page.window);
+  page.window.PentacleChatStore.selectSessionDetail = real.selectSessionDetail.bind(real);
+  const pointer = 'Read /tmp/pentacle-prompt-stage/pentacle-initial-prompt-' + 'a'.repeat(64) + '.txt and follow the complete prompt exactly.';
+  const stream = another.stream_id, sender = 'fixture:assistant-backend-a171d726b51b', id = 'spawn-abc';
+  const rows = [
+    ['USER', `[from ${sender}] [send:${id}]\n${pointer}`, { input_source_kind: 'TELL', tell_id: id, private_thread_start: true }],
+    ['ASSIST_TEXT', 'Nothing new.', { private_last_line: true }],
+    ['USER', 'What grows in shade?'],
+    ['ASSIST_TEXT', 'Try mint.'],
+  ];
+  real.applyFrame({ type: 'stream_events', stream_id: stream, events: rows.map(([kind, text, raw], i) => ({
+    stream_id: stream, session_generation: another.generation, host: 'fixture', session_name: 'b', session_id: stream,
+    provider: 'claude', daemon_seq: i + 1, timestamp: new Date(1_800_000_000_000 + i).toISOString(), kind, text, raw,
+  })) });
+  await page.open(); await page.settle();
+  const words = page.box().closest('.card').textContent;
+  assert.match(words, /What grows in shade\?/);
+  assert.match(words, /Try mint\./);
+  assert.doesNotMatch(words, /pentacle-prompt-stage|Nothing new\./);
+});
+
 // A thread from New thread that is reopened with its own agent: the service names the lead and no chat.
 for (const reload of [false, true])
   test(`a thread from New thread reopened with its own agent has its message box${reload ? ' after a reload' : ''}`, async t => {
