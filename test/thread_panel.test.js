@@ -2007,13 +2007,16 @@ for (const show of [wire.show, newRecordLead]) {
 test('manual lead change refuses an unverified route and never adopts a different native Chat', async t => {
   const store = await priorChatStore(t);
   for (const change of [{ append_target: null, append_protocol: 'composite_v1' }, { lead_qualifies: false },
-    { lead: originalChat }, { lead: { ...originalChat, generation: 'changed' } }, { chat: null },
+    { lead: originalChat }, { chat: null },
     { chat: wire.show.lead }, { merged_into: 'other' }, { canonical_thread_id: 'other' },
     { append_target: originalChat }, { append_protocol: 'composite_v1', append_target: originalChat }]) {
     const page = await recordPanel(t, { store, show: () => ({ ...newRecordLead, ...change }) });
     assert.equal(page.input, null, JSON.stringify(change));
     await page.close();
   }
+  // A new run of the same agent is a change like any other.
+  const woken = await recordPanel(t, { store, show: () => ({ ...newRecordLead, lead: { ...originalChat, generation: 'changed' } }) });
+  assert.ok(woken.input);
 });
 
 test('manual lead change checks the exact record destination again before sending', async t => {

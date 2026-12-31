@@ -3401,6 +3401,22 @@ for (const reload of [false, true])
     await sendsTo(page, woken, 'After');
   });
 
+// A thread from New thread that is reopened with its own agent: the service names the lead and no chat.
+for (const reload of [false, true])
+  test(`a thread from New thread reopened with its own agent has its message box${reload ? ' after a reload' : ''}`, async t => {
+    const world = draftBrowser(t); let page = world.page(); const at = finishable(world, page);
+    await page.settle(); await page.open(); await sendsTo(page, binding, 'Before');
+    world.finished = true; await at.look(); assert.equal(page.shown().length, 0);
+    world.finished = false;
+    if (reload) page = world.page();
+    leadBy(world, page, woken); world.chat = null; await page.open();
+    assert.ok(page.box(), 'the thread has its message box');
+    await page.write('After'); page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await eventually(() => page.appends.length);
+    assert.deepEqual(page.appends.map(sent => [sent.type, sent.thread_id, sent.input]),
+      [['thread_ledger.thread.append.v2', threadWire.show.thread_id, 'After']]);
+  });
+
 const saidIn = page => page.box().closest('.card').querySelector('.next-composer-error').textContent;
 const waitsIn = page => { const row = page.box().closest('.card').querySelector('[data-next-upload]'); return row.hidden ? '' : row.textContent; };
 const pressSend = page => page.box().dispatchEvent(new page.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));

@@ -58,7 +58,7 @@ function createThreadChat({ namespace, store, cc }) {
         if (native && route && show.canonical_thread_id === id && show.merged_into === null
           && show.lead_qualifies === true && present(lead?.stream_id) && present(lead.generation)
           && present(prior.stream_id) && present(prior.generation)
-          && prior.stream_id !== lead.stream_id && prior.generation !== lead.generation)
+          && prior.generation !== lead.generation)
           return { native: false, chat: null, change: { prior, lead } };
         return { native, chat: null };
       }
