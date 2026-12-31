@@ -387,12 +387,28 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   }
   input.addEventListener('input', changed);
   saveAgain.addEventListener('click', saveCurrent); update();
-  return { async bring(text, attachments, items) {
+  // Refusals can arrive in either order, even after the box opens. Only rearrange the
+  // untouched words we put at the front. An edit belongs to the writer.
+  let returned = [];
+  const words = rows => rows.map(row => row.text).join('\n');
+  return { async bring(text, attachments, items, order) {
     while (claim.held) await claim.settled();
     if (!usable()) return false;
     pictures.adopt(items);
     composer.setSavedImages([...composer.savedImages(), ...attachments.filter(image => !composer.savedImages().some(saved => saved.key === image.key))]);
-    composer.setText([text, input.value].filter(Boolean).join('\n')); changed();
+    let draft = input.value;
+    if (text && order !== undefined) {
+      const prefix = words(returned);
+      if (prefix && (draft === prefix || draft.startsWith(prefix + '\n'))) draft = draft.slice(prefix.length);
+      else returned = [];
+      returned.push({ text, order });
+      returned.sort((a, b) => a.order - b.order);
+      draft = returned.length === 1 ? [text, draft].filter(Boolean).join('\n') : words(returned) + draft;
+    } else {
+      returned = [];
+      draft = [text, draft].filter(Boolean).join('\n');
+    }
+    composer.setText(draft); changed();
     await pending; return true;
   }, historyRendered(node, latestAccepted) {
     if (!voiceHandoff) return;

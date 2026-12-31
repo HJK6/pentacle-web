@@ -641,7 +641,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     try {
       for (let item; (item = threadDrafts.unsent(namespace, id)[0]);) {
         const images = item.attachments.map(({ key, mime, width, height, bytes }) => ({ key, mime, width, height, bytes }));
-        if (ledgerBox?.id !== id || !await ledgerBox.bring(item.text, images, [])) return;
+        if (ledgerBox?.id !== id || !await ledgerBox.bring(item.text, images, [], item.order)) return;
         threadDrafts.returned(item.id);
       }
     } catch (_) { /* The words stay in the row. */ } finally { returning = false; }

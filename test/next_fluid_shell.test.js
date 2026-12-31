@@ -5389,3 +5389,40 @@ for (const refused of [false, true])
     assert.equal(after.box().value, expected);
     assert.equal(checks.length, 1);
   });
+
+for (const open of [false, true]) for (const reverse of [false, true])
+  test(`two refused messages return in writing order after replacement (open ${open}, reverse responses ${reverse})`, async t => {
+    const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+    await page.open();
+    for (const text of ['First', 'Second']) {
+      await page.write(text); sends.send();
+      await eventually(() => sends.answers.length === (text === 'First' ? 1 : 2));
+      await page.settle();
+    }
+    await page.leave(); world.change('complete');
+    if (open) { await page.open(); await page.write('New draft'); }
+    for (const index of reverse ? [1, 0] : [0, 1]) { sends.refuse(index); await page.settle(); }
+    if (!open) await page.open();
+    const expected = open ? 'First\nSecond\nNew draft' : 'First\nSecond';
+    assert.equal(page.box().value, expected);
+    assert.deepEqual(sends.rows(), []);
+    const after = world.page(); await after.open();
+    assert.equal(after.box().value, expected);
+    assert.equal(sends.answers.length, 2);
+  });
+
+test('an edit to the first returned message survives the second refusal', async t => {
+  const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+  await page.open();
+  for (const text of ['First', 'Second']) {
+    await page.write(text); sends.send();
+    await eventually(() => sends.answers.length === (text === 'First' ? 1 : 2));
+    await page.settle();
+  }
+  await page.leave(); world.change('complete'); await page.open();
+  sends.refuse(0); await page.settle();
+  assert.equal(page.box().value, 'First');
+  await page.write('Edited');
+  sends.refuse(1); await page.settle();
+  assert.equal(page.box().value, 'Second\nEdited');
+});
