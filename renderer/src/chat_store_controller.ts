@@ -162,6 +162,14 @@ type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { names
 /** A thread message that left its box and certainly did not reach the agent. */
 type UnsentThreadMessage = { id: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
 
+/** A message without a file that has not arrived, as `restoreSend` takes it back on a new page. */
+export type SavedSend = {
+  streamId: string; text: string; requestId: string; optimisticId: string; originalRequest?: unknown;
+  createdAt: number; startedAt: number; failure?: string; unproved?: boolean; committed?: boolean; approval?: boolean;
+  meta?: VoiceMeta; replyToMessageId?: string; replyToQuestionId?: string;
+  registration?: RegisteredSend['verify']['registration'] & { streamId: string };
+};
+
 export type ChatSendBridge = (args: {
   streamId: string;
   text: string;
@@ -228,6 +236,7 @@ export type ReturnedToPromptDraft = {
 };
 
 type QueueEscapeBudget = { generation: string; rows: Set<string> };
+type OptimisticSend = NonNullable<PentacleStreamState['optimisticSends']>[string];
 type SendAttempt = { created_at: number; attempt_started_at?: number };
 function approvalWaiting(send: unknown): boolean {
   return !!(send as { approval_prompt_waiting?: boolean } | undefined)?.approval_prompt_waiting;
@@ -1118,7 +1127,7 @@ export class ChatStoreController {
    *      the visible running turn.
    * Returns the optimistic_id ('' only on empty/invalid input).
    */
-  sendTurn(streamId: string, text: string, attachments: ChatAttachment[] = [], reply: { reply_to_message_id?: string; reply_to_question_id?: string; meta?: VoiceMeta; identity?: { requestId: string; optimisticId?: string; originalRequest?: unknown }; registered?: RegisteredSend } = {}): string {
+  sendTurn(streamId: string, text: string, attachments: ChatAttachment[] = [], reply: { reply_to_message_id?: string; reply_to_question_id?: string; meta?: VoiceMeta; identity?: { requestId: string; optimisticId?: string; originalRequest?: unknown }; registered?: RegisteredSend; restored?: SavedSend } = {}): string {
     const literal = String(text || '');
     const composite = this.state.sessions.find(item => item.stream_id === streamId)?.session_kind === 'assistant_composite';
     if (this.disposed) return '';
@@ -1131,9 +1140,10 @@ export class ChatStoreController {
     // A committed outbound unit the daemon gave back keeps its identity, so receipts coalesce.
     const optimisticId = reply.identity?.optimisticId || this.nextOptimisticId(streamId);
     const requestId = reply.identity?.requestId || this.nextRequestId('send');
-    const now = Date.now();
+    const { restored } = reply;
+    const now = restored?.createdAt ?? Date.now();
     const generation = this.socketGeneration;
-    const beginTurn = this.getTurnPhase(streamId) === 'idle';
+    const beginTurn = !restored && this.getTurnPhase(streamId) === 'idle';
     this.setComposerNotice(streamId, '');
     const sessionGeneration = this.state.sessions.find(item => item.stream_id === streamId)?.session_generation;
     if (sessionGeneration) this.sendSessionGenerations.set(optimisticId, sessionGeneration);
@@ -1175,6 +1185,12 @@ export class ChatStoreController {
       this.summaryOwners.set(streamId, optimisticId);
     }
     if (reply.registered) this.registeredSends.set(optimisticId, reply.registered);
+    if (reply.meta?.voice) this.voiceMetas.set(optimisticId, structuredClone(reply.meta));
+    if (reply.identity?.originalRequest) this.originalRequests.set(optimisticId, structuredClone(reply.identity.originalRequest));
+    if (restored) {
+      this.settleRestored(optimistic, restored, reply.registered);
+      return optimisticId;
+    }
     this.setState(optimistic);
 
     // Optimistic-send lifecycle telemetry (mirrors mobile's beacons). Routed
@@ -1186,12 +1202,51 @@ export class ChatStoreController {
       request_id: requestId,
     });
 
-    if (reply.meta?.voice) this.voiceMetas.set(optimisticId, structuredClone(reply.meta));
-    if (reply.identity?.originalRequest) this.originalRequests.set(optimisticId, structuredClone(reply.identity.originalRequest));
     this.recordOperatorRoute('ordinary', streamId, requestId);
     this.dispatchOptimistic(streamId, optimisticId, requestId, sendText, generation, sendAttachments);
 
     return optimisticId;
+  }
+
+  /** What a reload would lose. The daemon already holds an accepted message, and files have their own record. */
+  savedSends(): SavedSend[] {
+    return Object.values(this.state.optimisticSends ?? {}).filter(send => !send.provider_queued && !send.attachments?.length
+      && ['queued', 'dispatched', 'indeterminate', 'failed'].includes(send.status)).map(send => {
+      const id = send.optimistic_id, registration = this.registeredSends.get(id)?.verify.registration;
+      return {
+        streamId: send.stream_id, text: send.text, requestId: send.request_id, optimisticId: id,
+        originalRequest: this.originalRequests.get(id), createdAt: send.created_at, startedAt: this.attemptStartedAt(send),
+        failure: send.status === 'failed' ? send.failure_reason || 'send_error' : undefined, unproved: this.unprovedSends.has(id),
+        committed: send.action_committed === true, approval: approvalWaiting(send), meta: this.voiceMetas.get(id),
+        replyToMessageId: send.reply_to_message_id, replyToQuestionId: send.reply_to_question_id,
+        registration: registration && { ...registration, streamId: send.stream_id },
+      };
+    });
+  }
+
+  /** The same row again after a reload, under the same identities. Nothing goes out before `webHostReady`. */
+  restoreSend(saved: SavedSend, verify?: RegisteredSend['verify']): void {
+    const known = selectPentacleDerivedEventIndex(this.state).byStream.get(saved.streamId);
+    if (known?.some(event => event.optimistic_id === saved.optimisticId)) return;
+    this.sendTurn(saved.streamId, saved.text, [], { restored: saved, identity: saved, meta: saved.meta,
+      reply_to_message_id: saved.replyToMessageId, reply_to_question_id: saved.replyToQuestionId,
+      ...(verify && { registered: { verify } }) });
+  }
+
+  private settleRestored(state: PentacleStreamState, saved: SavedSend, registered?: RegisteredSend): void {
+    const { requestId, optimisticId, committed } = saved;
+    // Too old to ask about, so only the person can say whether it goes out again.
+    const failure = saved.failure ?? (committed || Date.now() - saved.startedAt < RECONNECT_REPLAY_MAX_AGE_MS ? undefined : 'send_error');
+    let next = failure ? markOptimisticFailedByRequestId(state, requestId, failure)
+      : markOptimisticIndeterminateByRequestId(state, requestId, Date.now());
+    next = { ...next, optimisticSends: { ...next.optimisticSends,
+      [optimisticId]: { ...next.optimisticSends![optimisticId], attempt_started_at: saved.startedAt } as SendAttempt & OptimisticSend } };
+    if (saved.approval && !failure) next = markApprovalWaiting(next, optimisticId);
+    if (failure && (saved.unproved || !saved.failure)) this.unprovedSends.add(optimisticId);
+    else if (failure) this.keepUnsent(registered, optimisticId, saved.text);
+    else if (!committed) this.webRecovery.set(requestId, { optimisticId, lostEpoch: -1 });
+    this.setState(next);
+    if (!failure && committed) this.trackReceipt(requestId, optimisticId, true);
   }
 
   /** Known failures start a new attempt; uncertain sends reconcile the original. */

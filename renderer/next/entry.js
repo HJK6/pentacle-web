@@ -49,6 +49,7 @@ const { createChatWindow, refreshLedgerChats, chatFor, renderLedgerHistory, setD
 const { createChatHistory } = require('./chat_history');
 const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
 const { registeredSendGuard } = require('./thread_chat');
+const { createUnsentMessages } = require('./unsent_messages');
 const { createDirectDrafts } = require('./direct_drafts');
 const { createAccountDrafts, draftRecord, isThreadDraft, threadDraftKey } = require('./draft_records');
 const { NOT_SENT } = require('./draft_claim');
@@ -708,7 +709,7 @@ async function askAccount() {
   if (scope && !assistantLabels.readerCurrent(scope.namespace)) historyReads.loseOrigins();
   if (scope === null && cc.webConnectionState?.()?.open !== false && assistantLabels.labels().size) historyReads.loseOrigins();
   if (!scope) return;
-  drafts.name(scope.namespace);
+  drafts.name(scope.namespace); unsentMessages.name(scope.namespace);
   releaseReplies(reply => reply.scope.namespace !== scope.namespace);
   if (addressedThread && addressedThread.scope.namespace !== scope.namespace) refuseAddress(addressedThread);
 }
@@ -2203,7 +2204,7 @@ cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
   // A browser can miss the daemon reconnect. Revisions belong to the old connection.
   applyDashboardVisibility({ connected: false });
   chatWindow.clearMarkers();
-  if (revoked) historyReads.loseOrigins();
+  if (revoked) { historyReads.loseOrigins(); unsentMessages.forget(); }
   else assistantLabels.suspend();
   if (localNamespace) disconnectLocalThreads(localNamespace, revoked);
   // A label over the assistant composer waits for the reconnect: only another account ends it.
@@ -2238,6 +2239,10 @@ document.addEventListener('visibilitychange', paintChatStatus);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 document.addEventListener('selectionchange', () => { if (transcripts.some(transcript => paneFor(transcript).deferred && !selecting(transcript))) render(); });
 shellBridge?.bind();
+const unsentMessages = createUnsentMessages({ env: window, store, shared: config.verifyPageViewer === true,
+  guard: registration => registeredSendGuard({ cc, ...registration }),
+  // An open one is settled the way a dropped connection is: a read first, then the same message again.
+  onOpen() { recoveryEpoch ??= cc.webConnectionState?.()?.epoch ?? null; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
 // Before the first answer the connection is not open yet, and a pong does not come on every connection.
 void loadSnapshot().catch(() => render()).then(askAccount);
 setInterval(askAccount, 30 * 1000);

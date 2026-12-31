@@ -1,0 +1,48 @@
+'use strict';
+
+const KEY = 'pentacle.next.unsent';
+
+// A message that has not arrived lives in the page's memory. This tab keeps its words besides, so a reload shows the
+// same row again: a failed one with Retry, an open one until the service says what became of it. The words never go
+// back into the box. A message with files has its own record (direct_drafts.js).
+// `shared`: several people can open this page. There a message is kept and shown only for the account that wrote it.
+function createUnsentMessages({ env, store, shared = false, guard, onOpen = () => {} }) {
+  let account, waiting = read(), written = null, ended = false;
+  function read() {
+    try { const rows = JSON.parse(env.sessionStorage.getItem(KEY)); return Array.isArray(rows) ? rows : []; } catch (_) { return []; }
+  }
+  function write() {
+    const rows = [...waiting, ...(shared && !account ? [] : (store.savedSends?.() || []).map(row => ({ ...row, account })))];
+    try {
+      if (rows.length) env.sessionStorage.setItem(KEY, JSON.stringify(rows));
+      else env.sessionStorage.removeItem(KEY);
+    } catch (_) { /* The page still holds them. */ }
+  }
+  // A row waits for its chat to be in the list, and on a shared page for its account.
+  const due = row => (!shared || (account && row.account === account))
+    && store.getState().sessions.some(session => session.stream_id === row.streamId);
+  function look() {
+    for (let row; (row = waiting.find(due));) {
+      waiting = waiting.filter(other => other !== row); written = null;
+      store.restoreSend(row, row.registration && guard(row.registration));
+      if (row.failure === undefined) onOpen();
+    }
+    const { optimisticSends } = store.getState();
+    if (ended || optimisticSends === written) return;
+    written = optimisticSends;
+    write();
+  }
+  store.subscribe(look); look();
+  return {
+    name(next) {
+      if (next === account) return;
+      account = next;
+      if (shared) waiting = waiting.filter(row => row.account === next);
+      written = null; look();
+    },
+    // The person signed out here: nothing they wrote stays in this browser.
+    forget() { ended = true; waiting = []; try { env.sessionStorage.removeItem(KEY); } catch (_) {} },
+  };
+}
+
+module.exports = { createUnsentMessages };
