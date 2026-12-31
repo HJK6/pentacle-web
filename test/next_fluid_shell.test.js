@@ -5292,4 +5292,5 @@ test('the empty lane map stays closed on a new installation and opens with the f
   assert.equal(lanes(), true, 'a person can still open it');
   s.frame({ type: 'work_lanes.inventory', lanes: [] });
   assert.equal(lanes(), true);
+  await flush();
 });
