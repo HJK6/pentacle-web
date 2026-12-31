@@ -88,9 +88,9 @@ def run():
                     home = lookup['required_thread_tags'][key]
                     assert isinstance(home, str) and home.startswith('thread:') and home[7:]
                     inputs = {key: {'tags': [home]}}
-                    # A protected Home can require its tag without requesting a routing decision.
+                    # A protected Home can require its tag without requesting a routing decision. The decision takes no tag.
                     if 'places' in lookup.get('classification_template', {}).get(key, {}):
-                        inputs[key]['places'] = []
+                        inputs = {key: {'places': []}}
                 else:
                     inputs = {key: {'tags': ['none'], 'none_reason': 'A greeting belongs to no work'}}
                 classify = shlex.split(lookup['classify_command'])
