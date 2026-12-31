@@ -189,6 +189,27 @@ function discardPagePictures(env, namespace) {
   }
 }
 
+function createReturnedText() {
+  // Refusals can arrive in either order, even after the box opens. Only rearrange the
+  // untouched words we put at the front. An edit belongs to the writer.
+  let returned = [];
+  const words = rows => rows.map(row => row.text).join('\n');
+  return (draft, text, order) => {
+    if (text && order !== undefined) {
+      const prefix = words(returned);
+      if (prefix && (draft === prefix || draft.startsWith(prefix + '\n'))) draft = draft.slice(prefix.length);
+      else returned = [];
+      returned.push({ text, order });
+      returned.sort((a, b) => a.order - b.order);
+      draft = returned.length === 1 ? [text, draft].filter(Boolean).join('\n') : words(returned) + draft;
+    } else {
+      returned = [];
+      draft = [text, draft].filter(Boolean).join('\n');
+    }
+    return draft;
+  };
+}
+
 function draftRecord(drafts, key, env) {
   const previous = drafts.get(key);
   const record = previous && typeof previous === 'object'
@@ -263,4 +284,4 @@ function createAccountDrafts() {
   };
 }
 
-module.exports = { threadDraftKey, isThreadDraft, createDraftPictures, pagePictures, discardPagePictures, draftRecord, createAccountDrafts };
+module.exports = { createReturnedText, threadDraftKey, isThreadDraft, createDraftPictures, pagePictures, discardPagePictures, draftRecord, createAccountDrafts };

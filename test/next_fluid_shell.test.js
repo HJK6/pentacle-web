@@ -5426,3 +5426,48 @@ test('an edit to the first returned message survives the second refusal', async 
   sends.refuse(1); await page.settle();
   assert.equal(page.box().value, 'Second\nEdited');
 });
+
+for (const open of [false, true]) for (const reverse of [false, true])
+  test(`the new agent chat gets the refused words once (open ${open}, reverse responses ${reverse})`, async t => {
+    const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+    await page.open();
+    for (const text of ['First', 'Second']) {
+      await page.write(text); sends.send();
+      await eventually(() => sends.answers.length === (text === 'First' ? 1 : 2));
+      await page.settle();
+    }
+    await page.leave();
+    world.chat = world.lead = { stream_id: 'fixture:b', generation: 'generation-b' };
+    if (open) { await page.open(); await page.write('New draft'); }
+    for (const index of reverse ? [1, 0] : [0, 1]) { sends.refuse(index); await page.settle(); }
+    if (!open) await page.open();
+    assert.ok(page.box().closest('.chat-card:not(.thread-card)'));
+    const expected = open ? 'First\nSecond\nNew draft' : 'First\nSecond';
+    assert.equal(page.box().value, expected);
+    assert.deepEqual(sends.rows(), []);
+    const after = world.page(); await after.open();
+    assert.equal(after.box().value, expected);
+    assert.equal(sends.answers.length, 2);
+  });
+
+for (const refused of [true, false])
+  test(`the new agent chat waits for its own pending check (refused ${refused})`, async t => {
+    const world = draftBrowser(t), page = world.page(), sends = realSends(t, page);
+    await page.open(); await page.write('Before replacement'); sends.send();
+    await eventually(() => sends.answers.length === 1); await page.settle(); await page.leave();
+    world.chat = world.lead = { stream_id: 'fixture:b', generation: 'generation-b' };
+    const checks = [];
+    page.window.PentacleChatStore.sendTurn = (...args) => { checks.push(args[3].registered); return 'synthetic-check'; };
+    await page.open(); await page.write('Being checked'); sends.send();
+    await eventually(() => checks.length === 1); await page.write('Latest edit');
+    sends.refuse(0); await page.settle();
+    assert.equal(page.box().value, 'Latest edit');
+    if (refused) checks[0].onRefused(new Error('Not sent')); else checks[0].onAdmitted();
+    await page.settle();
+    const expected = refused ? 'Before replacement\nBeing checked\nLatest edit' : 'Before replacement\nLatest edit';
+    assert.equal(page.box().value, expected);
+    const after = world.page(); await after.open();
+    assert.equal(after.box().value, expected);
+    assert.deepEqual(sends.rows(), []);
+    assert.equal(checks.length, 1);
+  });

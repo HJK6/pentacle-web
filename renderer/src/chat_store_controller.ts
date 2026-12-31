@@ -157,12 +157,12 @@ export type ChatStoreDiagnosticsHook = (info: {
 type VoiceMeta = { voice: { duration_s: number } };
 // `waits`: verify itself waits for the present connection, so a send may outlive the one it began on.
 // Only a thread's own Chat has a `registration`; it names the agent the message was written to.
-type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => boolean | void };
+type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; streamId?: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => boolean | void };
 
 type TrackedSend = RegisteredSend & { order: number };
 
 /** A thread message that left its box and certainly did not reach the agent. */
-type UnsentThreadMessage = { id: string; order: number; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
+type UnsentThreadMessage = { id: string; order: number; streamId?: string; generation: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
 
 /** A message without a file that has not arrived, as `restoreSend` takes it back on a new page. */
 export type SavedSend = {
@@ -1824,7 +1824,10 @@ export class ChatStoreController {
   private keepUnsent(registered: TrackedSend | undefined, id: string, text: string, attachments: ChatAttachment[] = []): void {
     const chat = registered?.verify.registration;
     // Before the hand-over the words are still in the box.
-    if (chat && !registered.onAdmitted) this.unsentMessages.set(id, { id, order: registered.order, namespace: chat.namespace, threadId: chat.threadId, text, attachments });
+    if (chat && !registered.onAdmitted) this.unsentMessages.set(id, {
+      id, order: registered.order, streamId: chat.streamId, generation: chat.generation,
+      namespace: chat.namespace, threadId: chat.threadId, text, attachments,
+    });
   }
 
   /** `unsent`: a check before the write, the service's refusal or a receipt proves that nothing arrived. */

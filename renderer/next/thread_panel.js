@@ -20,7 +20,7 @@ const { createThreadActions } = require('./thread_actions');
 const { hydrateDesignPreviews } = require('./design_links');
 const { promiseMarkers } = require('./promise_markers');
 const { createThreadDraftQueue } = require('./thread_draft_queue');
-const { pagePictures, threadDraftKey } = require('./draft_records');
+const { pagePictures, threadDraftKey, createReturnedText } = require('./draft_records');
 const { isDocument } = require('./composer_documents');
 const { ledgerPosition } = require('./thread_switch_anchor');
 const { createThreadChat } = require('./thread_chat');
@@ -626,6 +626,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   // The agent's own chat and the thread itself keep the words of a thread in their own place. At every opening
   // the composer that takes messages now gets what lies in the other place or still under an agent.
   // A plain change of lead moves nothing: there the words come back only by choice.
+  let returnChat;
   let placedFace = null, placing = Promise.resolve(), chatDraft = null, formerChat, onItsWay = null, ledgerBox = null, returning = false;
   function placeDraft(id, face, lead) {
     if (!threadDrafts || addressedRoute || placedFace === face) return placing;
@@ -636,12 +637,27 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   // here, so its words and pictures go on in the open box, then the row goes. Until the box can take them they stay in it.
   async function returnUnsent() {
     const id = boundary.current().threadId;
-    if (returning || disposed || !ledgerBox || ledgerBox.id !== id) return;
+    if (returning || !threadDrafts || addressedRoute || (!returnChat && !ledgerBox)) return;
     returning = true;
     try {
-      for (let item; (item = threadDrafts.unsent(namespace, id)[0]);) {
-        const images = item.attachments.map(({ key, mime, width, height, bytes }) => ({ key, mime, width, height, bytes }));
-        if (ledgerBox?.id !== id || !await ledgerBox.bring(item.text, images, [], item.order)) return;
+      while (!disposed && id && boundary.current().threadId === id) {
+        if (native && (!returnChat || !chatDraft)) return;
+        const rows = threadDrafts.unsent(namespace, id);
+        // A refusal for the current agent already has a visible row. A previous
+        // agent's refused text follows the thread, never the agent's separate chat.
+        const item = native ? rows.find(row => !row.attachments.length && row.streamId
+          && (row.streamId !== returnChat.stream_id || row.generation !== returnChat.generation)) : rows[0];
+        if (!item) return;
+        if (native) {
+          if (chatDraft.claim.held) { await chatDraft.claim.settled(); continue; }
+          chatDraft.text = chatDraft.returnedText(chatDraft.text, item.text, item.order);
+          chatDraft.version++;
+          chatDraft.pictures.say();
+          await chatDraft.save();
+        } else {
+          const images = item.attachments.map(({ key, mime, width, height, bytes }) => ({ key, mime, width, height, bytes }));
+          if (ledgerBox?.id !== id || !await ledgerBox.bring(item.text, images, [], item.order)) return;
+        }
         threadDrafts.returned(item.id);
       }
     } catch (_) { /* The words stay in the row. */ } finally { returning = false; }
@@ -676,9 +692,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     }
     if (face === 'thread') return;
     pictures.restore(images); pictures.leaveOut(kept.missing);
-    chatDraft = threadDrafts.open(namespace, id, { text, incoming, pictures, save() {
+    chatDraft = threadDrafts.open(namespace, id, { text, incoming, pictures, returnedText: createReturnedText(), save() {
       const { version } = this;
-      draftQueue.save(key, this.claim.words(this.text), undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version, pictures.missing())
+      return draftQueue.save(key, this.claim.words(this.text), undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version, pictures.missing())
         .catch(() => { /* The queue keeps the words for this page. */ });
     } });
   }
@@ -808,7 +824,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           const switchRoute = !change && eligible && binding.change && (native || !selectionObserved)
             && leadChange(payload.thread_id, binding.change);
           if (switchRoute) {
-            change = binding.change;
+            change = binding.change; returnChat = null;
             native = false; selectionLocked = false; selectionObserved = false;
             onBinding?.(payload.thread_id, null);
           }
@@ -832,7 +848,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           if (!change) native ||= binding.native || !!binding.change;
           if (native) {
             selectionLocked = true;
+            returnChat = binding.chat;
             onBinding?.(payload.thread_id, binding.chat, result.promise_receipts);
+            void returnUnsent();
           }
           if (filingTicket === filingShowEpoch && questionShow === result) {
             const verified = native ? binding.chat : !result.chat && !binding.change;
@@ -1065,6 +1083,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   }
   const markers = promiseMarkers(cc, env);
   function selectThread(id) {
+      chatDraft = null;
       if (pendingAnchor?.id !== id) pendingAnchor = null;
       stopRefresh(); markers.clear(); sends = new Map(); native = false; change = null; failures = 0;
       selectionLead = null; selectionRecord = false; selectionObserved = false; selectionLocked = false; preparationTail = Promise.resolve();
@@ -1072,7 +1091,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
       boundary.select(id); lastShow = null; clearSummary(id);
       finishedId = null; closedOnce = false;
-      routeShow = null; placedFace = null; onItsWay = null; ledgerBox = null;
+      routeShow = null; placedFace = null; onItsWay = null; ledgerBox = null; returnChat = null;
       if (!id) { session.deselect(); selectedReady = Promise.resolve(); listChanged(); return; }
       const epoch = refreshEpoch;
       const cached = session.hasCachedPage(id);
