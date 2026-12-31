@@ -1,22 +1,27 @@
 'use strict';
 
 const KEY = 'pentacle.next.unsent';
+const readable = row => !!row && ['streamId', 'text', 'requestId', 'optimisticId'].every(key => row[key] && typeof row[key] === 'string')
+  && Number.isFinite(row.createdAt);
 
 // A message that has not arrived lives in the page's memory. This tab keeps its words besides, so a reload shows the
-// same row again: a failed one with Retry, an open one until the service says what became of it. The words never go
-// back into the box. A message with files has its own record (direct_drafts.js).
+// same row again: a failed one with Retry, an open one until the service says what became of it. Nothing is sent by
+// itself, and the words never go back into the box. A message with files has its own record (direct_drafts.js).
 // `shared`: several people can open this page. There a message is kept and shown only for the account that wrote it.
 function createUnsentMessages({ env, store, shared = false, guard, onOpen = () => {} }) {
   let account, waiting = read(), written = null, ended = false;
   function read() {
-    try { const rows = JSON.parse(env.sessionStorage.getItem(KEY)); return Array.isArray(rows) ? rows : []; } catch (_) { return []; }
+    try { const rows = JSON.parse(env.sessionStorage.getItem(KEY)); return Array.isArray(rows) ? rows.filter(readable) : []; } catch (_) { return []; }
   }
   function write() {
     const rows = [...waiting, ...(shared && !account ? [] : (store.savedSends?.() || []).map(row => ({ ...row, account })))];
     try {
       if (rows.length) env.sessionStorage.setItem(KEY, JSON.stringify(rows));
       else env.sessionStorage.removeItem(KEY);
-    } catch (_) { /* The page still holds them. */ }
+    } catch (_) {
+      // The page still holds them. An older copy would say something else after a reload.
+      try { env.sessionStorage.removeItem(KEY); } catch (_) {}
+    }
   }
   // A row waits for its chat to be in the list, and on a shared page for its account.
   const due = row => (!shared || (account && row.account === account))
@@ -24,8 +29,10 @@ function createUnsentMessages({ env, store, shared = false, guard, onOpen = () =
   function look() {
     for (let row; (row = waiting.find(due));) {
       waiting = waiting.filter(other => other !== row); written = null;
-      store.restoreSend(row, row.registration && guard(row.registration));
-      if (row.failure === undefined) onOpen();
+      try {
+        store.restoreSend(row, row.registration && guard(row.registration));
+        if (row.failure === undefined || row.unproved) onOpen();
+      } catch (error) { console.warn('[web] saved message not restored:', error?.name); }
     }
     const { optimisticSends } = store.getState();
     if (ended || optimisticSends === written) return;

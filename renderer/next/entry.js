@@ -2241,7 +2241,7 @@ document.addEventListener('selectionchange', () => { if (transcripts.some(transc
 shellBridge?.bind();
 const unsentMessages = createUnsentMessages({ env: window, store, shared: config.verifyPageViewer === true,
   guard: registration => registeredSendGuard({ cc, ...registration }),
-  // An open one is settled the way a dropped connection is: a read first, then the same message again.
+  // The service is asked about an open one as soon as it answers, the way it is after a dropped connection.
   onOpen() { recoveryEpoch ??= cc.webConnectionState?.()?.epoch ?? null; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
 // Before the first answer the connection is not open yet, and a pong does not come on every connection.
 void loadSnapshot().catch(() => render()).then(askAccount);
