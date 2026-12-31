@@ -1244,7 +1244,7 @@ export class ChatStoreController {
 
   private settleRestored(state: PentacleStreamState, saved: SavedSend, registered?: RegisteredSend): void {
     const { requestId, optimisticId, failure, unproved } = saved;
-    const open = !failure || (unproved && failure !== 'receipt_not_found');
+    const open = !failure || !!unproved;
     let next = open ? markOptimisticIndeterminateByRequestId(state, requestId, Date.now())
       : markOptimisticFailedByRequestId(state, requestId, failure!);
     // The service is asked at any age.
@@ -1252,8 +1252,8 @@ export class ChatStoreController {
       [optimisticId]: { ...next.optimisticSends![optimisticId], attempt_started_at: Date.now() } as SendAttempt & OptimisticSend } };
     if (saved.approval && open) next = markApprovalWaiting(next, optimisticId);
     if (unproved) this.unprovedSends.add(optimisticId);
-    else if (!open) this.keepUnsent(registered, optimisticId, saved.text);
-    this.restoredSends.set(optimisticId, !open && !unproved);
+    else if (failure) this.keepUnsent(registered, optimisticId, saved.text);
+    this.restoredSends.set(optimisticId, !open);
     this.setState(next);
     if (open) this.trackReceipt(requestId, optimisticId, saved.committed);
   }

@@ -140,6 +140,17 @@ test('an old message that did arrive is never shown as failed', async t => {
   assert.equal(world.sends.length, 1);
 });
 
+test('a message once called failed for want of a receipt is asked about again after the next reload', async t => {
+  const world = await leftOpen(t); world.connected = true;
+  let app = await world.page(t); await settle();
+  assert.ok(app.retry(), 'not found, so failed'); app.leave();
+  world.asked = []; world.receipt = receipt('landed');
+  app = await world.page(t); await settle();
+  assert.deepEqual(world.asked.slice(0, 1), [world.sends[0].requestId]);
+  assert.equal(app.retry(), null);
+  assert.equal(world.sends.length, 1);
+});
+
 test('a message the service refused after all gets the next request on Retry', async t => {
   const world = await leftOpen(t); world.connected = true; world.receipt = receipt('not_landed');
   const app = await world.page(t); await settle();
@@ -160,15 +171,55 @@ test('Retry does not send the words to another agent under the same name', async
   assert.equal(app.box(), '');
 });
 
-test('a copy that can no longer be changed is removed', async t => {
-  const world = tab(); world.connected = false;
-  world.answer = async () => ({ ok: false, error: 'Stream disconnected' });
-  const app = await world.page(t);
-  app.store.sendTurn('fixture:a', 'Synthetic full storage'); await settle();
-  assert.ok(app.window.sessionStorage.getItem(KEY));
-  Object.getPrototypeOf(app.window.sessionStorage).setItem = () => { throw new Error('QuotaExceededError'); };
-  app.store.sendTurn('fixture:a', 'Synthetic second message'); await settle();
-  assert.equal(app.window.sessionStorage.getItem(KEY), null);
+// A storage that takes no more than it holds now, or nothing at all.
+function full(app, room = app.window.sessionStorage.getItem(KEY)?.length ?? 0) {
+  const storage = Object.getPrototypeOf(app.window.sessionStorage), { setItem } = storage;
+  storage.setItem = function (key, value) { if (value.length > room) throw new Error('QuotaExceededError'); return setItem.call(this, key, value); };
+}
+const copies = app => JSON.parse(app.window.sessionStorage.getItem(KEY) || '[]').map(row => row.text);
+
+test('in a full storage the earlier messages keep their copy, and none is older than the page', async t => {
+  for (const room of [undefined, 0]) {
+    const world = tab(); world.answer = async () => ({ ok: false, error: 'Synthetic refusal', phase: 'not_started' });
+    const app = await world.page(t);
+    const first = app.store.sendTurn('fixture:a', 'Synthetic first message'); await settle();
+    full(app, room);
+    app.store.sendTurn('fixture:a', 'Synthetic second message'); await settle();
+    assert.deepEqual(copies(app), ['Synthetic first message']);
+    // The first one goes out under another request: its old copy would offer it again.
+    world.answer = async () => ({ ok: true });
+    app.store.retryOptimisticSend(first); await settle();
+    assert.ok(!(app.window.sessionStorage.getItem(KEY) || '').includes(world.sends[0].requestId));
+    if (room !== 0) assert.deepEqual(copies(app), ['Synthetic first message'], 'it keeps a copy under its new request');
+  }
+});
+
+test('failed, reloaded, sent with Retry: it goes out once, also in a full storage', async t => {
+  for (const room of [Infinity, undefined, 0]) {
+    const world = tab(); world.receipt = NOT_FOUND;
+    world.answer = async () => ({ ok: false, error: 'Synthetic refusal', phase: 'not_started' });
+    let app = await world.page(t);
+    app.store.sendTurn('fixture:a', 'Synthetic refused message'); await settle(); app.leave();
+    app = await world.page(t); full(app, room);
+    world.answer = async () => ({ ok: true }); world.receipt = receipt('landed');
+    app.retry().click(); await settle(); app.leave();
+    app = await world.page(t); await settle();
+    const again = app.retry(); again?.click(); await settle();
+    assert.equal(new Set(world.sends.slice(1).map(send => send.requestId)).size, 1, 'one request, whatever the storage kept');
+    assert.equal(again, null, 'nothing is offered a second time');
+  }
+});
+
+test('an older copy left in a full storage only asks, and a message that arrived is not offered again', async t => {
+  const world = await leftOpen(t), [saved] = JSON.parse(world.saved);
+  world.connected = true; world.receipt = receipt('landed');
+  const app = await world.page(t); full(app, 0); await settle();
+  // The page is reloaded before anything could change the copy.
+  world.saved = JSON.stringify([saved]); world.asked = [];
+  const next = await world.page(t); await settle();
+  assert.deepEqual(world.asked.slice(0, 1), [saved.requestId]);
+  assert.equal(next.retry(), null);
+  assert.equal(world.sends.length, 1);
 });
 
 test('a damaged copy does not stop the page, and its sound rows are kept', async t => {

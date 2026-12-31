@@ -15,13 +15,15 @@ function createUnsentMessages({ env, store, shared = false, guard, onOpen = () =
   }
   function write() {
     const rows = [...waiting, ...(shared && !account ? [] : (store.savedSends?.() || []).map(row => ({ ...row, account })))];
-    try {
-      if (rows.length) env.sessionStorage.setItem(KEY, JSON.stringify(rows));
-      else env.sessionStorage.removeItem(KEY);
-    } catch (_) {
-      // The page still holds them. An older copy would say something else after a reload.
-      try { env.sessionStorage.removeItem(KEY); } catch (_) {}
+    // In a full storage the newest go without a copy, the earlier ones keep theirs as they are now.
+    for (let count = rows.length; count > 0; count--) {
+      try { env.sessionStorage.setItem(KEY, JSON.stringify(rows.slice(0, count))); return; } catch (_) { /* One less. */ }
     }
+    // Nothing can be written. An older copy stays only while it is about the same requests: any other would offer a
+    // message again that went out since.
+    const same = old => rows.some(row => row.optimisticId === old.optimisticId && row.requestId === old.requestId);
+    if (rows.length && read().every(same)) return;
+    try { env.sessionStorage.removeItem(KEY); } catch (_) {}
   }
   // A row waits for its chat to be in the list, and on a shared page for its account.
   const due = row => (!shared || (account && row.account === account))
