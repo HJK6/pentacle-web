@@ -49,6 +49,7 @@ const { createChatWindow, refreshLedgerChats, chatFor, renderLedgerHistory, setD
 const { createChatHistory } = require('./chat_history');
 const { createAssistantThreadLabels, replyRoute, sameScope } = require('./assistant_thread_labels');
 const { registeredSendGuard } = require('./thread_chat');
+const { createUnsentMessages } = require('./unsent_messages');
 const { createDirectDrafts } = require('./direct_drafts');
 const { createAccountDrafts, draftRecord, isThreadDraft, threadDraftKey } = require('./draft_records');
 const { NOT_SENT } = require('./draft_claim');
@@ -134,6 +135,8 @@ function applyLaneFrame(frame) {
   if (next === laneInventory) { invalidateLaneInventory(); return; }
   laneInventory = next;
   laneInventoryCurrent = laneConnection.connected;
+  const roster = laneInventoryCurrent ? layout.laneRoster(state.layout, next.lanes.length > 0) : state.layout;
+  if (roster !== state.layout) { state.layout = roster; if (roster.autoLanes) syncLayout(); }
   laneReads.updateInventory(next);
   for (const listener of laneListeners) listener(next);
   if (laneInventoryCurrent && pendingLaneLink && next.lanes.some(lane => lane.lane_id === pendingLaneLink)) {
@@ -706,7 +709,7 @@ async function askAccount() {
   if (scope && !assistantLabels.readerCurrent(scope.namespace)) historyReads.loseOrigins();
   if (scope === null && cc.webConnectionState?.()?.open !== false && assistantLabels.labels().size) historyReads.loseOrigins();
   if (!scope) return;
-  drafts.name(scope.namespace);
+  drafts.name(scope.namespace); unsentMessages.name(scope.namespace);
   releaseReplies(reply => reply.scope.namespace !== scope.namespace);
   if (addressedThread && addressedThread.scope.namespace !== scope.namespace) refuseAddress(addressedThread);
 }
@@ -1082,11 +1085,19 @@ function paintChatStatus() {
   if (chatList) paintChatList();
 }
 let workingTimer = 0;
+// A short drop passes unseen. After it the line says so, and no working time counts on without a report.
+const CONNECTING_AFTER_MS = 2000;
+let connectionLostAt = Date.now();
+const connectionChanged = () => laneConnection.connected !== (connectionLostAt === null);
 function paintWorking() {
   const a = assistantSession();
   const now = Date.now();
-  brand.classList.toggle('assistant-working', !!working(a));
+  connectionLostAt = laneConnection.connected ? null : connectionLostAt ?? now;
+  const quiet = connectionLostAt === null || !versionNotice.hidden ? null : connectionLostAt + CONNECTING_AFTER_MS - now;
+  const connecting = quiet !== null && quiet <= 0;
+  brand.classList.toggle('assistant-working', !connecting && !!working(a));
   const tick = (s, draw) => {
+    if (connecting) { draw(false, '', true); return; }
     draw(working(s), clock.elapsed(s, draftFor(s), s ? store.getTurnState?.(s.stream_id) : undefined,
       s ? store.getWorkingElapsedMs?.(s.stream_id, now) : null, now));
   };
@@ -1098,7 +1109,8 @@ function paintWorking() {
   }
   // Wake just past the next whole second of a running time, so it steps evenly.
   window.clearTimeout(workingTimer);
-  const wait = clock.untilNextSecond(now);
+  const waits = [connecting ? null : clock.untilNextSecond(now), connecting ? null : quiet].filter(ms => ms !== null);
+  const wait = waits.length ? Math.min(...waits) : null;
   if (wait !== null) workingTimer = window.setTimeout(paintWorking, wait + 15);
 }
 function paintChatList() {
@@ -1294,6 +1306,7 @@ function renderPopover() {
     popover.classList.toggle('next-chat-list-popover', !!threadSwitch);
     if (!threadsControl) threadsControl = mountThreadPopover(popover, {
       initialThreadId: ordinaryThreadLink,  env: window, recorderOptions: microphone.recorderOptions, onClose: closeThread, onReady: anchorPopover,
+      onAvailable() { threadsControl = null; renderPopover(); },
       onNavigate: navigateThread, onBinding: bindThread, onSummary: updateThreadSummary, jumpNativeSource, markLinks,
       questionController: () => questionsControl, resolvedQuestions: questionNotifications.history, onDeliveryStates: followRecords,
       onQuestion: async (id, control, valid) => {
@@ -2108,6 +2121,7 @@ cc.onChatStreamFrame(frame => {
   if (frame?.type !== 'chat.event' || !historyReads.applyLive(frame)) applyStoreFrame(frame);
   historyReads.frame(frame);
   applyLaneFrame(frame);
+  if (connectionChanged()) paintWorking();
   const reconnected = frame?.type === '__reconnect';
   if (reconnected || (frame?.connected === false && !laneConnection.connected)) earlierAssistantReader?.close();
   if (frame?.type === 'pong') void earlierAssistantReader?.checkScope();
@@ -2190,7 +2204,7 @@ cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
   // A browser can miss the daemon reconnect. Revisions belong to the old connection.
   applyDashboardVisibility({ connected: false });
   chatWindow.clearMarkers();
-  if (revoked) historyReads.loseOrigins();
+  if (revoked) { historyReads.loseOrigins(); unsentMessages.forget(); }
   else assistantLabels.suspend();
   if (localNamespace) disconnectLocalThreads(localNamespace, revoked);
   // A label over the assistant composer waits for the reconnect: only another account ends it.
@@ -2215,6 +2229,7 @@ cc.onDisconnect?.(({ epoch, localNamespace, revoked }) => {
   historyReads.setConnected(false);
   lanesControl?.render();
   store.webHostDisconnected?.(epoch);
+  paintWorking();
 });
 cc.onReconnect?.(({ epoch }) => { void askAccount(); hostedDashboards.resume(); questionsControl?.assetFrame({ type: '__reconnect' }); hostedDashboards.frame({ type: '__reconnect' }); recoveryEpoch = epoch; inventoryIds = null; for (const card of Object.values(cards)) card.setConnected(true); void loadSnapshot().catch(() => {}); checkForUpdate(); });
 const designRoute = initialDesignRoute(window, 'workspace');
@@ -2224,6 +2239,10 @@ document.addEventListener('visibilitychange', paintChatStatus);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
 document.addEventListener('selectionchange', () => { if (transcripts.some(transcript => paneFor(transcript).deferred && !selecting(transcript))) render(); });
 shellBridge?.bind();
+const unsentMessages = createUnsentMessages({ env: window, store, shared: config.verifyPageViewer === true,
+  guard: registration => registeredSendGuard({ cc, ...registration }),
+  // The service is asked about an open one as soon as it answers, the way it is after a dropped connection.
+  onOpen() { recoveryEpoch ??= cc.webConnectionState?.()?.epoch ?? null; if (recoveryEpoch !== null) void loadSnapshot().catch(() => {}); } });
 // Before the first answer the connection is not open yet, and a pong does not come on every connection.
 void loadSnapshot().catch(() => render()).then(askAccount);
 setInterval(askAccount, 30 * 1000);

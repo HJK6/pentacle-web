@@ -91,13 +91,7 @@ function fixture(t, { documents = ability(), upload, scoped = false, registered,
   };
 }
 
-async function waitFor(predicate, description) {
-  for (let index = 0; index < 80; index++) {
-    if (predicate()) return;
-    await flush();
-  }
-  assert.fail(`Timed out waiting for ${description}`);
-}
+const { eventually: waitFor } = require('./helpers/eventually');
 
 test('the picker lists the ten document extensions only while the ability is present', async t => {
   const without = fixture(t, { documents: ability(false) });

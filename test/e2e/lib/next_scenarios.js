@@ -1,5 +1,4 @@
 'use strict';
-const { execFileSync } = require('node:child_process');
 const path = require('path');
 const { openLinkedChat, openChatList } = require('./next_linked_chat');
 function isolated(run) { return async ctx => { try { await run(ctx); } finally { await ctx.session.send('Emulation.clearDeviceMetricsOverride'); await ctx.session.send('Page.navigate', { url: ctx.url }); await ctx.session.waitFor("document.readyState === 'complete' && !!document.querySelector('.next-app')", { timeoutMs: ctx.timeoutMs }); } }; }
@@ -255,16 +254,8 @@ async function chatCard(ctx) {
 }
 module.exports = { homeRail: isolated(homeRail), chatCard: isolated(chatCard), chatHistoryWindow };
 async function attachmentThumbnail(ctx) {
-  const { session, report, runtime } = ctx;
-  const scratch = runtime?.fixtureScratch;
-  if (!ctx.fixture || !runtime.fixtureDaemonPort || !scratch ||
-      !path.basename(scratch).startsWith('pentacle-web-gate-')) {
-    throw new Error('thumbnail proof requires a disposable web-gate fixture');
-  }
-  const seeded = JSON.parse(execFileSync(ctx.python, [
-    require('./daemon_checkout').daemonPath('test/e2e/lib/seed_web_gate.py'), '--db', path.join(scratch, 'sessions.db'),
-    '--blob-root', path.join(scratch, 'blobs'), '--next-thumbnail',
-  ], { encoding: 'utf8' }));
+  const { session, report } = ctx;
+  const seeded = await require('./image_seed').seedImages(ctx, '--next-thumbnail');
   await visit(ctx);
   await openLinkedChat(session, seeded.stream_id);
   const thumbnail = JSON.stringify(`.card .slot-chat-media-button[data-attachment-key="${seeded.digest}"]`);
@@ -294,9 +285,23 @@ async function attachmentThumbnail(ctx) {
   }
 }
 module.exports.attachmentThumbnail = isolated(attachmentThumbnail);
+const lanesOpen = "!document.querySelector('.lanes-card').hidden";
+// The gate service has no lanes, and without one the lane map stays closed. This gives it real ones for one case.
+async function withLanes(ctx, run) {
+  const { restore } = await require('./next_lanes_updates_scenario').seedDaemon(ctx);
+  try { await run(); } finally { await restore(); }
+}
 async function fixedLanesWidth(ctx) {
   const { session, report } = ctx;
   await visit(ctx);
+  await session.waitFor('!(' + lanesOpen + ')', { timeoutMs: ctx.timeoutMs });
+  report.ok('without a lane the lane map stays closed', true);
+  await withLanes(ctx, () => fixedLanesWidthWithLanes(ctx));
+}
+async function fixedLanesWidthWithLanes(ctx) {
+  const { session, report } = ctx;
+  await session.waitFor(lanesOpen, { timeoutMs: ctx.timeoutMs });
+  report.ok('the first lanes open the lane map', true);
   await openLinkedChat(session, 'local:web-gate-1');
   const readPanes = `(() => {
     const stage = document.querySelector('.stage');
@@ -784,7 +789,8 @@ async function fluidVisit(ctx, width = 1440, lanes = false) {
   const { session: s } = ctx;
   await visit(ctx, width);
   await s.waitFor("document.querySelector('.rail .brand').getAttribute('aria-label') === 'Assistant Fixture'", { timeoutMs: ctx.timeoutMs });
-  if (!lanes && await s.eval("!document.querySelector('.lanes-card').hidden")) await railClick(s, 'Atlas');
+  if (lanes) await s.waitFor(lanesOpen, { timeoutMs: ctx.timeoutMs });
+  else if (await s.eval(lanesOpen)) await railClick(s, 'Atlas');
 }
 const noMotion = (s, reduce = true) => s.send('Emulation.setEmulatedMedia', { features: reduce ? [{ name: 'prefers-reduced-motion', value: 'reduce' }] : [] });
 
@@ -1118,7 +1124,7 @@ module.exports.fluidMove = isolated(async ctx => {
   } finally { await noMotion(s,false); }
 });
 
-module.exports.fluidSides = isolated(async ctx => {
+module.exports.fluidSides = isolated(ctx => withLanes(ctx, async () => {
   const {session:s} = ctx;
   // Lanes is 480 wide and the assistant keeps 280, so the right half of the stage needs a window of at least 1640.
   await fluidVisit(ctx,1700,true);
@@ -1148,9 +1154,9 @@ module.exports.fluidSides = isolated(async ctx => {
     fluidCheck(ctx,'top drop makes the chat full screen', (await fluidRead(s)).keys.join()==='chat' &&
       await s.eval("!!document.querySelector('.chat-card:not([hidden]) [aria-label=\"Leave full screen\"]')"));
   } finally { await noMotion(s,false); }
-});
+}));
 
-module.exports.fluidBoundaries = isolated(async ctx => {
+module.exports.fluidBoundaries = isolated(ctx => withLanes(ctx, async () => {
   const {session:s} = ctx;
   await fluidVisit(ctx,1440,true);
   await chooseChat(s,fluidA);
@@ -1178,7 +1184,7 @@ module.exports.fluidBoundaries = isolated(async ctx => {
   const hit=await s.eval(`!!document.elementFromPoint(${x},${y})?.closest('.grip')`);
   await dragFluid(s,[x,y],[x-60,y]);
   fluidCheck(ctx,'boundary touching lanes has no handle and leaves widths unchanged', !hit && JSON.stringify((await fluidRead(s)).sizes)===JSON.stringify(reset.sizes),reset);
-});
+}));
 
 module.exports.fluidPhone = isolated(async ctx => {
   const {session:s}=ctx;

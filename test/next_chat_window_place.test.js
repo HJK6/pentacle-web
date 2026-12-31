@@ -27,6 +27,7 @@ function open(t, count) {
     return this === scroller ? box(0, VIEW) : index < 0 ? box(0, 0) : box(index * ROW - top, ROW);
   };
   let items = [];
+  const optimisticSends = {};
   const item = seq => ({ id: `r${seq}`, eventKey: `${CHAT}:${seq}`, daemonSeq: seq, text: `Row ${seq}`, kind: 'USER', tone: 'user', isUser: true,
     displayRule: 'bubble:user', eventCase: '', provider: '', source: '', label: '' });
   const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
@@ -35,7 +36,7 @@ function open(t, count) {
   const chat = createChatWindow({ env, actions: { cc: {} }, extras: { laneTargets: () => [], paintMedia() {} }, source: {
     layingOut: () => false, context: () => ({}),
     historyReads: { status: () => ({ message: '', retry: false }), hasOlder: () => false, loadingOlder: () => false, canFill: () => false },
-    store: { getState: () => ({}), selectSessionDetail: (_, { visibleCount }) => {
+    store: { getState: () => ({ optimisticSends }), selectSessionDetail: (_, { visibleCount }) => {
       const shown = visibleCount === 'all' ? items : items.slice(-visibleCount);
       return { streamId: CHAT, transcriptItems: shown, remainingCount: items.length - shown.length };
     } },
@@ -43,7 +44,8 @@ function open(t, count) {
   chat.attachTranscriptScroll(element);
   chat.paintTranscript(element, CHAT);
   const onTop = () => rows().find(row => row.getBoundingClientRect().top >= 0)?.dataset.transcriptKey;
-  return { add, onTop, pane: paneFor(element), paint: () => chat.paintTranscript(element, CHAT),
+  const send = seq => { add(seq, seq); items.at(-1).optimisticId = `own-${seq}`; optimisticSends[`own-${seq}`] = {}; };
+  return { add, send, onTop, atEnd: () => top === rows().length * ROW - VIEW, pane: paneFor(element), paint: () => chat.paintTranscript(element, CHAT),
     scrollTo(value) { scroller.scrollTop = value; scroller.dispatchEvent(new env.Event('scroll')); } };
 }
 
@@ -58,4 +60,19 @@ test('the reader keeps their row when missed rows come in above the newest one',
   assert.equal(s.onTop(), reading, 'the next page lands above the newest row');
   s.add(151, 170); s.paint();
   assert.equal(s.onTop(), reading);
+});
+
+test('an own message goes to the end from a place the reader held, and the answer stays in view', t => {
+  const s = open(t, 150);
+  s.scrollTo(200);
+  assert.ok(!s.pane.pinned);
+  s.send(151); s.paint();
+  assert.ok(s.atEnd(), 'the own message is in view');
+  s.add(152, 152); s.paint();
+  assert.ok(s.atEnd(), 'and so is the answer');
+
+  s.scrollTo(200);
+  const reading = s.onTop();
+  s.paint(); assert.equal(s.onTop(), reading, 'a repaint after it holds a reader who moved up again');
+  s.add(153, 153); s.paint(); assert.equal(s.onTop(), reading);
 });

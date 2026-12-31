@@ -135,8 +135,10 @@ function mountWorkingRow(container) {
   row.innerHTML = '<i class="next-ring" aria-hidden="true"></i><span>Working</span><span class="next-working-time"></span>';
   container.before(row);
   row.hidden = true;
-  const show = (active, elapsed) => {
-    row.hidden = !active || container.hidden;
+  const show = (active, elapsed, connecting = false) => {
+    row.hidden = !(active || connecting) || container.hidden;
+    const label = connecting ? 'Connecting…' : 'Working';
+    if (row.children[1].textContent !== label) row.children[1].textContent = label;
     if (row.lastElementChild.textContent !== elapsed) row.lastElementChild.textContent = elapsed;
   };
   show.dispose = () => row.remove();

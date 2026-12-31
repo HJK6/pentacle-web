@@ -39,11 +39,16 @@ function copyState(state) {
 
 function laneDefaultAtWidth(state, width) {
   if (!state.autoLanes) return state;
-  const lanes = roomAt(width, state.rail) >= AUTO_LANES_STAGE_WIDTH;
+  const lanes = !state.noLanes && roomAt(width, state.rail) >= AUTO_LANES_STAGE_WIDTH;
   const order = lanes
     ? ['lanes', ...state.order.filter(key => key !== 'lanes')]
     : state.order.filter(key => key !== 'lanes');
   return { ...state, lanes, order };
+}
+
+/** Whether any lane exists. Without one the map would only fill the first screen with nothing. */
+function laneRoster(state, exists) {
+  return !state.noLanes === exists ? state : { ...state, noLanes: !exists };
 }
 
 function prepareAction(state, width) {
@@ -513,4 +518,5 @@ module.exports = {
   toggleFullScreen,
   markUsed,
   settle,
+  laneRoster,
 };

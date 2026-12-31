@@ -23,6 +23,8 @@ function resumes(id, prior, chat, proof) {
     && new Set([...history, proof.generation]).size === history.length + 1;
 }
 
+const NEEDS_PERSON = ['claude_folder_trust_required', 'claude_permission_mode_required', 'codex_sign_in_required'];
+
 // The Chat form holds the key during a submit. Keep the same choice across
 // lost connections, when the form and its socket have both been destroyed.
 function createThreadChat({ namespace, store, cc }) {
@@ -40,6 +42,10 @@ function createThreadChat({ namespace, store, cc }) {
     });
     const type = 'thread_ledger.thread.spawn';
     const reply = await cc.threadSpawn(namespace, { type, request_id: requestId, ...fields });
+    // Nothing was started, and only a person at that computer can go on. The service says how.
+    if (NEEDS_PERSON.includes(reply?.error_code) && reply.type === type + '.error' && reply.request_id === requestId
+      && String(reply.error).startsWith(reply.error_code + ': '))
+      throw Object.assign(new Error(reply.error.slice(reply.error_code.length + 2)), { rejected: true });
     if (reply?.type !== type + '.ok' || reply.request_id !== requestId || !present(reply.thread_id)
       || !present(reply.chat?.stream_id) || !present(reply.chat.generation)) throw new Error('Thread start unconfirmed');
     await store.transact(async tx => {

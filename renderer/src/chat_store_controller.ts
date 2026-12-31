@@ -162,6 +162,14 @@ type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { names
 /** A thread message that left its box and certainly did not reach the agent. */
 type UnsentThreadMessage = { id: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
 
+/** A message without a file that has not arrived, as `restoreSend` takes it back on a new page. */
+export type SavedSend = {
+  streamId: string; text: string; requestId: string; optimisticId: string; originalRequest?: unknown;
+  createdAt: number; generation?: string; failure?: string; unproved?: boolean; committed?: boolean; approval?: boolean;
+  meta?: VoiceMeta; replyToMessageId?: string; replyToQuestionId?: string;
+  registration?: RegisteredSend['verify']['registration'] & { streamId: string };
+};
+
 export type ChatSendBridge = (args: {
   streamId: string;
   text: string;
@@ -228,6 +236,7 @@ export type ReturnedToPromptDraft = {
 };
 
 type QueueEscapeBudget = { generation: string; rows: Set<string> };
+type OptimisticSend = NonNullable<PentacleStreamState['optimisticSends']>[string];
 type SendAttempt = { created_at: number; attempt_started_at?: number };
 function approvalWaiting(send: unknown): boolean {
   return !!(send as { approval_prompt_waiting?: boolean } | undefined)?.approval_prompt_waiting;
@@ -311,6 +320,8 @@ export class ChatStoreController {
   private unsentMessages = new Map<string, UnsentThreadMessage>();
   // One attempt ended without a proof, so no later refusal proves that nothing arrived.
   private unprovedSends = new Set<string>();
+  /** Rows from before a reload. Only the person sends them again. True: the service refused this request. */
+  private restoredSends = new Map<string, boolean>();
   private sendBridge: ChatSendBridge | null = null;
   private receiptBridge: ((args: { streamId: string; requestId: string; originalRequest?: unknown }) => Promise<any>) | null = null;
   private receiptTracking = new Map<string, { optimisticId: string; committedAt?: number; assumedSent: boolean; timer?: ReturnType<typeof setTimeout>; step: number; inFlight: boolean; reconnectPending: boolean }>();
@@ -518,7 +529,7 @@ export class ChatStoreController {
         return;
       }
       if (result?.ok === false) return;
-      if (result?.found === false && afterReconnect && !this.sendDispatches.has(requestId) && !this.reconcilingDispatches.has(requestId)) {
+      if (result?.found === false && (afterReconnect || this.restoredSends.has(tracking.optimisticId)) && !this.sendDispatches.has(requestId) && !this.reconcilingDispatches.has(requestId)) {
         this.failOptimisticSend(requestId, 'receipt_not_found'); this.stopReceiptTracking(requestId); return;
       }
       const receipt = result?.found === true && Array.isArray(result.receipts) && result.receipts.length === 1 ? result.receipts[0] : null;
@@ -529,6 +540,7 @@ export class ChatStoreController {
         this.originalRequests.delete(tracking.optimisticId);
         this.setState(markOptimisticAckedByRequestId(this.state, requestId, Date.now()));
       } else if (status === 'not_landed' || receipt.delivery === 'not_landed') {
+        if (this.restoredSends.has(tracking.optimisticId)) this.restoredSends.set(tracking.optimisticId, true);
         this.failOptimisticSend(requestId, String(receipt.reason || 'not_landed'), true);
         this.stopReceiptTracking(requestId);
       } else if (status === 'accepted' || status === 'committed_pending_proof') {
@@ -834,6 +846,7 @@ export class ChatStoreController {
       if (!next.optimisticSends?.[id]) this.sendSessionGenerations.delete(id);
     }
     for (const id of this.registeredSends.keys()) if (!next.optimisticSends?.[id]) { this.registeredSends.delete(id); this.unprovedSends.delete(id); }
+    for (const id of this.restoredSends.keys()) if (!next.optimisticSends?.[id]) this.restoredSends.delete(id);
     for (const id of this.unsentMessages.keys()) if ((next.optimisticSends?.[id]?.status ?? 'failed') !== 'failed') this.unsentMessages.delete(id);
     this.reconcileQueueEscapesAndNotices();
     beforeNotify?.();
@@ -1030,6 +1043,7 @@ export class ChatStoreController {
     this.registeredSends.clear();
     this.unsentMessages.clear();
     this.unprovedSends.clear();
+    this.restoredSends.clear();
     for (const id of this.receiptTracking.keys()) this.stopReceiptTracking(id);
     this.originalRequests.clear();
     for (const timer of this.proofBoundTimers.values()) clearTimeout(timer);
@@ -1118,7 +1132,7 @@ export class ChatStoreController {
    *      the visible running turn.
    * Returns the optimistic_id ('' only on empty/invalid input).
    */
-  sendTurn(streamId: string, text: string, attachments: ChatAttachment[] = [], reply: { reply_to_message_id?: string; reply_to_question_id?: string; meta?: VoiceMeta; identity?: { requestId: string; optimisticId?: string; originalRequest?: unknown }; registered?: RegisteredSend } = {}): string {
+  sendTurn(streamId: string, text: string, attachments: ChatAttachment[] = [], reply: { reply_to_message_id?: string; reply_to_question_id?: string; meta?: VoiceMeta; identity?: { requestId: string; optimisticId?: string; originalRequest?: unknown }; registered?: RegisteredSend; restored?: SavedSend } = {}): string {
     const literal = String(text || '');
     const composite = this.state.sessions.find(item => item.stream_id === streamId)?.session_kind === 'assistant_composite';
     if (this.disposed) return '';
@@ -1131,11 +1145,12 @@ export class ChatStoreController {
     // A committed outbound unit the daemon gave back keeps its identity, so receipts coalesce.
     const optimisticId = reply.identity?.optimisticId || this.nextOptimisticId(streamId);
     const requestId = reply.identity?.requestId || this.nextRequestId('send');
-    const now = Date.now();
+    const { restored } = reply;
+    const now = restored?.createdAt ?? Date.now();
     const generation = this.socketGeneration;
-    const beginTurn = this.getTurnPhase(streamId) === 'idle';
+    const beginTurn = !restored && this.getTurnPhase(streamId) === 'idle';
     this.setComposerNotice(streamId, '');
-    const sessionGeneration = this.state.sessions.find(item => item.stream_id === streamId)?.session_generation;
+    const sessionGeneration = restored ? restored.generation : this.state.sessions.find(item => item.stream_id === streamId)?.session_generation;
     if (sessionGeneration) this.sendSessionGenerations.set(optimisticId, sessionGeneration);
 
     const previousSession = this.state.sessions.find(item => item.stream_id === streamId);
@@ -1175,6 +1190,12 @@ export class ChatStoreController {
       this.summaryOwners.set(streamId, optimisticId);
     }
     if (reply.registered) this.registeredSends.set(optimisticId, reply.registered);
+    if (reply.meta?.voice) this.voiceMetas.set(optimisticId, structuredClone(reply.meta));
+    if (reply.identity?.originalRequest) this.originalRequests.set(optimisticId, structuredClone(reply.identity.originalRequest));
+    if (restored) {
+      this.settleRestored(optimistic, restored, reply.registered);
+      return optimisticId;
+    }
     this.setState(optimistic);
 
     // Optimistic-send lifecycle telemetry (mirrors mobile's beacons). Routed
@@ -1186,12 +1207,55 @@ export class ChatStoreController {
       request_id: requestId,
     });
 
-    if (reply.meta?.voice) this.voiceMetas.set(optimisticId, structuredClone(reply.meta));
-    if (reply.identity?.originalRequest) this.originalRequests.set(optimisticId, structuredClone(reply.identity.originalRequest));
     this.recordOperatorRoute('ordinary', streamId, requestId);
     this.dispatchOptimistic(streamId, optimisticId, requestId, sendText, generation, sendAttachments);
 
     return optimisticId;
+  }
+
+  /** What a reload would lose. The daemon already holds an accepted message, and files have their own record. */
+  savedSends(): SavedSend[] {
+    return Object.values(this.state.optimisticSends ?? {}).filter(send => !send.provider_queued && !send.attachments?.length
+      && ['queued', 'dispatched', 'indeterminate', 'failed'].includes(send.status)).map(send => {
+      const id = send.optimistic_id, registration = this.registeredSends.get(id)?.verify.registration;
+      return {
+        streamId: send.stream_id, text: send.text, requestId: send.request_id, optimisticId: id,
+        originalRequest: this.originalRequests.get(id), createdAt: send.created_at, generation: this.sendSessionGenerations.get(id),
+        failure: send.status === 'failed' ? send.failure_reason || 'send_error' : undefined, unproved: this.unprovedSends.has(id),
+        committed: send.action_committed === true, approval: approvalWaiting(send), meta: this.voiceMetas.get(id),
+        replyToMessageId: send.reply_to_message_id, replyToQuestionId: send.reply_to_question_id,
+        registration: registration && { ...registration, streamId: send.stream_id },
+      };
+    });
+  }
+
+  /** The same row again after a reload, under the same identities. It is only shown: the service says what became of it. */
+  restoreSend(saved: SavedSend, verify?: RegisteredSend['verify']): void {
+    const known = selectPentacleDerivedEventIndex(this.state).byStream.get(saved.streamId);
+    if (known?.some(event => event.optimistic_id === saved.optimisticId)) return;
+    const session = () => this.state.sessions.find(item => item.stream_id === saved.streamId);
+    // The words were for this agent, not for another one under the same name.
+    const sameAgent = async () => { if (session()?.session_generation !== saved.generation) throw new Error('Not sent'); };
+    const check = verify ?? (session()?.session_kind === 'assistant_composite' ? undefined : sameAgent);
+    this.sendTurn(saved.streamId, saved.text, [], { restored: saved, identity: saved, meta: saved.meta,
+      reply_to_message_id: saved.replyToMessageId, reply_to_question_id: saved.replyToQuestionId,
+      ...(check && { registered: { verify: check } }) });
+  }
+
+  private settleRestored(state: PentacleStreamState, saved: SavedSend, registered?: RegisteredSend): void {
+    const { requestId, optimisticId, failure, unproved } = saved;
+    const open = !failure || !!unproved;
+    let next = open ? markOptimisticIndeterminateByRequestId(state, requestId, Date.now())
+      : markOptimisticFailedByRequestId(state, requestId, failure!);
+    // The service is asked at any age.
+    next = { ...next, optimisticSends: { ...next.optimisticSends,
+      [optimisticId]: { ...next.optimisticSends![optimisticId], attempt_started_at: Date.now() } as SendAttempt & OptimisticSend } };
+    if (saved.approval && open) next = markApprovalWaiting(next, optimisticId);
+    if (unproved) this.unprovedSends.add(optimisticId);
+    else if (failure) this.keepUnsent(registered, optimisticId, saved.text);
+    this.restoredSends.set(optimisticId, !open);
+    this.setState(next);
+    if (open) this.trackReceipt(requestId, optimisticId, saved.committed);
   }
 
   /** Known failures start a new attempt; uncertain sends reconcile the original. */
@@ -1205,9 +1269,13 @@ export class ChatStoreController {
       void this.queryReceipt(send.request_id, false);
       return true;
     }
-    const requestId = uncertain ? send.request_id : this.nextRequestId('retry');
+    // The service merges one request for good, but two requests of one message only for a minute. So a restored row keeps
+    // its request while that may have arrived, and a refused one gets the same next request in every copy of this tab.
+    const refused = this.restoredSends.get(optimisticId);
+    const requestId = uncertain || refused === false ? send.request_id : refused ? `${send.request_id}-again` : this.nextRequestId('retry');
+    if (refused) this.restoredSends.set(optimisticId, false);
     const session = this.state.sessions.find(item => item.stream_id === send.stream_id);
-    const generation = session?.session_generation;
+    const generation = refused === undefined ? session?.session_generation : this.sendSessionGenerations.get(optimisticId);
     if (generation) this.sendSessionGenerations.set(optimisticId, generation);
     else this.sendSessionGenerations.delete(optimisticId);
     if (!uncertain) {
@@ -1361,7 +1429,7 @@ export class ChatStoreController {
       if (send.status !== 'indeterminate' || this.webEpoch <= recovery.lostEpoch
           || recovery.attemptedEpoch === this.webEpoch
           || Date.now() - this.attemptStartedAt(send) >= RECONNECT_REPLAY_MAX_AGE_MS) continue;
-      if (send.action_committed === true) {
+      if (send.action_committed === true || this.restoredSends.has(recovery.optimisticId)) {
         this.webRecovery.delete(requestId);
         void this.queryReceipt(requestId, true);
         continue;
@@ -1386,7 +1454,7 @@ export class ChatStoreController {
     const replayState = { ...this.state, optimisticSends };
     for (const optimisticId of eligibleReconnectReplayOptimisticIds(replayState, generation)) {
       const send = this.state.optimisticSends?.[optimisticId];
-      if (!send || this.webRecovery.has(send.request_id) || send.action_committed === true) continue;
+      if (!send || this.webRecovery.has(send.request_id) || this.restoredSends.has(optimisticId) || send.action_committed === true) continue;
       this.dispatchOptimistic(send.stream_id, optimisticId, send.request_id, send.text, generation, send.attachments ?? [], false, true);
       logTelemetry(TELEMETRY_EVENTS.CHAT_COMPOSE_OPTIMISTIC_INSERT, {
         stream_id: send.stream_id,
@@ -1752,8 +1820,10 @@ export class ChatStoreController {
 
     const streamId = send.stream_id;
     if (!unsent) this.unprovedSends.add(send.optimistic_id);
-    else if (!this.unprovedSends.has(send.optimistic_id))
+    else if (!this.unprovedSends.has(send.optimistic_id)) {
+      if (this.restoredSends.has(send.optimistic_id)) this.restoredSends.set(send.optimistic_id, true);
       this.keepUnsent(this.registeredSends.get(send.optimistic_id), send.optimistic_id, send.text, send.attachments);
+    }
     const turn = this.getTurnState(streamId);
     const session = this.state.sessions.find(item => item.stream_id === streamId);
     const ownsPending = turn?.phase === 'pending' && turn.optimisticId === optimisticId

@@ -6,10 +6,7 @@ const { JSDOM } = require('jsdom');
 const { mountComposer } = require('../renderer/next/composer');
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-async function until(predicate, what) {
-  for (let i = 0; i < 100; i++) { if (predicate()) return; await flush(); }
-  assert.fail(`Timed out waiting for ${what}`);
-}
+const { eventually: until } = require('./helpers/eventually');
 
 // One composer seat that can be pointed at one chat after another, with the
 // image decode and the upload held until the test lets them finish.

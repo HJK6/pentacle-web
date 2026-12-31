@@ -448,3 +448,26 @@ test('a refused thread list says Threads unavailable, not that there are none', 
   assert.equal(host.querySelector('.threads-row'), null);
   assert.match(host.textContent, /Threads unavailable/); assert.doesNotMatch(host.textContent, /No threads/);
 });
+
+test('a thread list that opened while the service was away comes by itself, and a closed one asks no more', async t => {
+  const { host, calls, open, cc } = fixture(t), waits = [], env = host.ownerDocument.defaultView;
+  env.setTimeout = fn => waits.push(fn);
+  let away = true, available = 0;
+  const { threadScopeGet } = cc;
+  cc.threadScopeGet = async () => away ? null : threadScopeGet();
+  const onAvailable = () => { available++; };
+  await open({ onAvailable });
+  assert.equal(host.textContent, 'Threads unavailable');
+  waits.shift()(); await flush();
+  assert.equal(host.textContent, 'Threads unavailable');
+  assert.equal(available, 0, 'the service is still away');
+
+  away = false; waits.shift()(); await flush();
+  assert.equal(calls.length, 1); calls[0](wire.list); await flush();
+  assert.equal(available, 1);
+  await open({ onAvailable }); assert.ok(host.querySelector('.threads-row'), 'the list is there without a second wait');
+
+  away = true; await open({ onAvailable }); assert.equal(host.textContent, 'Threads unavailable');
+  host.hidden = true; away = false; waits.shift()(); await flush();
+  assert.equal(available, 1); assert.equal(waits.length, 0);
+});

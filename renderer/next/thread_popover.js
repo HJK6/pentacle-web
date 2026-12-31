@@ -123,8 +123,21 @@ function createThreadPopover(cc) {
       if (!current()) return;
       destroy();
       if (options.onScopeLost) options.onScopeLost();
-      else if (host === popover) popover.replaceChildren(message('Threads unavailable'));
-      else onClose?.();
+      else if (host === popover) {
+        const line = message('Threads unavailable');
+        popover.replaceChildren(line);
+        void askAgain(line);
+      } else onClose?.();
+    }
+    // The list comes by itself once the service answers again, as long as the line is on screen.
+    async function askAgain(line) {
+      while (options.onAvailable) {
+        await new Promise(resolve => env.setTimeout(resolve, retryPause(1)));
+        if (line.parentNode !== popover || popover.hidden) return;
+        const list = await mount.readBrowse({ refresh: true }).catch(() => null);
+        if (line.parentNode !== popover || popover.hidden) return;
+        if (list) { options.onAvailable(); return; }
+      }
     }
     // Reopen waits for the authenticated scope, but never displays a second
     // list-loading status for an already confirmed page in the same socket.

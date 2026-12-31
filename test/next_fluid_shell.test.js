@@ -2059,11 +2059,7 @@ test('Threads opens a chat pane, sends in its own scope and survives other menus
 
 const threadWire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 const binding = { stream_id: 'fixture:a', generation: 'generation-a' };
-async function eventually(read) {
-  for (let i = 0; i < 80 && !read(); i++) await flush();
-  assert.ok(read(), String(read));
-  return read();
-}
+const { eventually } = require('./helpers/eventually');
 function boundShell(t, { chat = binding, lose = false, admit = false, indexedDB = require('./helpers/thread_indexed_db').fakeIndexedDB() } = {}) {
   const starts = [], appends = [];
   let disconnect;
@@ -5277,4 +5273,20 @@ test('a direct photo upload keeps the caption with the later edit through Back a
   assert.equal(page.box().value, 'First\nSecond');
   assert.equal(page.shown()[0].querySelectorAll('.next-composer-attachment').length, 1);
   assert.deepEqual(page.sent(), []);
+});
+
+test('the empty lane map stays closed on a new installation and opens with the first lane', async t => {
+  const s = openShell(t, 1440), lanes = () => !s.$('.lanes-card').hidden;
+  s.frame({ connected: true, state_version: 1, work_lanes: { lanes: [] } });
+  assert.equal(lanes(), false);
+  const lane = { lane_id: 'lane-a', title: 'First lane', state: 'active' };
+  s.frame({ type: 'work_lanes.inventory', lanes: [lane] });
+  assert.equal(lanes(), true);
+  s.frame({ type: 'work_lanes.inventory', lanes: [] });
+  assert.equal(lanes(), false);
+  s.$('[aria-label="Atlas"]').click();
+  assert.equal(lanes(), true, 'a person can still open it');
+  s.frame({ type: 'work_lanes.inventory', lanes: [] });
+  assert.equal(lanes(), true);
+  await flush();
 });

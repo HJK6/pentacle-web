@@ -11,13 +11,7 @@ const { openThreadIndexedStore, THREAD_STORE } = require('../renderer/next/threa
 const { createThreadOutbox } = require('../renderer/next/thread_outbox');
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-async function until(predicate, description) {
-  for (let index = 0; index < 50; index++) {
-    if (predicate()) return;
-    await flush();
-  }
-  assert.fail(`Timed out waiting for ${description}`);
-}
+const { eventually: until } = require('./helpers/eventually');
 
 // One page, one drafts map: opening a chat mounts a fresh composer over it.
 function page(t, { indexedDB = fakeIndexedDB(), locks, namespace } = {}) {

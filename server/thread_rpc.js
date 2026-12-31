@@ -24,6 +24,8 @@ const CHANGES = {
 const DENIED = ['thread_ledger_unauthorized', 'thread_not_found', 'thread_disabled', 'thread_direct_unauthorized'];
 
 // Web-only scoped routes. The picker can only start an empty, daemon-bound Chat.
+const NEEDS_PERSON = ['claude_folder_trust_required', 'claude_permission_mode_required', 'codex_sign_in_required'];
+
 function createThreadRpc({ client, authority } = {}) {
   if (!client || !authority?.isCurrent) throw new TypeError('Thread RPC dependencies required');
   const shows = new WeakMap(), showEpoch = new WeakMap(), passiveShows = new WeakMap();
@@ -91,8 +93,16 @@ function createThreadRpc({ client, authority } = {}) {
     return scoped(sender, scope, async () => {
       verify();
       // The daemon may wait up to 25 seconds for its provider to become ready.
-      return client.sendCommand(frame, type, { rawResponse: true, requestId: frame.request_id,
-        timeoutMs: 30000, beforeSend: verify });
+      try {
+        return await client.sendCommand(frame, type, { rawResponse: true, requestId: frame.request_id,
+          timeoutMs: 30000, beforeSend: verify });
+      } catch (error) {
+        const { error_code, error: words } = error ?? {};
+        // The page shows these words. They tell the person what to do at that computer first.
+        if (NEEDS_PERSON.includes(error_code) && error.type === type + '.error' && error.request_id === frame.request_id
+          && typeof words === 'string') return { type: error.type, request_id: error.request_id, error_code, error: words };
+        throw error;
+      }
     });
   }
   function startStatus(event, scope, original, id) {

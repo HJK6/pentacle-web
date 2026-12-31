@@ -48,7 +48,8 @@ test('validation supports environment and explicit private descriptors, includin
     const result = invoke('--validate-desktop-config', ...flags);
     assert.equal(result.status, 1);
     assert.equal(result.stdout, '');
-    assert.equal(result.stderr.trim(), '[desktop] configuration invalid');
+    const missing = flags.includes(file + '.missing') ? `: ${file}.missing does not exist` : '';
+    assert.equal(result.stderr.trim(), '[desktop] configuration invalid' + missing);
   }
 });
 
@@ -67,7 +68,7 @@ test('bad identity, origin, bind or missing inputs fail before listening', t => 
   const result = invoke('--config', path.join(root, 'host.json'));
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
-  assert.equal(result.stderr.trim(), '[desktop] configuration invalid');
+  assert.equal(result.stderr.trim(), `[desktop] configuration invalid: ${input.profile} does not exist`);
 });
 
 test('public or linked private inputs are refused, including profile and login token', t => {
@@ -113,4 +114,24 @@ test('malformed, executable and mismatched profiles cannot override validated cr
   assert.equal(result.status, 1);
   assert.equal(result.stdout, '');
   assert.equal(result.stderr.trim(), '[desktop] configuration invalid');
+});
+
+test('a refused configuration names the reason and one command that helps', t => {
+  const { root, input, file, config, invoke } = fixture(t);
+  const says = () => {
+    const result = invoke('--config', file);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    return result.stderr.trim();
+  };
+  fs.chmodSync(root, 0o755);
+  assert.equal(says(), `[desktop] configuration invalid: other users of this computer can read ${root}. Run: chmod 700 '${root}'`);
+  fs.chmodSync(root, 0o700);
+  fs.chmodSync(input.credential, 0o644);
+  assert.equal(says(), `[desktop] configuration invalid: other users of this computer can read ${input.credential}. Run: chmod 600 '${input.credential}'`);
+  fs.chmodSync(input.credential, 0o600);
+  config({ profile: path.join(root, 'missing') });
+  assert.equal(says(), `[desktop] configuration invalid: ${path.join(root, 'missing')} does not exist`);
+  fs.writeFileSync(file, '{ secret-looking text', { mode: 0o600 });
+  assert.equal(says(), `[desktop] configuration invalid: ${file} is not valid JSON`);
 });
