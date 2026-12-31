@@ -102,17 +102,19 @@ test('Web recap clears after failed refresh and an older success cannot restore 
   originals(p.root);
 });
 
-test('Web recap for a native Chat cannot follow an unverified replacement generation', async t => {
+test('Web recap for a native Chat follows only the agent that the service names as chat and lead', async t => {
   const show = { ...wire.show, append_protocol: 'composite_v2', append_target: null, chat: wire.show.lead, rolling };
   const p = await open(t, show);
   assert.ok(p.models.at(-1)?.review?.recap, 'missing authorized native summary');
-  p.models.length = 0;
   const replacement = { ...show.chat, generation: 'b'.repeat(32) };
-  await p.refresh(() => ({ ...show, chat: replacement, lead: replacement,
-    rolling: { ...rolling, recap: { ...recap, summary: 'Wrong generation' } } }));
+  const next = summary => ({ ...show, chat: replacement, rolling: { ...rolling, recap: { ...recap, summary } } });
+  p.models.length = 0;
+  await p.refresh(() => next('Wrong generation'));
   assert.ok(p.models.length);
   assert.ok(p.models.every(model => model.review?.recap?.summary !== 'Wrong generation'));
   assert.equal(p.models.at(-1).review?.recap, undefined);
+  await p.refresh(() => ({ ...next('After reopening'), lead: replacement }));
+  assert.equal(p.models.at(-1).review?.recap?.summary, 'After reopening');
 });
 
 test('Web recap stays absent for malformed, waiting and held shows', async t => {
