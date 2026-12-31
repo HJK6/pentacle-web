@@ -783,6 +783,20 @@ export class ChatStoreController {
         delete this.workingElapsedAnchors[streamId];
       }
     }
+    // Inventory drops a departed agent's chat. Keep its refused text until the thread
+    // takes it back, so the tab still has the original row to save across a reload.
+    // Walk the original sends in writing order, not the order the refusals arrived.
+    if (this.unsentMessages.size && next.optimisticSends !== this.state.optimisticSends) {
+      const kept: Record<string, OptimisticSend> = {}, requests: Record<string, string> = {};
+      for (const [id, send] of Object.entries(this.state.optimisticSends ?? {})) {
+        if (next.optimisticSends?.[id] || send.status !== 'failed' || send.attachments?.length
+            || !this.unsentMessages.has(id) || next.sessions.some(item => item.stream_id === send.stream_id)) continue;
+        kept[id] = send;
+        requests[send.request_id] = id;
+      }
+      if (Object.keys(kept).length) next = { ...next, optimisticSends: { ...kept, ...next.optimisticSends },
+        optimisticByRequestId: { ...requests, ...next.optimisticByRequestId } };
+    }
     // The shared reducer prunes optimistic state on echo. Retain only captions
     // that were already Sent and now have a correlated local USER row.
     let nextEvents: ReturnType<typeof selectPentacleDerivedEventIndex> | undefined;

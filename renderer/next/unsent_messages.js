@@ -25,9 +25,12 @@ function createUnsentMessages({ env, store, shared = false, guard, onOpen = () =
     if (rows.length && read().every(same)) return;
     try { env.sessionStorage.removeItem(KEY); } catch (_) {}
   }
-  // A row waits for its chat to be in the list, and on a shared page for its account.
+  // Both paths require the writer on a shared page. A definite refusal can
+  // return to its thread after the old agent leaves the list.
   const due = row => (!shared || (account && row.account === account))
-    && store.getState().sessions.some(session => session.stream_id === row.streamId);
+    && (store.getState().sessions.some(session => session.stream_id === row.streamId)
+      || (row.failure && !row.unproved && account && row.registration?.namespace === account
+        && row.registration.streamId === row.streamId && row.registration.threadId));
   function look() {
     for (let row; (row = waiting.find(due));) {
       waiting = waiting.filter(other => other !== row); written = null;
