@@ -1,8 +1,8 @@
 'use strict';
 const { openLinkedChat } = require('./next_linked_chat');
+const { seedImages } = require('./image_seed');
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const F = require('./next_lanes_fixtures');
 const H = require('./next_lanes_harness');
@@ -28,14 +28,6 @@ async function check(ctx, label, expr) {
   const result = await ctx.session.eval(expr);
   ctx.report.ok(label, result === true);
   assert.equal(result, true, label);
-}
-
-function seed(ctx) {
-  const scratch = ctx.runtime?.fixtureScratch;
-  assert.ok(ctx.fixture && ctx.runtime.fixtureDaemonPort && scratch && path.isAbsolute(scratch)
-    && path.basename(scratch).startsWith('pentacle-web-gate-'), 'pictures require a disposable web-gate fixture');
-  execFileSync(ctx.python, [require('./daemon_checkout').daemonPath('test/e2e/lib/seed_web_gate.py'), '--db',
-    path.join(scratch, 'sessions.db'), '--blob-root', path.join(scratch, 'blobs'), '--next-pictures']);
 }
 
 async function openChat(ctx, id) {
@@ -65,7 +57,7 @@ async function image(ctx, container, name, width, height) {
 
 function isolated(run, { seedPictures = true } = {}) {
   return async ctx => {
-    if (seedPictures) seed(ctx);
+    if (seedPictures) await seedImages(ctx, '--next-pictures');
     let hook;
     try {
       hook = await H.enterNext(ctx);

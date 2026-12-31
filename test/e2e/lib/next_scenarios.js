@@ -1,5 +1,4 @@
 'use strict';
-const { execFileSync } = require('node:child_process');
 const path = require('path');
 const { openLinkedChat, openChatList } = require('./next_linked_chat');
 function isolated(run) { return async ctx => { try { await run(ctx); } finally { await ctx.session.send('Emulation.clearDeviceMetricsOverride'); await ctx.session.send('Page.navigate', { url: ctx.url }); await ctx.session.waitFor("document.readyState === 'complete' && !!document.querySelector('.next-app')", { timeoutMs: ctx.timeoutMs }); } }; }
@@ -255,16 +254,8 @@ async function chatCard(ctx) {
 }
 module.exports = { homeRail: isolated(homeRail), chatCard: isolated(chatCard), chatHistoryWindow };
 async function attachmentThumbnail(ctx) {
-  const { session, report, runtime } = ctx;
-  const scratch = runtime?.fixtureScratch;
-  if (!ctx.fixture || !runtime.fixtureDaemonPort || !scratch ||
-      !path.basename(scratch).startsWith('pentacle-web-gate-')) {
-    throw new Error('thumbnail proof requires a disposable web-gate fixture');
-  }
-  const seeded = JSON.parse(execFileSync(ctx.python, [
-    require('./daemon_checkout').daemonPath('test/e2e/lib/seed_web_gate.py'), '--db', path.join(scratch, 'sessions.db'),
-    '--blob-root', path.join(scratch, 'blobs'), '--next-thumbnail',
-  ], { encoding: 'utf8' }));
+  const { session, report } = ctx;
+  const seeded = await require('./image_seed').seedImages(ctx, '--next-thumbnail');
   await visit(ctx);
   await openLinkedChat(session, seeded.stream_id);
   const thumbnail = JSON.stringify(`.card .slot-chat-media-button[data-attachment-key="${seeded.digest}"]`);
