@@ -204,6 +204,36 @@ test('a registered conversation never reopens linked content from a cached page 
   assert.deepEqual(reader.snapshot().history, []);
 });
 
+// Opening a thread again joins its saved page with the fresh first one. A saved page that left out linked
+// turns has gaps, so the fresh page replaces it and the turns come back in their place.
+for (const linked of [false, true]) test(`a saved page ${linked ? 'without its linked turns is replaced' : 'keeps its rows and the facts of the show'} when a shorter one follows`, async t => {
+  const base = wire.timeline.entries[4];
+  const rows = Array.from({ length: 30 }, (_, i) => ({ ...base, subject_id: String(30 - i), happened_at: new Date(Date.UTC(2026, 11, 20, 3, 0, 30 - i)).toISOString(),
+    ...(linked && i === 20 ? {} : { subject_stream: 'thread:' + wire.show.thread_id }) }));
+  let first = 30;
+  const show = { ...wire.show, append_protocol: 'composite_v2', append_target: null, waiting_for_operator: ['q1'], ...(linked && { chat: wire.show.lead }) };
+  const reader = createFixtureReadAdapter({ request: async payload => {
+    if (payload.type === 'thread_ledger.thread.show') return show;
+    if (payload.type === 'thread_ledger.thread.list') return { type: 'thread_ledger.thread.list.ok', threads: [show] };
+    const from = payload.after_key ? rows.findIndex(row => row.subject_id === payload.after_key[1]) + 1 : 0;
+    const entries = rows.slice(from, from + first), last = entries.at(-1);
+    return { ...wire.timeline, entries, has_more: from + first < 30, next_key: last ? [last.happened_at, last.subject_id, last.subject_kind, last.subject_stream] : null };
+  } });
+  t.after(() => reader.destroy());
+  const id = wire.show.thread_id, seen = () => reader.snapshot().history.map(row => Number(row.subjectId));
+  await reader.loadList(); await reader.select(id);
+  assert.equal(seen().length, 30);
+  first = 12; reader.deselect();
+  const opening = reader.select(id);
+  assert.equal(seen().length, linked ? 29 : 30); assert.equal(reader.snapshot().provisional, linked);
+  await opening;
+  assert.equal(reader.snapshot().provisional, false);
+  assert.deepEqual(reader.snapshot().context.detailFacts?.linkedOpenQuestionIds, ['q1']);
+  assert.equal(seen().length, linked ? 12 : 30);
+  while (reader.snapshot().hasOlder) await reader.loadOlder();
+  assert.deepEqual(seen(), Array.from({ length: 30 }, (_, i) => i + 1));
+});
+
 test('a failed reread of an older page keeps the registered exchange, and a refusal withdraws it', async t => {
   let failed = null;
   const reader = exchangeReader(t, after => {

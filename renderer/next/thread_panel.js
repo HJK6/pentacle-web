@@ -309,13 +309,14 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     } });
   const replace = createThreadReplace({ cc, namespace, nextId: () => env.crypto.randomUUID(), now: () => env.performance.now(),
     onChange(id) { if (!disposed && session && boundary.current().threadId === id) refresh(session.snapshot()); },
-    refresh: async id => { if (!disposed && boundary.current().threadId === id) await session.refreshFiling(); } });
+    refresh: async id => { if (!disposed && boundary.current().threadId === id) await session.refreshFiling(); },
+    requests: replaceView?.requests, prompts: replaceView?.prompts });
   // The show that the open conversation was built on. Another agent needs another conversation.
   let routeShow = null;
   // Returns true when the conversation is opened anew instead of taking this show.
-  function followReplacement(id, show) {
+  function followReplacement(id, show, read) {
     if (addressedRoute || !show || show.thread_id !== id) return false;
-    if (replace.observe(id, show) && session.snapshot().context) refresh(session.snapshot());
+    if (replace.observe(id, show, read) && session.snapshot().context) refresh(session.snapshot());
     if (!rerouted(routeShow, show)) { routeShow = show; return false; }
     // A recording belongs to its composer. Look again with the next show.
     if (!activeComposer?.recording?.()) {
@@ -709,7 +710,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   }
   const chat = createThreadChat({ namespace, store: scopedStore, cc });
   let native = false, change = null;
-  let pendingAnchor = null;
+  let pendingAnchor = null, replacing = null;
   const currentChange = () => change && leadChange(boundary.current().threadId, change);
   async function startChat(choice) {
     try {
@@ -747,7 +748,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         assertConnection(); return reply;
       }
       if (payload.type === 'thread_ledger.thread.show') {
-        const selection = boundary.current();
+        const selection = boundary.current(), read = replace.nextRead();
         const result = await cc.threadShow(namespace, payload.thread_id, 'composite_v2', ...(filingOnly ? ['refresh'] : []));
         assertConnection();
         if (readDenied(result)) throw result;
@@ -794,7 +795,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         }
         // Ledger filing refresh uses the authorized contextual read without
         // changing the composer's captured send capability or detail facts.
-        if (selected && filingTicket >= filingBindingTicket && followReplacement(payload.thread_id, decoded)) return result;
+        if (selected && filingTicket >= filingBindingTicket && followReplacement(payload.thread_id, decoded, read)) return result;
         if (filingOnly) return result;
         const binding = await chat.resolve(payload.thread_id, result, () => {
           assertConnection();
@@ -908,6 +909,12 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       }
       return;
     }
+    // The fresh page that replaces a saved one can be shorter. Take the present place along.
+    if (replacing && replacing === state.selected && !state.provisional && !pendingAnchor) {
+      const position = view.historyPosition(replacing);
+      if (position?.key || position?.pinned) pendingAnchor = { id: replacing, position };
+    }
+    replacing = state.provisional ? state.selected : null;
     if (state.denied || state.historyHidden || native) pendingAnchor = null;
     let switchPosition = null;
     const anchor = pendingAnchor;
@@ -1122,7 +1129,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       recording: () => activeComposer?.recording(),
       cancelRecording: () => activeComposer?.cancelRecording(),
       destroy() {
-        if (disposed) return; disposed = true; unwatchUnsent?.(); stopRefresh(); opening.dispose(); boundary.invalidate();
+        if (disposed) return; disposed = true; replace.destroy(); unwatchUnsent?.(); stopRefresh(); opening.dispose(); boundary.invalidate();
         session.destroy(); clearSummary();
         return Promise.resolve(view.destroy()).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).finally(() => store.close());
       } };
@@ -1181,6 +1188,10 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     if (!host.ownerDocument.hidden) listChanged();
     refreshOnFocus();
   }
+  // While older pages are on their way, a reader who moves is left where they are.
+  const moves = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
+  const moved = event => { if (event.target.closest?.('.threads-history')) pendingAnchor = null; };
+  for (const type of moves) host.addEventListener(type, moved, { capture: true, passive: true });
   host.ownerDocument.addEventListener('visibilitychange', visibilityChanged);
   host.ownerDocument.defaultView?.addEventListener('focus', refreshOnFocus);
   if (session.hasCachedList()) refresh(session.snapshot());
@@ -1202,7 +1213,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     if (!disposed && id && position) pendingAnchor = { id, position };
   }
   return { refreshReview, listChanged, setNativePosition, invalidateFiling: id => session.invalidateFiling(id), rememberPosition: () => view.rememberHistoryPosition(), destroy() {
-    if (disposed) return; view.rememberHistoryPosition(); disposed = true; unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); markers.clear(); opening.dispose(); boundary.invalidate();
+    if (disposed) return; view.rememberHistoryPosition(); disposed = true; replace.destroy(); unwatchUnsent?.(); unsubscribeQuestions(); unsubscribeInventory(); stopRefresh(); markers.clear(); opening.dispose(); boundary.invalidate();
+    for (const type of moves) host.removeEventListener(type, moved, true);
     host.ownerDocument.removeEventListener('visibilitychange', visibilityChanged);
     host.ownerDocument.defaultView?.removeEventListener('focus', refreshOnFocus);
     session.destroy();

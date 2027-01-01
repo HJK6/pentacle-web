@@ -42,6 +42,7 @@ const { createShellBridge } = require('./shell_bridge');
 const { promiseMarkers } = require('./promise_markers');
 const { createThreadPopover } = require('./thread_popover');
 const { isFinishedThread } = require('./thread_panel');
+const { createChangeRequests } = require('./thread_replace');
 const { retryPause } = require('./thread_read_session');
 const { rememberBoundary } = require('./history_boundary');
 const { decodeThreadTimelineKey, readAssistantHistoryPage } = require('./threads_read_model');
@@ -307,6 +308,7 @@ const terminalLibrary = createTerminalLibrary(window, { onFailure: () => checkFo
 // Swap model offers what New thread offers. The leading agent is described by its own session.
 const replaceView = {
   prompts: new Map(),
+  requests: createChangeRequests(),
   async choices() {
     const response = await catalogLoader.load({ refresh: true });
     if (!response?.ok) throw new Error(response?.error || 'Unable to load models');

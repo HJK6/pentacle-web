@@ -33,15 +33,23 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
   const ring = make('i', 'next-ring'); ring.setAttribute('aria-hidden', 'true');
   const label = make('span', 'thread-replace-label'); label.setAttribute('role', 'status');
   const time = make('span', 'next-working-time'); time.setAttribute('aria-hidden', 'true');
-  const again = make('button', 'thread-replace-again'); again.textContent = 'Try again';
-  const dismiss = make('button', 'thread-replace-dismiss', 'Cancel handoff'); dismiss.textContent = '×';
-  row.append(ring, label, time, again, dismiss);
+  row.append(ring, label, time);
   composer.before(row);
-  let model = null, timer = null, modal = null;
-  again.onclick = () => void model?.retry();
-  dismiss.onclick = () => void model?.dismiss();
+  let model = null, timer = null, modal = null, again, dismiss, about;
+  // Each change gets buttons of its own, so a press that began on one never ends on the next.
+  function renewButtons() {
+    again?.remove(); dismiss?.remove();
+    about = model.op.id;
+    again = make('button', 'thread-replace-again'); again.textContent = 'Try again';
+    dismiss = make('button', 'thread-replace-dismiss', 'Cancel handoff'); dismiss.textContent = '×';
+    again.onclick = () => void model?.op?.again?.();
+    dismiss.onclick = () => void model?.op?.dismiss?.();
+    row.append(again, dismiss);
+  }
 
-  function sentence({ state, name }) {
+  function sentence({ state, name, reason }) {
+    if (state === 'refused') return reason;
+    if (state === 'unanswered') return 'Try again.';
     if (state === 'running') return 'Starting ' + (name || 'a new agent');
     if (state === 'desk') return 'Change not finished';
     const lead = agent(model.lead), here = lead?.alive && agentName(lead.model);
@@ -49,16 +57,17 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
   }
   function paint() {
     env.clearTimeout(timer);
-    const op = model?.op, shown = !!op && visible(), failed = op?.state === 'failed';
+    const op = model?.op, shown = !!op && visible();
     row.hidden = !shown;
     card.classList.toggle('thread-replacing', shown);
     button.hidden = !model || !visible(); button.disabled = !model?.canStart;
     if (!shown) return;
-    const running = op.state === 'running', words = model.notice || sentence(op);
+    if (!again || about !== op.id) renewButtons();
+    const running = op.state === 'running', words = sentence(op);
     if (label.textContent !== words) label.textContent = words;
     ring.hidden = time.hidden = !running;
-    again.hidden = !failed || !op.target; dismiss.hidden = !failed;
-    again.disabled = dismiss.disabled = model.busy;
+    again.hidden = !op.again; dismiss.hidden = !op.dismiss;
+    again.disabled = dismiss.disabled = !!op.busy;
     if (!running) return;
     time.textContent = clock(env.performance.now() - op.start);
     timer = env.setTimeout(paint, 1000);
@@ -96,14 +105,13 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
       own.form = mountNewChatForm(body, { ...options, thread: true, localHostId: lead?.host || options.localHostId,
         replace: { from, name: agentName, prompt: { value: prompts.get(source.id), onDraft: value => prompts.set(source.id, value),
           dictation: createDictation({ env, cc: media, recorderOptions }) } },
+        // From here on the thread shows how the change goes on.
         async spawn(choice) {
-          await source.start(choice);
-          prompts.delete(source.id);
+          if (modal === own && model?.id === source.id && model.start(choice)) close();
           return { ok: true };
-        },
-        onAdmitted() { if (modal === own) close(); } });
-    } catch (error) {
-      if (modal === own) body.textContent = error?.message || 'Unable to load models';
+        } });
+    } catch (_) {
+      if (modal === own) body.textContent = 'Unable to load models';
     }
   }
   button.onclick = event => { event.stopPropagation(); void open(); };
@@ -111,7 +119,7 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
     update(next) {
       model = next || null;
       if (modal && (!model || modal.id !== model.id || modal.lead?.stream_id !== model.lead?.stream_id
-        || modal.lead?.generation !== model.lead?.generation || !model.canStart && !model.busy)) close(false);
+        || modal.lead?.generation !== model.lead?.generation || !model.canStart)) close(false);
       paint();
     },
     destroy() { env.clearTimeout(timer); close(false); row.remove(); button.remove(); card.classList.remove('thread-replacing'); } };

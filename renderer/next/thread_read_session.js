@@ -148,6 +148,8 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
   let listSource = null, listWaiting = false, listDenied = false, listTicket = 0, contextSource = null, factsShow = null, factsEpoch = 0;
   let listFilings = new Map(), filingShow = null;
   let initialPage = null, selectionTicket = 0, openingShow = false, cachedPosition = null, revalidation = null;
+  // A saved page that the first fresh one replaces. Any other saved page is joined with it.
+  let provisional = false;
   let loading = false, error = '', started = false, denied = false, stale = false, recheckAccess = false;
   filings.observeInventory(getInventory());
   const id = item => JSON.stringify([item.happenedAt, ...item.identity]);
@@ -195,7 +197,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     stale = recheckAccess = false;
     selectionEpoch++; selected = next; context = null; contextSource = null; filingShow = null;
     entries = []; boundary = null; initialPage = null; latestAccepted = 0;
-    loading = false; started = false; denied = false; openingShow = false; cachedPosition = null; error = denial;
+    loading = false; started = false; denied = false; openingShow = false; cachedPosition = null; provisional = false; error = denial;
     return true;
   }
   // Rows that a change on the thread, or a withdrawn source, put in doubt.
@@ -265,7 +267,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       nextKey: boundary?.cursor?.slice() ?? null, latestRequested, latestAccepted, loading, error: denied ? 'Thread unavailable' : error, started, denied,
       hasOlder: known && boundary?.state === 'more', timelineComplete: known && boundary?.state === 'finished',
       retryHistory: available && boundary?.state === 'unknown',
-      cachedPosition, historyHidden, stale: stale && !!selected && !denied };
+      cachedPosition, historyHidden, provisional, stale: stale && !!selected && !denied };
   }
   const notify = (filingOnly = false) => onChange(state(), { filingOnly });
   function allowedList(reply, ticket) {
@@ -279,9 +281,11 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
   }
   function savePage(page, ticket) {
     // A cached show can restore the thread shell, never a linked message.
-    if (contextSource?.chat) page = { ...page, entries: page.entries.filter(row => !linkedEntry(row, contextSource)) };
+    const kept = contextSource?.chat ? page.entries.filter(row => !linkedEntry(row, contextSource)) : page.entries;
+    const partial = kept.length < page.entries.length;
+    page = { ...page, entries: kept };
     if (ownsCache() && contextSource && filings.allowsBrowse(selected, ticket))
-      cache.savePage(selected, { page, ticket, contextSource, filingShow, historyRevision, sources });
+      cache.savePage(selected, { page, partial, ticket, contextSource, filingShow, historyRevision, sources });
   }
   function clearExchanges(reason) {
     const oldest = entries.findLast(row => linkedEntry(row, contextSource));
@@ -559,7 +563,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
         page = newer.page;
       }
       if (!page.nextKey && !page.exhausted) throw new Error('Incomplete timeline');
-      if (replaceCached) { entries = []; cachedPosition = null; finishRecheck(); }
+      if (replaceCached) { entries = []; cachedPosition = null; provisional = false; finishRecheck(); }
       merge(page.entries);
       // The decoder verifies next_key against the final source row before
       // the view reverses ledger order. Never derive it from displayed rows.
@@ -599,6 +603,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       contextSource = saved.contextSource; filingShow = saved.filingShow;
       context = readThreadContext(contextSource, threadId, getInventory());
       entries = saved.page.entries.slice(); boundary = rememberBoundary(null, saved.page); started = true;
+      provisional = saved.partial || hasOtherThread();
     }
     notify();
     try {
@@ -613,8 +618,11 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
         empty('withdrawn', { next: threadId, denial: 'Thread unavailable' }); notify(); return;
       }
       acceptFacts(shown.reply, factsTicket);
+      if (saved && (contextSource.chat || recheckThrough)) provisional = true;
       onShowReady();
       notify();
+      // The fresh page can be shorter. Joining the two keeps every row that the reader may be at.
+      if (saved && !provisional) { await refreshLatest({ opening: true }); return; }
       const pending = loadPage(epoch, !!saved); initialPage = pending;
       try { await pending; } finally { if (initialPage === pending) initialPage = null; }
     } catch (failure) { if (epoch === selectionEpoch && selected === threadId) {
@@ -624,13 +632,14 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
       empty('refused', { next: threadId, denial: 'Thread unavailable' }); notify();
     } }
   }
-  async function refreshLatest({ refreshShow = false, refreshFiling = false } = {}) {
+  // `opening` follows a show that has just been read, so its facts stay.
+  async function refreshLatest({ refreshShow = false, refreshFiling = false, opening = false } = {}) {
     if (!selected || !context || denied || openingShow) return;
     const threadId = selected, epoch = selectionEpoch, ticket = ++refreshEpoch;
     const current = () => epoch === selectionEpoch && selected === threadId && ticket === refreshEpoch;
     let atRequest = boundary;
-    const hadFacts = context.detailFacts !== null;
-    const factsTicket = clearFacts();
+    const hadFacts = !opening && context.detailFacts !== null;
+    const factsTicket = opening ? factsEpoch : clearFacts();
     // A continuation already in flight may be the first page with a link.
     // A newer read takes precedence even if the registry revision is unchanged.
     if (contextSource?.chat) historyEpoch++;
@@ -729,6 +738,7 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
         else if (recheckThrough || recheckTimer !== null) hideUnverified();
         stale = !readDenied(failure);
         if (!started && !stale) error = 'History unavailable';
+        if (opening && factsTicket === factsEpoch) clearFacts();
         notify();
       }
     } finally { finishPage(); }

@@ -145,6 +145,21 @@ that leads afterwards. If the new
 agent cannot start, the row offers Try again and ×. The button needs
 `replacement_protocol: "thread_replace_v1"`.
 
+The picker closes at the tap. The request goes out with one fixed ID, and the page keeps
+it until `thread.show` names that ID or a show that was read after the answer arrives.
+Without an answer the row offers only Try again, which repeats exactly that request. A
+refusal stands in the row with its reason, and the prompt is back in the picker. If
+Try again on a failed change is refused, that note is about this change only. Once the
+daemon shows another change, for example from a second device, the row is about that one,
+and a button drawn before sends nothing. An older
+daemon that does not name the ID can need one more tap on Try again. The request and the
+words in the picker last until the page is reloaded.
+
+Opening a thread again joins its saved messages with the fresh first page. If the saved
+page left out messages of a linked conversation, or the thread holds another one, the
+fresh page replaces it and older pages are read until the reading place is found. A reader
+who moves first stays where they are.
+
 Sign in to [local Web](../README.md#local-threads) or use the [configured Tailscale operator](../README.md#threads-on-another-device). Every signed-in local browser can read and change the same threads.
 
 The words written in a thread belong to the thread, not to its agent. Each browser
