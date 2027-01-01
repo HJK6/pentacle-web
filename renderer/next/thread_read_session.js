@@ -115,7 +115,7 @@ function createThreadReadCache() {
     savePage(threadId, saved) {
       const prior = pages.get(threadId);
       if (!acceptsPage(threadId, saved.ticket)) return;
-      pages.delete(threadId); pages.set(threadId, { ...saved, position: prior?.position });
+      pages.delete(threadId); pages.set(threadId, { ...saved, position: prior?.position, opening: prior?.opening });
       if (pages.size > 20) {
         const evicted = pages.keys().next().value;
         dropPage(evicted, pages.get(evicted).ticket);
@@ -128,6 +128,17 @@ function createThreadReadCache() {
     rememberPosition(threadId, position) {
       const saved = pages.get(threadId);
       if (saved && !retired) pages.set(threadId, { ...saved, position });
+    },
+    withdrawLinked(threadId) {
+      const saved = pages.get(threadId);
+      if (!saved) return;
+      const entries = saved.page.entries.filter(row => !linkedEntry(row, saved.contextSource));
+      pages.set(threadId, { ...saved, opening: undefined, partial: saved.partial || entries.length < saved.page.entries.length, page: { ...saved.page, entries } });
+    },
+    // The rest of what the thread showed. It goes with the page, for whatever reason that goes.
+    keepOpening(threadId, opening) {
+      const saved = pages.get(threadId);
+      if (saved && !retired) saved.opening = opening;
     },
   };
 }
@@ -280,16 +291,15 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     return saved && filings.allowsBrowse(threadId, saved.ticket) ? saved : null;
   }
   function savePage(page, ticket) {
-    // A cached show can restore the thread shell, never a linked message.
-    const kept = contextSource?.chat ? page.entries.filter(row => !linkedEntry(row, contextSource)) : page.entries;
-    const partial = kept.length < page.entries.length;
-    page = { ...page, entries: kept };
+    // Linked messages can change without a new revision of the thread, so the first fresh page replaces them.
+    const partial = !!contextSource?.chat && page.entries.some(row => linkedEntry(row, contextSource));
     if (ownsCache() && contextSource && filings.allowsBrowse(selected, ticket))
       cache.savePage(selected, { page, partial, ticket, contextSource, filingShow, historyRevision, sources });
   }
   function clearExchanges(reason) {
     const oldest = entries.findLast(row => linkedEntry(row, contextSource));
     if (!empty(reason, { gone: row => linkedEntry(row, contextSource) })) return;
+    if (ownsCache()) cache.withdrawLinked(selected);
     historyEpoch++;
     if (oldest) extendRecheck(oldest);
     latestAccepted = 0;
@@ -763,6 +773,8 @@ function createFixtureReadAdapter({ request, requestList, env = globalThis, onCh
     refreshInventory, invalidateDetailFacts, invalidateFiling, clear, clearExchanges, coverNative, snapshot: state,
     hasCachedList: () => !!listSource, hasCachedPage: id => !!cachedPage(id),
     rememberPosition: (id, position) => { if (ownsCache()) cache.rememberPosition(id, position); },
+    keepOpening: (id, opening) => { if (ownsCache()) cache.keepOpening(id, opening); },
+    opening: id => cachedPage(id)?.opening,
     destroy() { finishRecheck(); unsubscribe(); unsubscribeCache(); listEpoch++; selectionEpoch++; } };
 }
 module.exports = { createFixtureReadAdapter, createThreadReadCache, linkedEntry, readDenied, scopeLost, retryPause };

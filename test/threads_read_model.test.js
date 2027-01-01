@@ -188,25 +188,32 @@ test('a late continuation cannot put a corrected Home input back after refresh',
   assert.deepEqual(reader.snapshot().history.map(row => row.subjectId), ['4']);
 });
 
-test('a registered conversation never reopens linked content from a cached page while offline', async t => {
-  let offline = false;
+test('a registered conversation reopens with its linked content while offline, and a refusal withdraws it', async t => {
+  let offline = null;
   const reader = exchangeReader(t, () => {
-    if (offline) throw new Error('offline');
+    if (offline) throw offline;
     return wire.timeline.entries.slice(4);
   });
   await reader.select(wire.show.thread_id);
   assert.equal(reader.snapshot().history.length, 2);
   reader.deselect();
-  offline = true;
+  offline = new Error('offline');
   const reopening = reader.select(wire.show.thread_id);
-  assert.deepEqual(reader.snapshot().history, []);
+  assert.equal(reader.snapshot().history.length, 2);
   await reopening;
+  assert.equal(reader.snapshot().history.length, 2);
+  reader.deselect();
+  offline = Object.assign(new Error('refused'), { code: 'thread_unavailable' });
+  await reader.select(wire.show.thread_id);
   assert.deepEqual(reader.snapshot().history, []);
+  offline = new Error('offline');
+  reader.deselect(); await reader.select(wire.show.thread_id);
+  assert.deepEqual(reader.snapshot().history, [], 'a refused page is not kept');
 });
 
-// Opening a thread again joins its saved page with the fresh first one. A saved page that left out linked
-// turns has gaps, so the fresh page replaces it and the turns come back in their place.
-for (const linked of [false, true]) test(`a saved page ${linked ? 'without its linked turns is replaced' : 'keeps its rows and the facts of the show'} when a shorter one follows`, async t => {
+// Opening a thread again joins its saved page with the fresh first one. Linked turns can be withdrawn without
+// a new revision, so the fresh page replaces a saved one that has them.
+for (const linked of [false, true]) test(`a saved page ${linked ? 'with linked turns is replaced' : 'keeps its rows and the facts of the show'} when a shorter one follows`, async t => {
   const base = wire.timeline.entries[4];
   const rows = Array.from({ length: 30 }, (_, i) => ({ ...base, subject_id: String(30 - i), happened_at: new Date(Date.UTC(2026, 11, 20, 3, 0, 30 - i)).toISOString(),
     ...(linked && i === 20 ? {} : { subject_stream: 'thread:' + wire.show.thread_id }) }));
@@ -225,7 +232,7 @@ for (const linked of [false, true]) test(`a saved page ${linked ? 'without its l
   assert.equal(seen().length, 30);
   first = 12; reader.deselect();
   const opening = reader.select(id);
-  assert.equal(seen().length, linked ? 29 : 30); assert.equal(reader.snapshot().provisional, linked);
+  assert.equal(seen().length, 30); assert.equal(reader.snapshot().provisional, linked);
   await opening;
   assert.equal(reader.snapshot().provisional, false);
   assert.deepEqual(reader.snapshot().context.detailFacts?.linkedOpenQuestionIds, ['q1']);

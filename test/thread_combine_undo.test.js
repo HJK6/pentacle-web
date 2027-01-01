@@ -443,7 +443,7 @@ for (const tap of [false, true]) {
     if (tap) { old.click(); await settle(); } else await page.wait();
     const confirm = page.holdNext(show, A);
     target(); await settle();
-    assert.equal(page.about(A).length, 4);
+    assert.equal(page.about(A).filter(f => f.type === show).length, 4);
     shared.cache.deny(B, shared.filings.begin());
     confirm(); await settle();
     assert.ok(!targetButton(page) && !page.about(B).some(f => f.type === timeline), 'late answer outran denial');

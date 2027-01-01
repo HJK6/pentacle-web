@@ -4,7 +4,7 @@ const { mountThreadOptions, showThreadSubtitle } = require('./thread_options');
 const { mountChatFrame, setChatFullScreen } = require('./chat_frame');
 const { mountHeadActions } = require('./head_actions');
 const { mountReplaceView } = require('./replace_view');
-const { chatFor, threadMarkSvg } = require('./chat');
+const { chatFor, threadMarkSvg, paneFor } = require('./chat');
 const { registeredSendGuard } = require('./thread_chat');
 const { threadDraftKey } = require('./draft_records');
 const { mountNewChatForm } = require('./new_chat');
@@ -369,7 +369,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
     // The working row is on screen only in a visible card whose composer shows.
     workingShown: () => !card.hidden && !composerMount.hidden,
     // After a layout pass: take a saved place that was waiting for final widths.
-    settle() { if (restoredScroll !== null) render(); },
+    settle() { if (restoredScroll !== null || (!card.hidden && mode === 'thread' && paneFor(inner).opened)) render(); },
     writeTerminal(data) { terminal?.term.write(data); }, setConnected,
     leaving: () => !!composer?.leaving?.(),
     focus() { composer?.focus(); }, get id() { return selected; } };

@@ -94,6 +94,7 @@ html[data-theme=cosmic],.sw-cosmic{
 .next-question-heading-link:hover,.next-question-about:hover{color:var(--text)}
 .next-question-heading-link span,.next-question-heading-link strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .next-question-empty,.next-question-heading-title{color:var(--faint);font-size:12.5px}
+[data-waiting]>.chat-inline-questions{display:none}
 .next-question-card{display:flex;flex-direction:column;gap:10px;margin:16px 0 4px;padding:14px;border-radius:16px;background:var(--raised);box-shadow:0 0 0 1px var(--line)}
 .next-question-card.is-attention{background:var(--amber-soft);box-shadow:inset 0 0 0 1.5px var(--amber-line)}
 .next-question-card.is-sent{background:var(--accent-soft);box-shadow:inset 0 0 0 1.5px var(--accent-line)}
