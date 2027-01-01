@@ -2,6 +2,7 @@
 
 const { DESIGN_FRAME_NAME, DESIGN_FRAME_KEYS } = require('../../lib/design_frame.cjs');
 const { arrowGeometry, fitBoard, fitScreen, keepScreenLabel, stepScreen, zoomCamera } = require('./design_board');
+const { loadingRing } = require('./chat_status');
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 let markerNumber = 0;
@@ -77,10 +78,16 @@ function mountDesignCanvas(root, options) {
   const items = new Map((project.manifest?.views || []).map(item => [item.id, item]));
   const screenElements = new Map();
   const pointers = new Map();
+  // Comment mode (`options.annotate`): the current screen shows its recorded picture, not the live frame;
+  // a click on it is a place, as x and y from 0 to 1 of the picture, and pins are drawn on it, but only
+  // once that picture is drawn: never over one still loading or failed (`picture`, `options.onPicture`).
+  const annotate = options.annotate;
+  const annotating = () => !!annotate?.active();
+  let wasAnnotating = false;
 
   let current = options.screenId && byView.has(options.screenId) ? options.screenId : null;
   if (!current && screens.length === 1) current = screens[0].view;
-  let menu = false, moved = false;
+  let menu = false, moved = false, fitted = false;
   let overview = options.overview ?? (!current || screens.length === 1 && !options.screenId);
   let camera = options.camera || { x: 0, y: 0, z: 1 };
   let fitZoom = 1, frame, frameRequest, animation = 0, skipClick = false;
@@ -196,7 +203,9 @@ function mountDesignCanvas(root, options) {
     }
     const restart = prototype ? button(document, title, 'Start over', 'Start over', 'restart') : null;
     if (restart) restart.className = 'design-restart';
-    screenElements.set(node.view, { area, title, payload, item, restart, small: null, full: null });
+    // The screen carries its recorded picture's state: later, loading, ready, failed or missing.
+    area.dataset.picture = designMediaUrl(project, item) ? 'later' : 'missing';
+    screenElements.set(node.view, { view: node.view, area, title, payload, item, restart, small: null, full: null, picture: null });
   }
 
   [...sections, ...nodes.filter(node => node.type !== 'section')].forEach(node => makeNode(node, nodes.indexOf(node)));
@@ -213,9 +222,15 @@ function mountDesignCanvas(root, options) {
     image.alt = ''; image.draggable = false; image.decoding = 'async';
     if (kind === 'full') {
       if (entry.small) entry.small.after(image); else entry.payload.prepend(image);
-      const settle = () => { entry.settled = true; release(); };
-      image.addEventListener('load', settle, { once: true });
-      image.addEventListener('error', settle, { once: true });
+      const settle = state => () => {
+        entry.settled = true;
+        entry.picture = entry.area.dataset.picture = state;
+        release();
+        options.onPicture?.(entry.view);
+      };
+      entry.picture = entry.area.dataset.picture = 'loading';
+      image.addEventListener('load', settle('ready'), { once: true });
+      image.addEventListener('error', settle('failed'), { once: true });
     } else entry.payload.prepend(image);
     image.src = url;
     return entry[kind] = image;
@@ -259,7 +274,7 @@ function mountDesignCanvas(root, options) {
   async function loadFrame() {
     dropFrame();
     const entry = screenElements.get(current);
-    if (!entry?.item?.prototype) { release(); return; }
+    if (!entry?.item?.prototype || annotating()) { release(); return; }
     const request = new window.AbortController();
     frameRequest = request;
     try {
@@ -281,6 +296,49 @@ function mountDesignCanvas(root, options) {
     } finally {
       if (frameRequest === request) { frameRequest = null; release(); }
     }
+  }
+
+  // A screen's full recorded picture: ready, loading, failed, later (not asked for yet) or missing.
+  function picture(view) {
+    const entry = screenElements.get(view);
+    if (!entry) return 'missing';
+    return entry.picture ?? (designMediaUrl(project, entry.item) ? 'later' : 'missing');
+  }
+
+  function retryPicture(view) {
+    const entry = screenElements.get(view);
+    if (entry?.picture !== 'failed') return;
+    entry.full.remove();
+    entry.full = entry.picture = null;
+    entry.settled = false;
+    paintPictures();
+    paintAnnotations();
+  }
+
+  // Pins in Comment mode, on the current screen only; redrawn whenever its comments or selection change.
+  function paintAnnotations() {
+    const on = annotating();
+    root.classList.toggle('is-annotating', on);
+    for (const [id, rendered] of screenElements) {
+      for (const pin of rendered.payload.querySelectorAll('.design-pin, .design-picture-ring')) pin.remove();
+      if (!on || id !== current) continue;
+      if (['later', 'loading'].includes(picture(id))) {
+        const ring = loadingRing(document, 'Picture loading');
+        ring.className = 'design-picture-ring';
+        rendered.payload.append(ring);
+      }
+      if (picture(id) !== 'ready') continue;
+      for (const pin of annotate.pins(id)) {
+        const mark = button(document, rendered.payload, pin.label, pin.text, 'pin', pin.key);
+        mark.className = 'design-pin' + (pin.selected ? ' is-selected' : '');
+        mark.style.left = pin.x * 100 + '%';
+        mark.style.top = pin.y * 100 + '%';
+      }
+    }
+    // Preview brings back the interactive design.
+    if (on) dropFrame();
+    else if (wasAnnotating && current) void loadFrame();
+    wasAnnotating = on;
   }
 
   function paintControls() {
@@ -371,7 +429,8 @@ function mountDesignCanvas(root, options) {
     animation = window.requestAnimationFrame(tick);
   }
 
-  function resize() {
+  // `refit` fits the current screen to the new space again, unless the reader moved or zoomed it.
+  function resize(refit = false) {
     const size = viewSize();
     if (!size.width || !size.height) return;
     const phoneUi = phone();
@@ -383,8 +442,10 @@ function mountDesignCanvas(root, options) {
     if (preserveCamera) paintCamera();
     else if (!positioned || overview) {
       moveCamera(current && !overview ? fitScreen(byView.get(current), size, phone()) : whole, false);
+      fitted = !!current && !overview;
       positioned = true;
-    } else paintCamera();
+    } else if (refit && fitted && current) moveCamera(fitScreen(byView.get(current), size, phoneUi), false);
+    else paintCamera();
   }
 
   function setCurrent(id) {
@@ -393,6 +454,7 @@ function mountDesignCanvas(root, options) {
     menu = false;
     if (changed) void loadFrame();
     paintControls();
+    paintAnnotations();
     onScreenChange?.(current);
   }
 
@@ -401,6 +463,7 @@ function mountDesignCanvas(root, options) {
     if (!screen) return;
     setCurrent(id);
     overview = false;
+    fitted = true;
     moveCamera(fitScreen(screen, viewSize(), phone()));
     viewport.focus({ preventScroll: true });
   }
@@ -412,7 +475,7 @@ function mountDesignCanvas(root, options) {
   }
 
   function zoomAt(factor, anchor = viewCenter()) {
-    overview = false;
+    overview = fitted = false;
     moveCamera(zoomCamera(camera, factor, anchor, fitZoom), false);
   }
 
@@ -426,10 +489,12 @@ function mountDesignCanvas(root, options) {
       case 'ArrowDown':
       case 'ArrowRight':
         if (screens.length < 2) return false;
+        if (annotating() && annotate.blocked()) return true;
         step(1); return true;
       case 'ArrowUp':
       case 'ArrowLeft':
         if (screens.length < 2) return false;
+        if (annotating() && annotate.blocked()) return true;
         step(-1); return true;
       case '0': overviewBoard(); return true;
       case '+':
@@ -452,8 +517,19 @@ function mountDesignCanvas(root, options) {
     }
     const control = event.target.closest?.('[data-action]');
     if (!control || !root.contains(control)) return;
+    // A draft in Comment mode holds the reader where they are; `blocked` brings the composer back.
+    if (annotating() && ['screen', 'previous', 'next', 'outline', 'pin'].includes(control.dataset.action) && annotate.blocked()) return;
     switch (control.dataset.action) {
-      case 'screen': selectScreen(control.dataset.value); break;
+      case 'screen':
+        if (annotating() && control.classList.contains('design-screen-hit') && control.dataset.value === current) {
+          const rect = control.getBoundingClientRect();
+          const along = (at, start, size) => Math.min(1, Math.max(0, size ? (at - start) / size : 0));
+          if (picture(current) === 'ready') annotate.place(current, along(event.clientX, rect.left, rect.width), along(event.clientY, rect.top, rect.height));
+          break;
+        }
+        selectScreen(control.dataset.value);
+        break;
+      case 'pin': annotate?.pick(control.dataset.value); break;
       case 'previous': step(-1); break;
       case 'next': step(1); break;
       case 'outline':
@@ -510,7 +586,7 @@ function mountDesignCanvas(root, options) {
       const [a, b] = pointers.values(), center = midpoint(a, b);
       const target = zoomCamera(gesture.camera, distance(a, b) / gesture.pinchDistance, gesture.pinchStart, fitZoom);
       camera = { ...target, x: target.x + center.x - gesture.pinchStart.x, y: target.y + center.y - gesture.pinchStart.y };
-      overview = false; paintCamera(); return;
+      overview = fitted = false; paintCamera(); return;
     }
     if (pointers.size !== 1 || !gesture.start) return;
     const dx = point.x - gesture.start.x, dy = point.y - gesture.start.y;
@@ -527,6 +603,7 @@ function mountDesignCanvas(root, options) {
       putRect(screenElements.get(screen.view).area, screen);
       layoutArrows(); paintControls();
     } else {
+      fitted = false;
       camera = { ...gesture.camera, x: gesture.camera.x + dx, y: gesture.camera.y + dy };
     }
     paintCamera();
@@ -549,8 +626,9 @@ function mountDesignCanvas(root, options) {
 
   fillOutline(); paintControls(); resize();
   if (current) void loadFrame();
+  paintAnnotations();
   return {
-    handleKey, resize, selectScreen, overviewBoard,
+    handleKey, resize, selectScreen, overviewBoard, picture, retryPicture, annotations: paintAnnotations,
     snapshot: () => ({ camera: { ...camera }, current, overview }),
     focus: () => viewport.focus({ preventScroll: true }),
     destroy() { lifecycle.abort(); stopAnimation(); dropFrame(); root.replaceChildren(); },

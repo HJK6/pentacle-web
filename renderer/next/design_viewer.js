@@ -5,6 +5,7 @@ const { designThumbnailUrl, mountDesignCanvas, pointerIcon } = require('./design
 const { boardScreens, isSectioned, reviewOf, sectionByTitle, sectionDesign, sectionGroups, setDesign } = require('./design_scope');
 const { dashboardHome, drawDashboardTile, drawProjectChoices } = require('./dashboard_home');
 const { loadingRing } = require('./chat_status');
+const { mountCommentMode } = require('./design_comment_mode');
 
 const catalogInterval = 10_000;
 const seenKey = 'pentacle.next.design.seen';
@@ -43,6 +44,8 @@ function createDesignViewer(root, options = {}) {
   let lifetime, request, timer, observer, unsubscribeReviews;
   let catalog, homeData, etag, failed, notice, requestedTarget, active, canvas, answerBar, answerSet, reviewRow = '';
   let pinnedTarget = null, pinnedFailure = '';
+  // Comment mode for the set a review owns, once its comment store is proven (design_comment_mode.js).
+  let commentMode = null, commentKey = '';
   // The review that owns what Design shows: { id, origin: card | tile | address, project_id, design_id, ids }.
   // Only an explicit open makes one (the Questions card, a tile on Home, or an address whose set is exactly one
   // open review); it lasts while Design shows that board, its set or no set, and goes Home, to another board or
@@ -58,6 +61,10 @@ function createDesignViewer(root, options = {}) {
     parent.append(element);
     return element;
   }
+
+  // Every way out of a board with a comment draft asks Comment mode first: it keeps the reader on the draft.
+  const held = () => !!commentMode?.annotate.blocked();
+  const guarded = action => (...args) => { if (!held()) action(...args); };
 
   function control(parent, label, className, content, onClick, icon = false) {
     const element = add(parent, 'button', className);
@@ -103,23 +110,23 @@ function createDesignViewer(root, options = {}) {
   const pick = add(homeBar, 'div', 'design-pick');
   menu.hidden = pick.hidden = true;
   const boardBar = add(bar, 'div', 'design-board-bar');
-  control(boardBar, 'Back', 'design-icon', backIcon, () => back(), true);
+  control(boardBar, 'Back', 'design-icon', backIcon, guarded(() => back()), true);
   // The crumb is the project on a board, "In review" on a set whose review is known, and the board in a section.
-  const breadcrumb = control(boardBar, 'Project', 'design-project-crumb', '', () => {
+  const breadcrumb = control(boardBar, 'Project', 'design-project-crumb', '', guarded(() => {
     const kind = active.scope.kind;
     if (kind === 'section') showSections();
     else goHome(kind === 'set' ? undefined : active.project.id);
-  });
+  }));
   const divider = add(boardBar, 'span', 'design-crumb-divider', '/');
   divider.setAttribute('aria-hidden', 'true');
   const boardTitle = add(boardBar, 'strong', 'design-board-title');
   // A set says how much of its board it is and offers the rest.
   const setCount = add(boardBar, 'span', 'design-set-count');
-  const wholeBoard = control(boardBar, 'Whole board', 'design-whole', 'Whole board', () => openWhole());
+  const wholeBoard = control(boardBar, 'Whole board', 'design-whole', 'Whole board', guarded(() => openWhole()));
   const actions = options.embedded ? null : add(bar, 'div', 'design-card-actions');
   if (actions) {
     if (options.onFullScreen) control(actions, 'Full screen', 'design-icon design-full', fullIcon, options.onFullScreen, true);
-    if (options.onClose) control(actions, 'Close', 'design-icon', closeIcon, options.onClose, true);
+    if (options.onClose) control(actions, 'Close', 'design-icon', closeIcon, guarded(() => options.onClose()), true);
   }
   const home = add(root, 'div', 'design-home');
   const pull = add(home, 'div', 'design-pull');
@@ -134,11 +141,11 @@ function createDesignViewer(root, options = {}) {
   const update = add(board, 'div', 'design-update design-pill');
   update.hidden = true;
   add(update, 'span', '', 'New version');
-  control(update, 'Show new version', '', 'Show', showUpdate);
+  control(update, 'Show new version', '', 'Show', guarded(showUpdate));
   // On the phone layout a set's count and Whole board float at the top of the canvas.
   const setPill = add(board, 'div', 'design-set-pill design-pill');
   const setPillCount = add(setPill, 'span');
-  control(setPill, 'Whole board', '', 'Whole board', () => openWhole());
+  control(setPill, 'Whole board', '', 'Whole board', guarded(() => openWhole()));
   // Under a set whose review is known: its answer, as the Questions card offers it.
   const answer = add(root, 'div', 'design-answer');
   sectionList.hidden = setPill.hidden = answer.hidden = true;
@@ -397,8 +404,15 @@ function createDesignViewer(root, options = {}) {
     boardTitle.textContent = scope === 'set' ? review?.title ?? design.title : scope === 'section' ? active.scope.section.title : design.title;
     const counted = scope === 'set' ? active.shown.nodes.length + ' of ' + count(boardScreens(design).length, 'screen') : '';
     setCount.textContent = setPillCount.textContent = counted;
-    setCount.hidden = wholeBoard.hidden = !counted || phone();
-    setPill.hidden = !counted || !phone();
+    placeCount();
+  }
+
+  // A set's count and Whole board float over the canvas on the phone layout, and in a narrow bar that has
+  // the Preview and Comment switch.
+  function placeCount() {
+    const counted = setCount.textContent, float = phone() || !wide && !!commentMode?.shown();
+    setCount.hidden = wholeBoard.hidden = !counted || float;
+    setPill.hidden = !counted || !float;
   }
 
   // The open review a shown set belongs to, from the owner and the latest open questions each time: a card's or
@@ -496,8 +510,16 @@ function createDesignViewer(root, options = {}) {
       screenId: current,
       camera: previous?.camera,
       overview: previous?.overview,
-      onBack: () => back(),
-      onScreenChange: navigate,
+      onBack: guarded(() => back()),
+      onPicture: () => commentMode?.pictured(),
+      onScreenChange: view => { navigate(view); commentMode?.moved(); },
+      annotate: {
+        active: () => !!commentMode?.active(),
+        blocked: () => !!commentMode?.annotate.blocked(),
+        place: (view, x, y) => commentMode?.annotate.place(view, x, y),
+        pick: key => commentMode?.annotate.pick(key),
+        pins: view => commentMode?.annotate.pins(view) ?? [],
+      },
     });
     paintAnswer();
     // A single-screen board opens with its screen current, but its board
@@ -609,8 +631,12 @@ function createDesignViewer(root, options = {}) {
         openQuestion: () => reviews.openQuestion(id),
         // After the receipt: a set opened from the Questions card closes with its question; any other returns Home.
         done: () => { if (answerSet && active === answerSet && origin !== 'card') goHome(); },
+        comments: () => commentMode?.summary() ?? null,
+        // In Preview, Give feedback is today's typed and spoken box; in Comment it opens the whole design.
+        giveFeedback: () => !!commentMode?.active() && commentMode.openWhole(),
       });
     }
+    paintComments(answerBar ? review : null, set);
     const shown = !!answerBar;
     if (answer.hidden === shown) {
       answer.hidden = !shown;
@@ -620,7 +646,48 @@ function createDesignViewer(root, options = {}) {
     answerBar?.paint();
   }
 
+  // Comment mode belongs to the bar's review on the revision it asked about, and to nothing else.
+  function paintComments(review, set) {
+    const proven = review && set && review.revision_id === set.project.revision_id ? reviews.comments?.(review) : null;
+    const key = proven ? JSON.stringify([review.id, review.revision_id, set.project.id, set.design.id]) : '';
+    if (commentMode && key !== commentKey) dropComments();
+    if (!proven || commentMode) return;
+    commentKey = key;
+    const screens = new Map(review.screens.map(screen => [screen.view_id, screen]));
+    commentMode = mountCommentMode({
+      doc: document, switchHost: boardBar, panelHost: board, handle: proven,
+      below: () => phone() || !wide,
+      // A screen is drawn when the set shows it and its recorded picture did not fail and is not missing.
+      drawable: view => set.shown.nodes.some(node => node.type === 'screen' && node.view === view)
+        && !['failed', 'missing'].includes(canvas?.picture(view)),
+      screenTitle: view => screens.get(view)?.title ?? '',
+      current: () => canvas?.snapshot().current,
+      canvas: () => canvas,
+      // The feedback box and Comment are never open together (question_answer_bar.js leaveWriting).
+      mayComment: () => answerBar?.leaveWriting() ?? true,
+      onChange: () => {
+        canvas?.annotations();
+        answer.classList.toggle('is-drafting', !!commentMode?.summary().drafting);
+        answerBar?.paint();
+        placeCount();
+        canvas?.resize(true);
+      },
+    });
+    commentMode.paint();
+  }
+
+  function dropComments() {
+    commentMode?.destroy();
+    commentMode = null;
+    commentKey = '';
+    answer.classList.remove('is-drafting');
+    placeCount();
+    canvas?.annotations();
+    canvas?.resize(true);
+  }
+
   function dropAnswer() {
+    dropComments();
     answerBar?.destroy();
     answerBar = answerSet = null;
     answer.hidden = true;
@@ -801,7 +868,8 @@ function createDesignViewer(root, options = {}) {
       return;
     }
     if (active) renderMode();
-    canvas?.resize();
+    commentMode?.layout();
+    canvas?.resize(!!commentMode);
   }
 
   function handleKey(event) {
@@ -823,6 +891,8 @@ function createDesignViewer(root, options = {}) {
       return true;
     }
     if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return false;
+    // Escape out of a board waits for a comment draft like every other way out.
+    if (event.key === 'Escape' && held()) return true;
     const snapshot = canvas?.snapshot();
     if (event.key === 'Escape' && pinnedTarget && snapshot?.current && !snapshot.overview && active.scope.kind === 'set' && active.shown.nodes.length === 1) {
       back();

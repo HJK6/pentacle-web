@@ -168,6 +168,7 @@ const SCENARIOS = [
   ['slot-attach-type-resize-kill', slotAttachTypeResizeKill],
   ['installed-client-seam', require('./installed_client_seam_scenario').installedClientSeam],
   ...require('./next_design_scenarios.cjs'),
+  ...require('./next_design_comments_scenario.cjs'),
   ...require('./next_picture_scenarios.cjs'),
   ['next-hosted-dashboards', require('./next_hosted_dashboards_scenario.cjs').nextHostedDashboards],
   ['next-dashboards-design-only', require('./next_dashboards_design_only_scenario.cjs').nextDashboardsDesignOnly],

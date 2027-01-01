@@ -353,6 +353,7 @@ const designViewer = createDesignViewer(designCard, {
     subscribe: listener => questionsControl?.subscribe(() => listener()) ?? (() => {}),
     picture: (blob, title, className) => questionsControl.picture(blob, title, className),
     mountBar: (host, id, handlers) => questionsControl?.mountDesignAnswer(host, id, handlers) ?? null,
+    comments: review => questionsControl?.designComments(review) ?? null,
     openQuestion: id => { setLanesVisible(true, 'questions'); questionsControl?.showQuestion(id); },
   },
 });

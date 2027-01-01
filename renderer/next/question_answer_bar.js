@@ -5,6 +5,7 @@ const { loadingRing } = require('./chat_status');
 const model = require('./question_card_model');
 const voice = require('./question_voice');
 const { mountFeedbackChoice } = require('./question_review');
+const { feedbackText } = require('./design_comments');
 
 // A design review answered where it is read: the bar under its set in Design. It offers what the review's
 // Questions card offers, the approval or feedback typed or spoken, through the card's own send, with the
@@ -12,10 +13,13 @@ const { mountFeedbackChoice } = require('./question_review');
 // for the card's receipt time, then calls `done`. Later stays on the card. What it shows and what it sends are
 // drawn from the latest facts each time, and nothing read earlier is kept: the question as the page now has it
 // (`latest`, the mounted one once it has left the list), its source (`source`) and the board's date in the
-// latest listing (`changedAt`).
+// latest listing (`changedAt`). With Comment mode (`comments`, design_comment_mode.js) the bar shows the
+// comments' status line, swaps the approval for Send feedback with their count once there are any, holds
+// both while a save is in flight, and in Comment mode Give feedback opens the whole design's group
+// (`giveFeedback`); in Preview it is today's box. The box and Comment are never open together.
 const BUSY = { sending: 'Sending answer', checking: 'Checking answer status' };
 
-function mountAnswerBar(api, host, item, { source = () => '', origin = 'address', changedAt, approvalReady = () => true, latest = () => item, openQuestion, done } = {}) {
+function mountAnswerBar(api, host, item, { source = () => '', origin = 'address', changedAt, approvalReady = () => true, latest = () => item, openQuestion, done, comments = () => null, giveFeedback: openWhole } = {}) {
   const { doc } = api;
   // The approval is the question's first option, as the card offers it.
   const approval = () => model.rawOptions(latest().shown)[0];
@@ -33,17 +37,24 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
   const line = make(doc, 'span', 'design-answer-line', who);
   const notSent = make(doc, 'span', 'design-answer-not-sent', who, 'Not sent');
   make(doc, 'span', 'design-answer-space', rest);
-  const giveFeedback = button(rest, 'Give feedback', 'design-answer-button', () => startWriting());
+  const giveFeedback = button(rest, 'Give feedback', 'design-answer-button', () => { if (!openWhole?.()) startWriting(); });
   // The approval is checked against the facts at the click: a board that has changed since the question was
   // asked refuses it, and the bar shows Open question instead; a feedback draft stays as it is.
   const approve = button(rest, '', 'design-answer-button is-primary design-answer-approve', () => {
-    if (!approvalReady() || boardChanged()) { paint(); return; }
+    if (!approvalReady() || boardChanged() || comments()?.saving) { paint(); return; }
     const shown = latest().shown;
     answer('approved', model.optionAnswer(shown, model.rawOptions(shown)[0].value));
   });
   approve.append(icon(doc, 'ok', 14, 2.6));
   const approveLabel = make(doc, 'span', '', approve);
   const reopen = button(rest, 'Open question', 'design-answer-button is-primary design-answer-open', () => openQuestion?.());
+  // Comments are saved as they are made: Send feedback answers with their count, which the daemon checks.
+  const sendComments = button(rest, 'Send feedback', 'design-answer-button is-primary design-answer-send-comments', () => {
+    const notes = comments();
+    if (!notes?.total || notes.saving || notes.drafting) { paint(); return; }
+    answer('feedback', model.feedbackAnswer(latest().shown, { text: feedbackText(notes.total) }));
+  });
+  const sendCount = make(doc, 'span', 'design-answer-send-count', sendComments);
 
   // ---- feedback: the box, the mic, Cancel and Send feedback
   const write = make(doc, 'div', 'design-answer-write', bar);
@@ -180,9 +191,12 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     check.hidden = phase !== 'check_failed';
     notSent.hidden = phase !== 'not_sent';
     const changed = boardChanged();
+    const notes = comments();
+    const counted = notes?.total > 0;
     bar.classList.toggle('is-changed', changed);
     line.replaceChildren();
-    if (changed) line.textContent = 'Board changed';
+    if (notes?.commenting && counted) line.textContent = notes.status;
+    else if (changed) line.textContent = 'Board changed';
     else {
       const label = latest().card?.design?.label ?? item.card.design.label;
       const asker = source();
@@ -192,9 +206,13 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     approveLabel.textContent = approve.title = approval().label;
     receiptTold.textContent = source() ? `${source()} has been told.` : '';
     receiptTold.hidden = !source();
-    approve.hidden = changed;
-    approve.disabled = !approvalReady();
-    reopen.hidden = !changed;
+    approve.hidden = changed || counted;
+    approve.disabled = !approvalReady() || !!notes?.saving;
+    reopen.hidden = !changed || counted;
+    giveFeedback.hidden = !!notes?.commenting && counted;
+    sendComments.hidden = !counted;
+    sendComments.disabled = !!notes?.saving || !!notes?.drafting;
+    sendCount.textContent = counted ? String(notes.total) : '';
     paintChoice();
     const recording = voice.live(rec);
     if (box.value !== (rec?.text ?? '')) box.value = rec?.text ?? '';
@@ -211,6 +229,16 @@ function mountAnswerBar(api, host, item, { source = () => '', origin = 'address'
     paint,
     // Its own answer on its way or its receipt showing: the bar keeps its question until `done`.
     holding: () => !!sent && !finished && !['open', 'not_sent'].includes(state().phase),
+    // Comment mode opens only with the box closed: an empty box closes; one with words or a recording
+    // stays, takes the focus back and holds Comment off.
+    leaveWriting() {
+      if (!writing) return true;
+      const rec = draftOf().feedback;
+      if (rec?.text.trim() || voice.live(rec)) { box.focus?.({ preventScroll: true }); return false; }
+      writing = false;
+      paint();
+      return true;
+    },
     // The bar leaves with its set: a recording it started is cancelled, and the typed words stay in the draft.
     destroy() {
       api.recordings.end(recording);

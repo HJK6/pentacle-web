@@ -11,6 +11,7 @@ const { createQuestionPictures } = require('./question_pictures');
 const { mountTypedForm } = require('./question_typed');
 const { createQuestionReports } = require('./question_reports');
 const { createQuestionRecordings } = require('./question_voice');
+const { createDesignComments } = require('./design_comment_store');
 const { mountAnswerBar } = require('./question_answer_bar');
 const { createQuestionPlans } = require('./question_plans');
 const { mountPlanReader } = require('./question_plan_reader');
@@ -1055,6 +1056,9 @@ function createQuestions(options = {}) {
     authorName: id => text(asArray(data.sessions).find(s => s?.stream_id === id)?.display_name) || id,
     onChange: () => { for (const id of reportCards.keys()) syncForms(id); } });
 
+  // The comment store of each design review, for Comment mode in Design.
+  const designComments = createDesignComments({ cc });
+
   // The report pane's head: where the question comes from and the report's age.
   function reportTitle(item, info) {
     const placement = item.placement || {};
@@ -1136,7 +1140,7 @@ function createQuestions(options = {}) {
     forms.add(form);
     formsById.set(id, forms);
     return {
-      id, paint: bar.paint, holding: bar.holding,
+      id, paint: bar.paint, holding: bar.holding, leaveWriting: bar.leaveWriting,
       destroy() {
         const held = formsById.get(id);
         held?.delete(form);
@@ -1927,6 +1931,7 @@ function createQuestions(options = {}) {
   // A renewed connection proves every shown plan again.
   function assetFrame(frame) {
     reports.frame(frame);
+    designComments.frame(frame);
     if (frame?.type !== '__reconnect') return;
     plans.expire();
     for (const forms of [...formsById.values()]) {
@@ -1938,7 +1943,7 @@ function createQuestions(options = {}) {
 
   return {
     update, getSnapshot, mountList, mountCards, selectContextQuestion, mountCard, mountYouSaid, openCard, leaveCard, leavePlan, showQuestion, retryForQuestion, subscribe, dispose,
-    designReviews, mountDesignAnswer, picture: (blob, title, className) => pictures.frame(blob, title, className),
+    designReviews, mountDesignAnswer, designComments: review => designComments.for(review), picture: (blob, title, className) => pictures.frame(blob, title, className),
     assetFrame, reportClosed, captureFocus: captureEditableFocus, restoreFocus: restoreEditableFocus,
   };
 }
