@@ -891,6 +891,7 @@ function mountComposer({
     recording: () => ['idle', 'cancelling'].includes(voicePhase) ? '' : ['starting', 'recording'].includes(voicePhase) ? 'running' : 'stopped',
     cancelRecording,
     leaving,
+    picture: () => composerPicture(host),
     async dispose() {
       if (disposed) return;
       unwatch(); unwatchDocuments?.(); unwatchAccount?.();
@@ -928,6 +929,15 @@ function releaseCaptureOwner(owner) {
   owner.release = null;
 }
 
+// A still copy of the message box: nothing in it can be used, found or read aloud.
+function composerPicture(host) {
+  const copy = host.cloneNode(true), fields = [...host.querySelectorAll('textarea')];
+  copy.inert = true; copy.setAttribute('inert', ''); copy.setAttribute('aria-hidden', 'true');
+  for (const [index, field] of [...copy.querySelectorAll('textarea')].entries()) { field.value = fields[index].value; field.tabIndex = -1; }
+  for (const node of [copy, ...copy.querySelectorAll('*')]) for (const { name } of [...node.attributes])
+    if (name === 'id' || name.startsWith('data-')) node.removeAttribute(name);
+  return copy;
+}
 module.exports = {
   mountComposer,
   claimCapture,

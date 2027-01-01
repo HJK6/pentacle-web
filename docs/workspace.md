@@ -241,6 +241,14 @@ daemon's restart grace hid the disconnect. A complete read with no events shows
 messages…** or **Reconnecting…**; when the retries are spent it offers
 **Retry**.
 
+A thread opened again on the same connection shows at once what it showed when
+you left it: messages, linked messages, objective and decision lines, questions
+and the message box. All reads start together and replace only what changed. What
+is kept lives in the page, next to the saved messages, and goes with them when
+access ends. A thread opened for the first time shows these parts in one step.
+If one of them is late, the messages appear after 600 milliseconds and the end
+stays in view when the rest arrives.
+
 The visible thread list refreshes on a change notice, when you return
 to the list and when Web reconnects. Web also checks once a minute for
 missed changes. With an older service, it checks every five seconds.

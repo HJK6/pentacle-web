@@ -11,8 +11,16 @@ function createThreadSummarySession({ request, nextId, onChange, isCurrent }) {
     moreEvents: pages.events.loaded && pages.events.cursor !== null, moreDecisions: pages.decisions.loaded && pages.decisions.cursor !== null,
     eventsLoaded: pages.events.loaded, decisionsLoaded: pages.decisions.loaded,
     loading: !!pages.events.pending, loadingDecisions: !!pages.decisions.pending });
-  function clear(id = null) {
-    epoch++; threadId = id; current = freshness = null; currentOrder = requestOrder; pages = feeds(); onChange(snapshot());
+  // `kept` is what this thread showed when it was left. The next read replaces it.
+  function clear(id = null, kept = null) {
+    epoch++; threadId = id; current = kept?.current ?? null; freshness = kept?.freshness ?? null; currentOrder = requestOrder;
+    pages = feeds();
+    if (kept) for (const key of Object.keys(pages)) Object.assign(pages[key], kept.pages[key]);
+    onChange(snapshot());
+  }
+  function keep() {
+    const page = ({ rows, cursor, loaded, error }) => ({ rows, cursor, loaded, error });
+    return { current, freshness, pages: { events: page(pages.events), decisions: page(pages.decisions) } };
   }
   function load({ decisions = false, more = false } = {}) {
     if (!threadId || !isCurrent(threadId)) return Promise.resolve();
@@ -52,6 +60,6 @@ function createThreadSummarySession({ request, nextId, onChange, isCurrent }) {
     });
     feed.pending = pending; feed.morePending = more; onChange(snapshot()); return pending;
   }
-  return { clear, load, snapshot };
+  return { clear, load, snapshot, keep };
 }
 module.exports = { createThreadSummarySession };

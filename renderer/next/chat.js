@@ -395,13 +395,14 @@ function mountChat(host, conversation = {}) {
       Object.assign(questionContext, context); questionKey = key;
       questionUnmount.update(questionContext); return;
     }
-    const pinned = context.review && scroller && atLatest(scroller) && !selecting(host);
+    const pinned = scroller && atLatest(scroller) && !selecting(host);
     clearQuestions();
     questionController = controller; questionContext = { ...context, level: 'thread' }; questionKey = key;
     questionContext.threadScope = { active: true, context: questionContext };
     questionHost = doc.createElement('div');
     questionHost.className = 'chat-inline-questions';
     host.after(questionHost);
+    paneFor(host).follow?.(questionHost);
     questionUnmount = mountThreadDecision(questionHost, controller, questionContext);
     if (pinned) moveTo(scroller, paneFor(host), scroller.scrollHeight);
   }
@@ -647,7 +648,11 @@ function createChatWindow({ source, actions, extras, env }) {
     if (!id || source.layingOut() || pane.waiting) return false;
     const opened = pane.opened;
     pane.opened = false;
-    if (place === null) return false;
+    if (place === null) {
+      // Painted before its card was on the page, so there was no end to go to yet.
+      if (opened && pane.pinned) moveTo(scroller, pane, scroller.scrollHeight);
+      return false;
+    }
     if (opened || !pane.pinned) {
       moveTo(scroller, pane, restoreTranscriptPlace(element, place));
       pane.pinned = atLatest(scroller);
@@ -740,10 +745,13 @@ function createChatWindow({ source, actions, extras, env }) {
     detail = withHomeExchanges(detail, bound?.exchanges);
     const chat = chatFor(element);
     const transcript = chat.markup({ source: { detail }, extras: { renderOptions: { streamId: id, threadId: bound?.id, resolvedQuestions: extras.resolvedQuestions?.(detail?.transcriptItems, id), secretViewQuestions: extras.secretViewQuestions?.() || [], allowQueuedSendNow: true, allowFailedDiscard: true, ...(context.home && { assistantThreadLabels: extras.assistantLabels?.() }) } } });
-    const status = historyReads.status(id);
+    const opening = !!bound?.opening;
+    const status = opening ? { message: 'Loading messages', retry: false } : historyReads.status(id);
     pane.waiting = !!status.message;
+    // Questions come with the messages they follow.
+    scroller.toggleAttribute('data-waiting', !!bound && pane.waiting && !status.retry);
     const note = historyNote(id, detail, status, bound);
-    const html = note + (transcript || (note ? '' : '<div class="empty">No messages yet.</div>'));
+    const html = note + ((opening ? '' : transcript) || (note ? '' : '<div class="empty">No messages yet.</div>'));
     const targets = context.home ? extras.laneTargets() : [];
     const linkVersion = JSON.stringify(targets);
     if (element.dataset.rendered === html && element.dataset.linkVersion === linkVersion) {
@@ -905,6 +913,11 @@ function createChatWindow({ source, actions, extras, env }) {
     });
     observer?.observe(transcript);
     observer?.observe(scroller);
+    // A question below the messages moves the end, also when its card grows later.
+    pane.follow = questions => {
+      observer?.observe(questions);
+      for (const type of ['pointerdown', 'keydown', 'input']) questions.addEventListener(type, () => { pane.touched = Date.now(); }, { capture: true, passive: true });
+    };
     transcript.addEventListener('click', event => {
       if (event.target.closest('summary, [data-summary-flip]')) pane.touched = Date.now();
     });

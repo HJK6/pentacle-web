@@ -283,7 +283,7 @@ const chatWindow = createChatWindow({
       const model = bound && threadContext.summaryModel, actions = bound && threadContext.summaryActions;
       const linked = model?.homeStream && listCurrent && model.homeStream === assistantSession()?.stream_id;
       return { home: element === assistantInner,
-        thread: bound ? { id: threadContext.id, receipts: threadContext.receipts, summary: model?.summary, hue: model?.hue,
+        thread: bound ? { id: threadContext.id, opening: !!model?.opening, receipts: threadContext.receipts, summary: model?.summary, hue: model?.hue,
           ...(linked && { exchanges: model.exchanges, exchangeVersion: threadContext.exchangeVersion,
             hasOlder: model.hasOlder, retryHistory: model.retryHistory, loadingOlder: model.timelineLoading,
             coverNative: actions.coverNative, onOlder: actions.onOlder }) } : null };
@@ -562,11 +562,17 @@ const threadDrafts = {
     const claim = drafts.get(threadDraftKey(id))?.claim;
     return claim?.held ? claim.settled() : null;
   },
+  // The words this page still holds for a thread that opens again.
+  resume(namespace, id, save) {
+    drafts.name(namespace);
+    const draft = drafts.get(threadDraftKey(id));
+    return draft?.pictures && draft.claim ? Object.assign(draft, { save }) : null;
+  },
   open(namespace, id, kept) {
     drafts.name(namespace);
-    const draft = draftRecord(drafts, threadDraftKey(id), window), { text, incoming, ...rest } = kept;
+    const draft = draftRecord(drafts, threadDraftKey(id), window), { text, incoming, typed, ...rest } = kept;
     // The stored draft still includes the pending send. Add only the words from the other boxes.
-    const edit = draft.claim.held ? [draft.text, ...incoming].filter(Boolean).join('\n') : text;
+    const edit = draft.claim.held || typed ? [draft.text, ...incoming].filter(Boolean).join('\n') : text;
     if (draft.text !== edit) { draft.text = edit; draft.version++; }
     return Object.assign(draft, rest);
   },
@@ -611,13 +617,16 @@ function updateThreadSummary(control, id, model, actions) {
     || prior?.retryHistory !== model.retryHistory || prior?.timelineLoading !== model.timelineLoading);
   if (JSON.stringify(prior?.exchanges) !== JSON.stringify(model.exchanges))
     threadContext.exchangeVersion = model.exchanges?.length ? {} : undefined;
+  const opened = !!prior?.opening && !model.opening;
   threadContext.summaryModel = model;
   threadContext.summaryActions = actions;
   const seat = threadSeat(), stream = threadStream();
   if (seat && stream && cards[seat].id === stream) {
     const card = cards[seat]; card.updateThreadSummary(model, actions);
-    if (pagingChanged) paintRows(card.transcript, stream);
+    if (pagingChanged && !opened) paintRows(card.transcript, stream);
     chatFor(card.transcript).setQuestions(questionsControl, { threadId: id, questions: model.questions, review: model.review, verify: actions.verifyQuestion });
+    // Everything of a first opening is there now: messages, lines and questions in one paint, at the reader's place.
+    if (opened) card.render();
     chatWindow.updateNativeSummary(card.transcript, stream, model.summary, model.hue);
     if (currentPicture?.exchange === threadContext && ![...card.transcript.querySelectorAll(pictures.selector)]
       .some(button => pictures.pictureFrom(card.transcript, button).id === currentPicture.id)) closeDashboard();

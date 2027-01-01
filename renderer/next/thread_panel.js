@@ -46,6 +46,8 @@ function quietRecap(show) {
     sourceTime: recap.sources.at(-1).happened_at };
 }
 
+// A thread that opens with nothing to show waits this long after its messages for the rest, then shows what it has.
+const OPENING_WAIT_MS = 600;
 // All IO is scoped to the authenticated host. Losing scope tears down the panel.
 const isFinishedThread = show => show?.state === 'finished' && show.merged_into === null;
 function questionIds(show) {
@@ -83,6 +85,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   let actionEpoch = 0, summaryGeneration = 0, questionPending = null;
   let summaryBinding = null, reviewNotice = null;
   let recapBinding = null, recapShow = null;
+  // What a first opening still waits for, and the reads that started with it.
+  let filling = null, questionsRead = false, early = null;
   const selectedAuthorized = id => {
     const selected = boundary.current();
     const connection = cc.webConnectionState?.();
@@ -95,17 +99,66 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   const summarySession = createThreadSummarySession({
     request: async payload => {
       try {
-        const reply = await cc.threadSummary(namespace, payload.thread_id, payload.request_id, payload.before ?? null, payload.decisions === true);
+        const first = early?.summary?.requestId === payload.request_id && await early.summary.reply;
+        const reply = first || await cc.threadSummary(namespace, payload.thread_id, payload.request_id, payload.before ?? null, payload.decisions === true);
         assertConnection(); return reply;
       } catch (error) { await checkScope(); throw error; }
-    }, nextId: () => env.crypto.randomUUID(), isCurrent: selectedAuthorized,
+    }, isCurrent: selectedAuthorized,
+    nextId() {
+      if (!early?.summary || early.summary.used) return env.crypto.randomUUID();
+      early.summary.used = true; return early.summary.requestId;
+    },
     onChange: () => publishSummary(),
   });
-  function clearSummary(id = null) {
-    recapBinding = recapShow = null;
+  function clearSummary(id = null, kept = null) {
+    recapBinding = recapShow = null; questionsRead = false;
     questionRows = []; questionShow = null; questionReadKey = null; questionEpoch++; questionPending = null; summaryBinding = null;
     catalog = null; catalogEpoch++; hiddenDesigns.clear(); actionEpoch++; summaryGeneration++;
-    summarySession.clear(id);
+    summarySession.clear(id, kept);
+  }
+  // The first reads go out together with the thread's details. Each one is authorized by itself.
+  function readEarly(id) {
+    const requestId = env.crypto.randomUUID(), quiet = read => Promise.resolve().then(read).catch(() => null);
+    early = { id, summary: typeof cc.threadSummary === 'function' && { requestId, used: false, reply: quiet(() => cc.threadSummary(namespace, id, requestId, null, false)) },
+      prompts: typeof cc.promptList === 'function' && quiet(() => cc.promptList({ open: true })) };
+  }
+  function endFilling() {
+    if (filling?.timer != null) env.clearTimeout(filling.timer);
+    filling = null;
+  }
+  // Lines, linked messages and questions come in between and below the messages, so a first opening shows them together.
+  function isFilling(state) {
+    if (!filling) return false;
+    const shown = summarySession.snapshot(), base = native ? !!returnChat : state.started;
+    if (filling.id !== state.selected || state.denied || state.historyHidden || state.error || state.stale || pendingAnchor || sends.size || change
+      || filling.late || (base && state.started && (native || filling.composed) && (shown.eventsLoaded || shown.error)
+        && (questionsRead || !questionIds(questionShow).length))) { endFilling(); return false; }
+    if (base && filling.timer == null) {
+      const waiting = filling;
+      filling.timer = env.setTimeout(() => { waiting.late = true; if (filling === waiting && session && !disposed) refresh(session.snapshot()); }, OPENING_WAIT_MS);
+    }
+    return true;
+  }
+  // What the thread shows now, for the next time it opens. It is kept with its saved page and goes with it.
+  function keepOpening(state) {
+    if (filling || !freshShow || addressedRoute || change || state.denied || state.historyHidden || (native && !returnChat)
+      || !state.selected || !selectedAuthorized(state.selected) || !summarySession.snapshot().eventsLoaded) return;
+    session.keepOpening(state.selected, { show: lastShow, chat: native ? returnChat : null, recap: recapShow === questionShow && !!recapShow,
+      summary: summarySession.keep(), questionRows, catalog, composer: session.opening(state.selected)?.composer });
+  }
+  // The thread stands as it was left, and every read starts at once. Nothing can be sent before the fresh details
+  // confirm who leads it: a message reads them again, and the thread's own box waits for them.
+  function restoreOpening(id, kept) {
+    lastShow = questionShow = kept.show; routeShow = decodeThreadShow(kept.show, id);
+    filingBinding = filingBindingKey(routeShow);
+    if (kept.recap) { recapBinding = filingBinding; recapShow = kept.show; }
+    questionRows = kept.questionRows; catalog = kept.catalog; questionsRead = true;
+  }
+  function restoreChat(id, kept) {
+    chatDraft = threadDrafts?.resume?.(namespace, id, draftSaver(id)) || null;
+    if (!chatDraft) return;
+    native = selectionLocked = true; returnChat = kept.chat;
+    onBinding?.(id, kept.chat, kept.show.promise_receipts);
   }
   function summaryModel(state) {
     const overview = state.list.find(row => row.id === state.selected);
@@ -122,7 +175,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       : recap ? { recap } : undefined;
     const designs = acceptedDesigns(state.history, catalog).filter(candidate => !hiddenDesigns.has(JSON.stringify([candidate.questionId, candidate.revisionId])));
     const mark = overview?.mark ?? (state.selected && selectedAuthorized(state.selected) ? threadMarks([state.selected]).get(state.selected) : undefined);
-    const exchanges = native && lastShow?.chat && state.latestAccepted && !state.denied && !state.error
+    const held = isFilling(state);
+    const exchanges = native && lastShow?.chat && (state.latestAccepted || state.provisional) && !state.denied && !state.error
       ? state.history.filter(row => linkedEntry(row, lastShow) && row.fullText && !row.sourceMissing
         && (row.kind === 'input' || row.kind === 'reply')) : [];
     // Rebuild from this selection on every refresh. Status needs only the exact keys of previews.
@@ -130,14 +184,14 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       .map(row => JSON.stringify([row.happenedAt, row.subjectId, row.subjectKind, row.subjectStream])));
     // The bound Chat opens its own messages from the native transcript, whatever the ledger holds.
     const chatStream = native && lastShow?.chat ? lastShow.chat.stream_id : null;
-    return { generation: summaryGeneration, manage: manageModel(state), replace: replaceModel(state), review, designs, mark, hue: state.context?.hue ?? overview?.hue, summary: summarySession.snapshot(), eventHistory: state.history.filter(row => row.kind === 'event'),
+    return { generation: summaryGeneration, opening: held, manage: manageModel(state), replace: replaceModel(state), review: held ? undefined : review, designs, mark, hue: state.context?.hue ?? overview?.hue, summary: summarySession.snapshot(), eventHistory: state.history.filter(row => row.kind === 'event'),
       hasOlder: state.hasOlder, retryHistory: state.retryHistory,
       isCompactSource: source => compactSources.has(JSON.stringify(sourceKey(source))),
       isChatSource: source => chatStream !== null && source.subject_stream === chatStream,
       ...(native && { exchanges, homeStream: lastShow?.stream_id }),
       timelineStarted: state.started, timelineComplete: state.timelineComplete, timelineLoading: state.loading, timelineError: !!state.error || (state.stale && !state.started),
       waiting: overview?.waiting === true || ids.length > 0,
-      questions: questionRows.filter(row => (!state.historyHidden || row.origin_thread_id === state.selected)
+      questions: held ? [] : questionRows.filter(row => (!state.historyHidden || row.origin_thread_id === state.selected)
         && ids.includes(row.question_id) && questionRows.filter(q => q.question_id === row.question_id).length === 1)
         .map(row => ({ id: row.question_id, title: row.envelope?.title || row.title, notificationId: row.notification_id, revisionId: questionRevision(row), threadState: questionShow.state })),
       title: shownTitle(state), lane: state.context?.lane, threadState: state.context?.threadState };
@@ -157,7 +211,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   }
   function publishSummary() {
     if (!session || !view || disposed) return;
-    const state = session.snapshot(), model = summaryModel(state);
+    const state = session.snapshot();
+    // The last part of a first opening brings the messages with it.
+    if (filling && !isFilling(state)) { refresh(state); return; }
+    const model = summaryModel(state);
+    keepOpening(state);
     view.updateSummary?.(model);
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, model, summaryActions);
     else if (state.selected) onSummary?.(state.selected, {}, summaryActions);
@@ -189,7 +247,13 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     const id = boundary.current().threadId, ticket = ++questionEpoch;
     if (!selectedAuthorized(id)) return;
     try {
-      const [shown, reply] = await Promise.all([refreshShow ? session.readShow(id, true) : questionShow || lastShow, cc.promptList({ open: true })]); await checkScope();
+      const first = early?.id === id && early.prompts;
+      if (early) early.prompts = null;
+      const [shown, listed] = await Promise.all([refreshShow ? session.readShow(id, true) : questionShow || lastShow, first || cc.promptList({ open: true })]);
+      // A question newer than the early list needs the list of now.
+      const reply = first && questionIds(shown).some(qid => !listed?.questions?.some(q => q?.question_id === qid)) ? await cc.promptList({ open: true }) : listed;
+      // The questions are read while the account is checked, and count only once it is confirmed.
+      const scoped = checkScope(); scoped.catch(() => {});
       if (ticket !== questionEpoch || !selectedAuthorized(id)) return;
       questionReadKey = questionMembership(shown);
       const candidates = reply?.type === 'prompt.list.ok' && Array.isArray(reply.questions) ? reply.questions.filter(q => q?.state === 'open'
@@ -202,13 +266,13 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           return exactThreadQuestion(exact, requestId, id, candidate);
         } catch (_) { return null; }
       }));
-      await checkScope();
+      await scoped; await checkScope();
       if (ticket === questionEpoch && selectedAuthorized(id) && questionMembership(shown) === questionMembership(questionShow)) {
         questionRows = verified.filter(Boolean);
         session.rememberSources();
       }
     } catch (_) { if (ticket === questionEpoch) questionRows = []; }
-    if (ticket === questionEpoch) publishSummary();
+    if (ticket === questionEpoch) { questionsRead = true; publishSummary(); }
   }
   async function checkTapAccess(id, valid) {
     if (!valid()) return false;
@@ -423,7 +487,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     });
   }
   function stopRefresh() {
-    refreshEpoch++; browseDirty = false; browsing = false;
+    refreshEpoch++; browseDirty = false; browsing = false; endFilling(); early = null;
     if (refreshTimer != null) env.clearTimeout(refreshTimer);
     refreshTimer = null; combinedSource = null; combinedTarget = null; combinedLink = null;
   }
@@ -664,7 +728,13 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     } catch (_) { /* The words stay in the row. */ } finally { returning = false; }
   }
   const unwatchUnsent = threadDrafts?.watch?.(() => { void returnUnsent(); });
+  const draftSaver = id => function save() {
+    const { version } = this;
+    return draftQueue.save(threadDraftKey(id), this.claim.words(this.text), undefined, this.pictures.items.flatMap(item => item.saved || []), () => version !== this.version, this.pictures.missing())
+      .catch(() => { /* The queue keeps the words for this page. */ });
+  };
   async function gatherDraft(id, face, lead) {
+    const open = chatDraft, version = open?.version;
     const key = threadDraftKey(id), [to, from] = face === 'thread' ? [id, key] : [key, id];
     const [kept, rest] = await Promise.all([to, from].map(place => draftQueue.load(place, draftOutbox)));
     const pictures = pagePictures(env, namespace, to), left = pagePictures(env, namespace, from);
@@ -693,11 +763,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     }
     if (face === 'thread') return;
     pictures.restore(images); pictures.leaveOut(kept.missing);
-    chatDraft = threadDrafts.open(namespace, id, { text, incoming, pictures, returnedText: createReturnedText(), save() {
-      const { version } = this;
-      return draftQueue.save(key, this.claim.words(this.text), undefined, pictures.items.flatMap(item => item.saved || []), () => version !== this.version, pictures.missing())
-        .catch(() => { /* The queue keeps the words for this page. */ });
-    } });
+    // The box was open meanwhile: words typed in it since are newer than the stored ones.
+    const typed = !!open && open.version !== version;
+    chatDraft = threadDrafts.open(namespace, id, { text, incoming, typed, pictures, returnedText: createReturnedText(), save: draftSaver(id) });
+    if (open) pictures.say();
+    if (typed) void chatDraft.save();
   }
   // A message that left the agent's chat was refused after the thread opened: its words go on in the open box.
   async function bringBack(id, composer) {
@@ -711,6 +781,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   const chat = createThreadChat({ namespace, store: scopedStore, cc });
   let native = false, change = null;
   let pendingAnchor = null, replacing = null;
+  // The show in use was read in this opening. Before that it is the one the thread was left with.
+  let freshShow = false;
   const currentChange = () => change && leadChange(boundary.current().threadId, change);
   async function startChat(choice) {
     try {
@@ -776,7 +848,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
           if (filingTicket >= filingBindingTicket) {
             if (filingBinding !== null && signature !== filingBinding) {
               if (native) session.clearExchanges('withdrawn');
-              session.invalidateFiling(payload.thread_id); clearSummary(payload.thread_id);
+              session.invalidateFiling(payload.thread_id); session.keepOpening(payload.thread_id); clearSummary(payload.thread_id);
             }
             filingBinding = signature; filingBindingTicket = filingTicket;
             const previousQuestions = questionMembership(questionShow);
@@ -844,7 +916,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
             const route = replyRoute(decoded, payload.thread_id);
             if (JSON.stringify(route) !== JSON.stringify(addressedRoute)) selectionLocked = true;
           }
-          lastShow = result;
+          lastShow = result; freshShow = true;
           if (switchRoute) activeComposer?.reveal();
           if (!change) native ||= binding.native || !!binding.change;
           if (native) {
@@ -915,6 +987,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       if (position?.key || position?.pinned) pendingAnchor = { id: replacing, position };
     }
     replacing = state.provisional ? state.selected : null;
+    // A first opening that ends now brings its rows, whatever asked for this.
+    const wasFilling = !!filling, held = isFilling(state);
+    if (wasFilling && !held) filingOnly = false;
     if (state.denied || state.historyHidden || native) pendingAnchor = null;
     let switchPosition = null;
     const anchor = pendingAnchor;
@@ -940,6 +1015,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     if (state.selected && selectedAuthorized(state.selected) && summaryBinding !== filingBinding) {
       summaryBinding = filingBinding; void summarySession.load(); void refreshQuestions(); void refreshCatalog();
     }
+    keepOpening(state);
     const rows = state.list.slice();
     // Only the detail face can use this placeholder. It never enters the
     // browser, destination list or outbox, and show still owns authority.
@@ -955,9 +1031,9 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         ? modelAndEffort(replaceView?.agent?.(shownLead(lastShow))) : '',
       ...summaryModel(state), hue: markHue, combined,
       title: combined ? 'Combined into ' + combined.title : shownTitle(state) || (state.error ? 'Thread unavailable' : row.title),
-      history: native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
+      history: held ? [] : native ? state.history.filter(row => !linkedEntry(row, lastShow)) : state.history,
       sends, waitingFor: replace.waitingFor(state.selected), latestAccepted: state.latestAccepted,
-      historyError: !!state.error && !combined, historyWaiting: !state.started && !state.error && !state.denied,
+      historyError: !!state.error && !combined, historyWaiting: held || (!state.started && !state.error && !state.denied),
       historyRevoked: state.denied, switchPosition, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
     }), { filingOnly, waiting: state.listWaiting, denied: state.listDenied });
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
@@ -986,18 +1062,23 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   function mountComposer(hostNode, thread, _drafts, conversation) {
     let closed = false, composer = null;
     const threadId = thread.id, ready = selectedReady;
+    // The box of a thread left a moment ago stands at once, as a picture. The real one takes its place when it can take words.
+    const picture = !addressedRoute && !session.opening(threadId)?.chat && session.opening(threadId)?.composer || null;
+    if (picture) { hostNode.before(picture); hostNode.hidden = true; }
+    const swap = () => { picture?.remove(); if (!closed) hostNode.hidden = false; };
     const refreshHistory = () => { void session.refreshLatest(); };
     let started = false;
     const activate = async () => {
       if (started) return;
       if (closed || disposed || boundary.current().threadId !== threadId) return;
       if (native || (addressedRoute && (selectionLocked || !lastShow))) {
+        picture?.remove();
         if (addressedRoute) hostNode.textContent = 'Thread unavailable';
         else hostNode.hidden = true;
         return;
       }
       started = true;
-      hostNode.hidden = false;
+      if (!picture) hostNode.hidden = false;
       const readCurrent = boundary.captureRead();
       const confirmationReads = new Map();
       const latestRead = () => session.snapshot().latestRequested;
@@ -1066,9 +1147,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       else {
         composer = { async dispose() { actions.invalidate(); await mounted.dispose(); },
           async refreshStatuses() { await mounted.refreshStatuses(); },
-          setPlaceholder: mounted.setPlaceholder, recording: mounted.recording, cancelRecording: mounted.cancelRecording, leaving: mounted.leaving,
+          setPlaceholder: mounted.setPlaceholder, picture: mounted.picture, recording: mounted.recording, cancelRecording: mounted.cancelRecording, leaving: mounted.leaving,
           historyRendered(node) { mounted.historyRendered(node, session.snapshot().latestAccepted); } };
+        swap();
         ledgerBox = { id: threadId, bring: mounted.bring };
+        if (filling?.id === threadId) { filling.composed = true; if (!isFilling(session.snapshot())) refresh(session.snapshot()); }
         void returnUnsent();
         void onItsWay?.then(() => bringBack(threadId, mounted)).catch(() => { /* The words stay where they were written. */ });
         if (host.ownerDocument.activeElement === host.ownerDocument.body && !host.closest('[hidden]'))
@@ -1076,10 +1159,12 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       }
     };
     const reveal = () => void ready.then(activate).catch(() => {
-      if (!closed && !disposed) hostNode.textContent = 'Thread draft unavailable.';
+      if (closed || disposed) return;
+      swap(); hostNode.textContent = 'Thread draft unavailable.';
+      if (filling?.id === threadId) { filling.composed = true; if (!isFilling(session.snapshot())) refresh(session.snapshot()); }
     });
     reveal();
-    const control = { reveal, async dispose() { closed = true; if (activeComposer === control) { activeComposer = null; ledgerBox = null; } await composer?.dispose(); },
+    const control = { reveal, picture() { return composer ? composer.picture() : picture; }, async dispose() { closed = true; picture?.remove(); if (activeComposer === control) { activeComposer = null; ledgerBox = null; } await composer?.dispose(); },
       async refreshStatuses() { await composer?.refreshStatuses?.(); },
       setPlaceholder(value) { composer?.setPlaceholder?.(value); },
       recording() { return composer?.recording?.(); },
@@ -1096,15 +1181,21 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       selectionLead = null; selectionRecord = false; selectionObserved = false; selectionLocked = false; preparationTail = Promise.resolve();
       factsShowEpoch++; factsAcceptedShow = null;
       filingBinding = null; filingBindingTicket = ++filingShowEpoch;
-      boundary.select(id); lastShow = null; clearSummary(id);
+      const kept = id && !addressedRoute ? session.opening(id) : null;
+      boundary.select(id); lastShow = null; freshShow = false; clearSummary(id, kept?.summary);
       finishedId = null; closedOnce = false;
       routeShow = null; placedFace = null; onItsWay = null; ledgerBox = null; returnChat = null;
       if (!id) { session.deselect(); selectedReady = Promise.resolve(); listChanged(); return; }
       const epoch = refreshEpoch;
       const cached = session.hasCachedPage(id);
+      if (kept) restoreOpening(id, kept);
+      else if (!addressedRoute) { if (!cached) filling = { id, timer: null, late: false, composed: false }; readEarly(id); }
       let showReady;
       if (cached) selectedReady = new Promise(resolve => { showReady = resolve; });
-      const complete = Promise.resolve().then(() => session.select(id, showReady)).finally(() => {
+      const complete = Promise.resolve().then(() => {
+        if (kept?.chat && epoch === refreshEpoch && boundary.current().threadId === id) restoreChat(id, kept);
+        return session.select(id, showReady);
+      }).finally(() => {
         showReady?.(); scheduleRefresh(id, epoch);
       });
       if (!cached) selectedReady = complete;
@@ -1144,11 +1235,15 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
         markers.showHistory(node, 'thread', boundary.current().threadId, entries);
       } },
     },
-    onHistoryPosition: (id, position) => session.rememberPosition(id, position),
+    onHistoryPosition(id, position) {
+      session.rememberPosition(id, position);
+      const kept = session.opening(id);
+      if (kept) session.keepOpening(id, { ...kept, composer: activeComposer?.picture?.() });
+    },
     mountDraftComposer: mountComposer, composerNote: '', onOlder: () => { void session.loadOlder(); },
     onOrder: scheduleBrowse,
     onSelect: selectThread });
-  let notificationKey = '', pendingKey = '';
+  let notificationKey = '', notificationIds = '', pendingKey = '';
   const unsubscribeQuestions = questionController?.()?.subscribe?.(snapshot => {
     const visible = (snapshot?.list || []).filter(item => !['sent', 'answered', 'closed'].includes(item.state?.phase));
     const next = JSON.stringify(visible.map(item => [item.id, item.notification?.notification_id, item.title, item.card?.design?.revision_id]));
@@ -1158,15 +1253,26 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       view.updatePending();
       if (changed) listChanged();
     }
-    const ids = new Set(questionIds(questionShow));
-    const key = JSON.stringify(visible.filter(item => ids.has(item.id)).map(item => [item.id,
+    followNotifications(visible);
+  }) || (() => {});
+  function followNotifications(visible) {
+    const ids = new Set(questionIds(questionShow)), asked = JSON.stringify([...ids].sort());
+    const mine = visible.filter(item => ids.has(item.id));
+    const key = JSON.stringify(mine.map(item => [item.id,
       item.notification?.notification_id, item.notification?.question?.state, item.card?.design?.revision_id]).sort());
     if (key === notificationKey) return;
+    // Other questions than last time came with the thread's details, and those read them already.
+    if (asked !== notificationIds) {
+      if (questionPending) { void questionPending.then(() => { if (!disposed) followNotifications(visible); }); return; }
+      const read = new Set(questionRows.map(row => row.notification_id));
+      notificationIds = asked;
+      if (mine.every(item => read.has(item.notification?.notification_id))) { notificationKey = key; return; }
+    }
     const prior = notificationKey; notificationKey = key;
     if (prior && ids.size && selectedAuthorized(boundary.current().threadId)) {
       questionEpoch++; questionPending = null; void refreshQuestions(true);
     }
-  }) || (() => {});
+  }
   const unsubscribeInventory = subscribeInventory(() => {
     if (disposed) return;
     const current = boundary.current();
