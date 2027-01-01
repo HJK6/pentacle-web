@@ -892,6 +892,8 @@ function mountComposer({
     cancelRecording,
     leaving,
     picture: () => composerPicture(host),
+    // A box filled while it was covered had no height to measure.
+    fit: fitInput,
     async dispose() {
       if (disposed) return;
       unwatch(); unwatchDocuments?.(); unwatchAccount?.();

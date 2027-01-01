@@ -81,7 +81,7 @@ function look(){
   const top=scroller?.getBoundingClientRect().top;
   const anchor=rows.find(r=>/Note 28\./.test(r.textContent));
   const first=rows.find(r=>/Note 2\./.test(r.textContent));
-  const box=card&&[...card.querySelectorAll('textarea,[contenteditable=true]')].find(shown);
+  const box=card&&[...card.querySelectorAll('[data-next-message]')].find(shown);
   const view={card:!!card,title:card?.querySelector('h1,h2,.chat-title,.threads-title')?.textContent?.trim().slice(0,40)||'',rows:rows.length,
     linked:scroller?(scroller.textContent.match(/Original idea|passed this on|go out today|checks that now/g)||[]).length:0,
     lines:scroller?[...scroller.querySelectorAll('.thread-event-line')].filter(shown).length:0,

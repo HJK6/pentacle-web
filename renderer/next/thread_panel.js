@@ -1066,7 +1066,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     // The box of a thread left a moment ago stands at once, as a picture. The real one takes its place when it can take words.
     const picture = !addressedRoute && !session.opening(threadId)?.chat && session.opening(threadId)?.composer || null;
     if (picture) { hostNode.before(picture); hostNode.hidden = true; }
-    const swap = () => { picture?.remove(); if (!closed) hostNode.hidden = false; };
+    const swap = () => { picture?.remove(); if (!closed) { hostNode.hidden = false; composer?.fit?.(); } };
     const refreshHistory = () => { void session.refreshLatest(); };
     let started = false;
     const activate = async () => {
@@ -1148,7 +1148,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       else {
         composer = { async dispose() { actions.invalidate(); await mounted.dispose(); },
           async refreshStatuses() { await mounted.refreshStatuses(); },
-          setPlaceholder: mounted.setPlaceholder, picture: mounted.picture, recording: mounted.recording, cancelRecording: mounted.cancelRecording, leaving: mounted.leaving,
+          setPlaceholder: mounted.setPlaceholder, picture: mounted.picture, fit: mounted.fit, recording: mounted.recording, cancelRecording: mounted.cancelRecording, leaving: mounted.leaving,
           historyRendered(node) { mounted.historyRendered(node, session.snapshot().latestAccepted); } };
         swap();
         ledgerBox = { id: threadId, bring: mounted.bring };

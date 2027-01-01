@@ -403,7 +403,7 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
     if (row || (confirmedAfter !== undefined && latestAccepted > confirmedAfter)) {
       voiceHandoff = null; complete?.();
     }
-  }, setPlaceholder: composer.setPlaceholder, picture: composer.picture, recording: composer.recording, cancelRecording: composer.cancelRecording,
+  }, setPlaceholder: composer.setPlaceholder, picture: composer.picture, fit: composer.fit, recording: composer.recording, cancelRecording: composer.cancelRecording,
   leaving: () => composer.leaving() || onTheirWay > 0, async dispose() { disposed = true; voiceHandoff = null;
     working.dispose();
     transcript?.removeEventListener('click', sendAction);

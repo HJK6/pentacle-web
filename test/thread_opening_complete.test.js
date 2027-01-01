@@ -117,6 +117,17 @@ test('a thread opens complete', async t => {
     }
   });
 
+  await t.test('a long draft stands at its full height when its thread opens again', async t => {
+    const view = await open(t), height = () => view.box().evaluate(node => node.getBoundingClientRect().height);
+    await view.choose(RECORD); await view.frames(RECORD); await view.box().waitFor();
+    await view.box().fill('One\nTwo\nThree\nFour'); await view.page.waitForTimeout(400);
+    const before = await height(); assert.ok(before > 60);
+    await view.choose(CHAT); await view.frames(CHAT);
+    await view.choose(RECORD); await view.frames(RECORD); await view.box().waitFor();
+    assert.equal(await view.box().inputValue(), 'One\nTwo\nThree\nFour');
+    assert.equal(await height(), before);
+  });
+
   await t.test('a refusal empties a thread that stood complete', async t => {
     const view = await open(t);
     for (const title of [CHAT, RECORD]) { await view.choose(title); await view.frames(title); }
