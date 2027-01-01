@@ -33,13 +33,19 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
   const ring = make('i', 'next-ring'); ring.setAttribute('aria-hidden', 'true');
   const label = make('span', 'thread-replace-label'); label.setAttribute('role', 'status');
   const time = make('span', 'next-working-time'); time.setAttribute('aria-hidden', 'true');
-  const again = make('button', 'thread-replace-again'); again.textContent = 'Try again';
-  const dismiss = make('button', 'thread-replace-dismiss', 'Cancel handoff'); dismiss.textContent = '×';
-  row.append(ring, label, time, again, dismiss);
+  row.append(ring, label, time);
   composer.before(row);
-  let model = null, timer = null, modal = null;
-  again.onclick = () => void model?.op?.again?.();
-  dismiss.onclick = () => void model?.op?.dismiss?.();
+  let model = null, timer = null, modal = null, again, dismiss, about;
+  // Each change gets buttons of its own, so a press that began on one never ends on the next.
+  function renewButtons() {
+    again?.remove(); dismiss?.remove();
+    about = model.op.id;
+    again = make('button', 'thread-replace-again'); again.textContent = 'Try again';
+    dismiss = make('button', 'thread-replace-dismiss', 'Cancel handoff'); dismiss.textContent = '×';
+    again.onclick = () => void model?.op?.again?.();
+    dismiss.onclick = () => void model?.op?.dismiss?.();
+    row.append(again, dismiss);
+  }
 
   function sentence({ state, name, reason }) {
     if (state === 'refused') return reason;
@@ -56,6 +62,7 @@ function mountReplaceView({ card, head, composer, choices, agent = () => null, m
     card.classList.toggle('thread-replacing', shown);
     button.hidden = !model || !visible(); button.disabled = !model?.canStart;
     if (!shown) return;
+    if (!again || about !== op.id) renewButtons();
     const running = op.state === 'running', words = sentence(op);
     if (label.textContent !== words) label.textContent = words;
     ring.hidden = time.hidden = !running;
