@@ -4,6 +4,7 @@ Web has no version numbers of its own. Each Pentacle release names the Web commi
 
 ## Unreleased
 
+- After a daemon restart the page loads faster: it reads again only the lane on screen. Other lanes are read when you open them. An open question gets its lane and goal from the daemon; with an older daemon, a question deep inside a long lane shows its own title until you open that lane.
 - Keep typing while a message is on its way. If several messages are refused, their text returns in the order you wrote it, ahead of what you typed since.
 - Send clears the box right away, so you can type your next message.
 - A message without files that couldn’t be sent stays in its chat as **Failed sending** when you reload. Reloading doesn’t send it again. Use the round arrow to send it again or the cross to remove it.

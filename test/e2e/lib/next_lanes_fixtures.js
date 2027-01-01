@@ -833,6 +833,19 @@ function makeL65({ questionId = null } = {}) {
   return lane;
 }
 
+/** As the service: where each item with an open question is, from the whole membership. An older one does not say (`olderService`). */
+function questionPlaces(lanes) {
+  const places = {};
+  for (const { inventory, members = [], goals = [] } of lanes) {
+    for (const member of inventory ? members : []) {
+      if (!Number(member.open_questions?.count) || places[member.spec_id]) continue;
+      const goal = goals.find(row => row.goal_id === member.goal_id);
+      places[member.spec_id] = { lane_id: inventory.lane_id, goal_id: goal?.goal_id ?? null, goal_title: goal?.title ?? null, title: member.title };
+    }
+  }
+  return places;
+}
+
 function inventoryFrame(lanes = [], options = {}) {
   if (!Array.isArray(lanes)) throw new TypeError('inventoryFrame requires complete lane rows');
   const rows = lanes.map(lane => clone(lane.inventory || lane)).filter(row => row.state !== 'done');
@@ -865,10 +878,13 @@ function inventoryFrame(lanes = [], options = {}) {
     throw new Error(`inventory truncated flag ${options.truncated} does not match ${total} complete lane rows`);
   }
   const projects = Array.isArray(options.projects) ? clone(options.projects) : null;
+  const shown = orderedRows.slice(0, 64);
+  const places = questionPlaces(shown.map(row => lanes.find(lane => lane.inventory?.lane_id === row.lane_id) || {}));
   return {
     type: 'work_lanes.inventory',
-    lanes: orderedRows.slice(0, 64),
+    lanes: shown,
     ...(projects ? { projects } : {}),
+    ...(options.olderService ? {} : { question_places: places }),
     counts,
     truncated,
     generated_at: '2026-11-20T12:00:00Z',

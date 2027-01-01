@@ -27,6 +27,7 @@ const hostPresentation = require('../host_presentation');
 const { createLaneReads } = require('./lane_reads');
 const { createQuestions } = require('./questions');
 const { createQuestionNotifications } = require('./question_notifications');
+const { questionPlaces } = require('./question_places');
 const { mountLanesCard, renderLaneIcon } = require('./lanes');
 const { createLaneFeed } = require('./lanes_updates');
 const { applyVersionedConnectionState } = require('../chat_stream_connection_state');
@@ -72,7 +73,8 @@ let laneInventoryCurrent = false;
 let pendingLaneLink = new URLSearchParams(location.search).get('lane');
 let ordinaryThreadLink = null;
 let pendingThreadLink = new URLSearchParams(location.search).get('thread');
-const laneReads = createLaneReads({ show: (laneId, options) => cc.workLanesShow(laneId, options) });
+const laneReads = createLaneReads({ show: (laneId, options) => cc.workLanesShow(laneId, options),
+  needed: lane => !!lanesControl?.showsLane(lane.lane_id) });
 // The lane updates feed lives as long as a connection that confirmed it; seen marks are shared with the phone.
 const laneFeed = createLaneFeed({ read: request => cc.workLanesUpdates(request), mark: request => cc.workLanesUpdatesSeen(request) });
 const laneConnection = { stateVersion: null, connected: false, error: null };
@@ -125,7 +127,8 @@ function applyLaneFrame(frame) {
     return;
   }
   if (frame.type === 'work_lanes.inventory') {
-    if (!laneConnection.connected || recoveryEpoch !== null) return;
+    // After a reconnect the snapshot comes first. The pushes that follow it count, also while messages are still being settled.
+    if (!laneConnection.connected || (recoveryEpoch !== null && lanesEpoch !== recoveryEpoch)) return;
   } else {
     // Connection snapshots carry state_version; daemon inventory pushes do not.
     if (frame.connected !== true || !applyVersionedConnectionState(laneConnection, frame, () => {})) return;
@@ -134,12 +137,12 @@ function applyLaneFrame(frame) {
   }
   const next = core.applyWorkLanesFrame(laneInventory, frame);
   if (next === laneInventory) { invalidateLaneInventory(); return; }
-  laneInventory = next;
+  laneInventory = { ...next, question_places: questionPlaces(frame, laneInventory.question_places) };
   laneInventoryCurrent = laneConnection.connected;
   const roster = laneInventoryCurrent ? layout.laneRoster(state.layout, next.lanes.length > 0) : state.layout;
   if (roster !== state.layout) { state.layout = roster; if (roster.autoLanes) syncLayout(); }
-  laneReads.updateInventory(next);
-  for (const listener of laneListeners) listener(next);
+  laneReads.updateInventory(laneInventory);
+  for (const listener of laneListeners) listener(laneInventory);
   if (laneInventoryCurrent && pendingLaneLink && next.lanes.some(lane => lane.lane_id === pendingLaneLink)) {
     openLaneTarget(pendingLaneLink);
     pendingLaneLink = null;
@@ -1161,7 +1164,8 @@ function assistantSession() { return uniqueAssistantComposite(sessions()); }
 function laneNameTargets() {
   return laneInventory.lanes.flatMap(lane => {
     const detail = laneReads.getRead(lane.lane_id, 'goals').reply;
-    const goals = detail?.projection?.goals || lane.goals || [];
+    const previewed = lane.goals || [], ids = new Set(previewed.map(goal => goal.goal_id));
+    const goals = detail?.projection?.goals || [...previewed, ...laneReads.lastGoals(lane.lane_id).filter(goal => !ids.has(goal.goal_id))];
     return [{ title: lane.title, laneId: lane.lane_id }, ...goals.map(goal => ({ title: goal.title, laneId: lane.lane_id, goalId: goal.goal_id }))];
   });
 }
@@ -2115,7 +2119,7 @@ laneListeners.add(() => {
 });
 mountThreadPopover.subscribeBrowse?.(assistantLabels.browseChanged);
 laneReads.subscribe(() => render());
-let recoveryEpoch = null; let recoveryPending = false; let readySignals = 0;
+let recoveryEpoch = null; let lanesEpoch = null; let recoveryPending = false; let readySignals = 0;
 cc.onChatStreamFrame(frame => {
   operatorDocuments.frame(frame);
   if (frame?.threadOriginsDenied) {
@@ -2169,7 +2173,7 @@ async function loadSnapshot() {
     // A push that overtook this read already supplied newer session membership.
     if (sessionVersion === sessionUpdates) applyStoreFrame(snapshotFrame, snapshot?.sessions_from_inventory === true);
     else store.applyFrame({ ...snapshotFrame, sessions: sessions() });
-    applyLaneFrame(snapshotFrame); historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
+    applyLaneFrame(snapshotFrame); lanesEpoch = laneConnection.connected ? current?.epoch ?? null : null; historyReads.setConnected(laneConnection.connected); questionNotifications.frame(snapshot, snapshotVersion);
     void questionNotifications.refreshIdentities();
     if (snapshot?.connected) directDrafts.again();
     readQuestionPage({ states: ['open'] }, current);

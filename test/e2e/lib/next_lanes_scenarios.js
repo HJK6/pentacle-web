@@ -332,28 +332,19 @@ async function nextLanesDrillRun(ctx, ownedIds, hooks) {
   await install(ctx, hooks, 1440, lanes, frameA, {
     versions: versionMap,
     holdRules: [
-      { laneId: F.L11_ID, membersLimit: 1, remaining: 1 },
       { laneId: F.L11_ID, membersLimit: 32, remaining: 1 },
     ],
   });
-  await wait(ctx, `window.__nextLanes.pending.some(item=>item.laneId===${sel(F.L11_ID)} && Number(item.options.membersLimit)===1)`, 'initial L11 goals read');
-  const goalsPending = await ctx.session.eval(`window.__nextLanes.pending.filter(item=>item.laneId===${sel(F.L11_ID)}).map(item=>Number(item.options.membersLimit))`);
-  check(ctx, 'preview attribution starts the held goals read before the off-preview question exists',
-    JSON.stringify(goalsPending) === '[1]', { goalsPending, calls: await laneCallEvidence(ctx, F.L11_ID) });
   const offQ = await H.seedQuestion(ctx, ownedIds, {
     key: 'e2-offpreview', specId: offPreviewSpecId, title: 'Synthetic drill choice',
   });
-  check(ctx, 'off-preview durable question was created after the goals request was staged',
+  check(ctx, 'off-preview durable question was created after the lane list arrived',
     offQ.question_id === offQuestionId && offQ.spec_id === offPreviewSpecId,
     { questionId: offQ.question_id, specId: offQ.spec_id, previewQuestionId: previewQ.question_id });
   const q = offQ;
-  await wait(ctx, `window.__nextLanes.pending.some(item=>item.laneId===${sel(F.L11_ID)} && Number(item.options.membersLimit)===32)`, 'off-preview L11 members read held after goals');
-  const stagedCalls = await laneCallEvidence(ctx, F.L11_ID);
-  check(ctx, 'independent goals and members reads are both held in request order', stagedCalls.length === 2
-    && stagedCalls[0].membersLimit === 1 && stagedCalls[1].membersLimit === 32
-    && stagedCalls.every(call => call.revision === F.REVISION_A), stagedCalls);
-  const releasedGoals = await ctx.session.eval(`window.__nextLanesReleaseMatching({laneId:${sel(F.L11_ID)},membersLimit:1})`);
-  check(ctx, 'the staged goals read is explicitly released before lane navigation', releasedGoals === true, { releasedGoals });
+  await wait(ctx, `document.querySelector('[aria-label="Questions (2)"]')`, 'both questions are counted');
+  const homeCalls = await laneCallEvidence(ctx, F.L11_ID);
+  check(ctx, 'neither question reads its lane from home', homeCalls.length === 0, homeCalls);
   await clickLane(ctx, F.L11_ID);
   await wait(ctx, 'document.querySelector(".next-lanes-scroll")?.dataset.level === "lane"', 'lane view');
   await wait(ctx, `window.__nextLanes.pending.some(item=>item.laneId===${sel(F.L11_ID)} && Number(item.options.membersLimit)===32)`, 'L11 members read held');
@@ -582,41 +573,26 @@ async function nextQuestionsListRun(ctx, ownedIds, hooks) {
 
   await H.installLaneBridge(ctx, { frame: F.inventoryFrame([l11Frame, ordinary, noGoalWithQuestion, F.makeQuietLane()]),
     versions: H.laneDetailVersions(lanes),
-    holdRules: [
-      { laneId: F.L11_ID, membersLimit: 1, remaining: 1 },
-      { laneId: F.L11_ID, membersLimit: 32, remaining: 1 },
-    ],
   });
-  await wait(ctx, `window.__nextLanes.pending.some(item=>item.laneId===${sel(F.L11_ID)} && Number(item.options.membersLimit)===1)`, 'previewed L11 question holds goals first');
-  const goalsBeforeOffPreview = await ctx.session.eval(`window.__nextLanes.pending.filter(item=>item.laneId===${sel(F.L11_ID)}).map(item=>Number(item.options.membersLimit))`);
-  check(ctx, 'off-preview and orphan questions are delayed until after the preview goals request is held',
-    JSON.stringify(goalsBeforeOffPreview) === '[1]', { goalsBeforeOffPreview });
   const offQ = await H.seedQuestion(ctx, ownedIds, { key: 'e3-off-preview', specId: qOffSpec, title: 'Synthetic hidden member question' });
   const orphanQ = await H.seedQuestion(ctx, ownedIds, { key: 'e3-orphan', specId: 'spec_gate__next_lanes_orphan', title: 'Synthetic unplaced question' });
   questions.push(offQ, orphanQ);
   check(ctx, 'off-preview question producer matches the staged full-detail fixture', offQ.question_id === offQuestionId && offQ.spec_id === qOffSpec,
     { questionId: offQ.question_id, specId: offQ.spec_id });
-  await wait(ctx, `window.__nextLanes.pending.some(item=>item.laneId===${sel(F.L11_ID)} && Number(item.options.membersLimit)===32)`, 'off-preview L11 membership read held');
   const seededIds = [...questions, ...fillers].map(question => question.question_id);
-  await wait(ctx, `document.querySelector('[aria-label="Questions (103)"]')`, 'all durable questions appear after the two staged placements are seeded');
+  await wait(ctx, `document.querySelector('[aria-label="Questions (103)"]')`, 'all durable questions appear after the two late questions are seeded');
   await openList(ctx, 103);
-  const pendingGoals = await listItem(ctx, previewQ.question_id);
-  check(ctx, 'capped preview question keeps its own title until goals are held', pendingGoals?.own === 'Synthetic capped question' && !pendingGoals.link);
-  await wait(ctx, `window.__nextLanes.pending.some(item=>item.laneId===${sel(F.L11_ID)} && Number(item.options.membersLimit)===1)`, 'L11 goals read held');
-  const orphanBeforeReads = await listItem(ctx, orphanQ.question_id);
-  check(ctx, 'orphan question has its own title and no Retry while L11 reads are held', orphanBeforeReads?.own === 'Synthetic unplaced question'
-    && !orphanBeforeReads.link && !orphanBeforeReads.retry, orphanBeforeReads);
-  const releasedGoals = await ctx.session.eval(`window.__nextLanesReleaseMatching({laneId:${sel(F.L11_ID)},membersLimit:1})`);
-  check(ctx, 'the capped preview goals read is explicitly released', releasedGoals === true, { releasedGoals });
+  const orphanBeforeList = await listItem(ctx, orphanQ.question_id);
+  check(ctx, 'orphan question has its own title and no Retry', orphanBeforeList?.own === 'Synthetic unplaced question'
+    && !orphanBeforeList.link && !orphanBeforeList.retry, orphanBeforeList);
   await H.openQuestion(ctx, previewQ.question_id);
   await wait(ctx, `!!document.querySelector('.questions-face .nq-page[data-question-id="${previewQ.question_id}"] .next-question-heading-link .next-question-goal-title')`, 'preview question placement');
 
-  await wait(ctx, `window.__nextLanes.pending.some(item=>item.laneId===${sel(F.L11_ID)} && Number(item.options.membersLimit)===32)`, 'off-preview L11 member read held');
   const ids = await questionIds(ctx);
   check(ctx, 'question list contains all 103 durable open questions', ids.length === 103
     && [...questions, ...fillers].every(q => ids.includes(q.question_id)), { count: ids.length });
   const heldOff = await listItem(ctx, offQ.question_id);
-  check(ctx, 'L11 off-preview question keeps its own title while membership is held', heldOff?.own === 'Synthetic hidden member question' && !heldOff.link && !heldOff.retry, heldOff);
+  check(ctx, 'L11 off-preview question keeps its own title until a lane list names it', heldOff?.own === 'Synthetic hidden member question' && !heldOff.link && !heldOff.retry, heldOff);
 
   const listGoal = await listItem(ctx, goalQ.question_id);
   const listChat = await listItem(ctx, chatQ.question_id);
@@ -630,11 +606,11 @@ async function nextQuestionsListRun(ctx, ownedIds, hooks) {
     !!listChat?.chat && listChat.link && !listChat.own, listChat);
   check(ctx, 'no-goal spec question heading includes its lane icon, bold lane, and lane only', !!listNoGoal?.link && listNoGoal.icon
     && listNoGoal.boldLane && listNoGoal.lane === noGoalWithQuestion.inventory.title && !listNoGoal.goal, listNoGoal);
-  check(ctx, 'preview question reaches its uncapped goal after the goals read is held', listPreview?.lane === l11.inventory.title
+  check(ctx, 'preview question shows its goal although the capped lane list leaves that goal out', listPreview?.lane === l11.inventory.title
     && listPreview.goal === l11.goals[7].title, listPreview);
   check(ctx, 'no-spec question with an unlisted producer has its own unlinked title', listUnlisted?.own === 'Synthetic unlisted question'
     && !listUnlisted.link && !listUnlisted.retry, listUnlisted);
-  check(ctx, 'orphan spec question keeps its own title without Retry after read evidence', listOrphan?.own === 'Synthetic unplaced question'
+  check(ctx, 'orphan spec question keeps its own title without Retry', listOrphan?.own === 'Synthetic unplaced question'
     && !listOrphan.link && !listOrphan.retry, listOrphan);
   const formStates = [];
   for (const q of questions) { await H.openQuestion(ctx, q.question_id); formStates.push(await ctx.session.eval(`(() => {
@@ -646,18 +622,17 @@ async function nextQuestionsListRun(ctx, ownedIds, hooks) {
     await ctx.session.eval(`(() => ({forms:document.querySelectorAll('.questions-face .next-question-form').length,
       controls:document.querySelectorAll('.next-question-skip,[aria-label*="Voice"],button[class*="voice"]').length}))()`));
 
-  const releasedMembers = await ctx.session.eval(`window.__nextLanesReleaseMatching({laneId:${sel(F.L11_ID)},membersLimit:32})`);
-  check(ctx, 'the held L11 member page is explicitly released', releasedMembers === true, { releasedMembers });
+  await ctx.session.eval(`window.__nextLanesSetInventory(${JSON.stringify(F.inventoryFrame(lanes))}).then(() => true)`);
   await H.openQuestion(ctx, offQ.question_id);
-  await wait(ctx, `!!document.querySelector('.questions-face .nq-page[data-question-id="${offQ.question_id}"] .next-question-heading-link .next-question-goal-title')`, 'off-preview question placement held');
-  await wait(ctx, `window.__nextLanes.calls.filter(call=>call.laneId===${sel(F.L11_ID)} && Number(call.options.membersLimit)===32).every(call=>call.status==='resolved')`, 'all L11 membership pages accepted');
+  await wait(ctx, `!!document.querySelector('.questions-face .nq-page[data-question-id="${offQ.question_id}"] .next-question-heading-link .next-question-goal-title')`, 'off-preview question placement');
   const placedOff = await listItem(ctx, offQ.question_id);
-  check(ctx, 'off-preview question receives its lane and goal after member pages are held', placedOff?.lane === l11.inventory.title
+  check(ctx, 'off-preview question receives its lane and goal with the lane list that names it', placedOff?.lane === l11.inventory.title
     && placedOff.goal === l11.goals[2].title, placedOff);
-  const orphanAfterReads = await listItem(ctx, orphanQ.question_id);
-  check(ctx, 'orphan question remains unlinked and Retry-free after every applicable member page answers',
-    orphanAfterReads?.own === 'Synthetic unplaced question' && !orphanAfterReads.link && !orphanAfterReads.retry,
-    { orphanBeforeReads, orphanAfterReads, reads: await ctx.session.eval('window.__nextLanes.calls') });
+  const orphanAfterList = await listItem(ctx, orphanQ.question_id);
+  const questionReads = await ctx.session.eval('window.__nextLanes.calls');
+  check(ctx, 'orphan question remains unlinked and Retry-free, and no lane was read for any question',
+    orphanAfterList?.own === 'Synthetic unplaced question' && !orphanAfterList.link && !orphanAfterList.retry && questionReads.length === 0,
+    { orphanBeforeList, orphanAfterList, questionReads });
 
   // Every form is exercised by selecting and unselecting its first option.
   for (const question of questions) {

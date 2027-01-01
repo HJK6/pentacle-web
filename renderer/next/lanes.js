@@ -1226,7 +1226,7 @@ function mountLanesCard(root, { getState = () => ({}), reads = {}, questions = {
     if (!lane || !lane.lane_id) return;
     const key = `${lane.lane_id}\u0000${kind}\u0000${goalId || ''}`;
     const read = currentRead(lane.lane_id, kind, goalId);
-    if (read && read.status !== 'idle') return;
+    if (read && read.status !== 'idle') { requested.delete(key); return; }
     const revision = lane.detail_revision || '';
     if (requested.get(key) === revision) return;
     requested.set(key, revision);
@@ -1247,6 +1247,12 @@ function mountLanesCard(root, { getState = () => ({}), reads = {}, questions = {
     if (view.level === 'lane') ensureRead(view.lane, 'members');
     if (view.level === 'goal') ensureRead(view.lane, view.goalId ? 'goal' : 'members', view.goalId);
     if (view.level === 'spec') ensureRead(view.lane, view.routeGoalId ? 'goal' : 'members', view.routeGoalId);
+  }
+
+  /** A page whose lane was let go while it was off screen is not drawn from what it showed: it waits for its read as when first opened. */
+  function forgetLetGo(screen) {
+    const { level, laneId, goalId } = screen.route;
+    if (screen.drawn && laneId && currentRead(laneId, goalId && level !== 'lane' ? 'goal' : 'members', goalId)?.status === 'idle') screen.drawn = null;
   }
 
   function handleClick(event) {
@@ -1343,8 +1349,11 @@ function mountLanesCard(root, { getState = () => ({}), reads = {}, questions = {
     if (settled) { navigate(settled); return null; }
     const expanded = ui.expandedSections;
     const top = stack[stack.length - 1];
+    // A page asks for its lane when it is opened and while it is on screen; behind another face it asks for nothing.
+    const reading = navigating || onScreen();
     // The slices read starts with the lane page's detail read, before the page decides whether its first draw waits.
-    if (ui.route.level === 'lane' && current) ensureSlices(ui.route.laneId);
+    if (ui.route.level === 'lane' && current && reading) ensureSlices(ui.route.laneId);
+    forgetLetGo(top);
     const model = buildLanesViewModel({ inventory, reads, questions: questionSnapshot, route: ui.route, now: nowMs(), expanded, current, held: ui.held || undefined, feed: !!currentFeed(), screen: top.drawn || null });
     lastHome = model.level === 'all' ? model : null;
     if (model.level === 'all') { ui.held = model.held; map.update(model.entries, ui.room || Math.min(MAP_WIDTH, root.clientWidth || (view && view.innerWidth) || MAP_WIDTH)); }
@@ -1377,7 +1386,7 @@ function mountLanesCard(root, { getState = () => ({}), reads = {}, questions = {
     bodyKey = routeKey(ui.route);
     // The map is sized after the page is drawn, so the saved offset is put back once the page has its full height.
     if (model.level === 'all') { fitMap(model); if (scrollTop && currentBody) currentBody.scrollTop = scrollTop; }
-    requiredRead(model);
+    if (reading) requiredRead(model);
     questions?.restoreFocus?.(questionFocus);
     refocus(kept);
     return model;
@@ -1549,6 +1558,8 @@ function mountLanesCard(root, { getState = () => ({}), reads = {}, questions = {
     back,
     close,
     visibilityChanged,
+    /** Whether this lane is on screen, and so has to be read again after a change. */
+    showsLane: laneId => onScreen() && ui.route.laneId === laneId,
     /** What the map's +N does: open the quiet fold when needed and bring the first of these lanes to the top. */
     showLanes: ids => scrollToCards(ids),
     getRoute: () => ({ ...ui.route }),
