@@ -86,7 +86,7 @@ function createThreadReplace({ cc, namespace, nextId, now, onChange = () => {}, 
     catch (error) { end = refusal(error) ? { state: 'refused', reason: words(error) } : { state: 'unanswered' }; }
     // A show that came first has already told how the change stands.
     if (requests.get(key) !== sent) return;
-    if (end.state === 'refused' && request.picker && request.frame.prompt) prompts.set(id, request.frame.prompt);
+    if (end.state === 'refused' && !request.repeats && request.frame.prompt) prompts.set(id, request.frame.prompt);
     requests.set(key, { ...sent, ...end });
   }
   const frame = (lead, requestId, prompt, target) => ({ type: REPLACE, request_id: requestId, expected_lead: lead, ...(text(prompt) && { prompt }), target });
@@ -97,17 +97,19 @@ function createThreadReplace({ cc, namespace, nextId, now, onChange = () => {}, 
     try { await sendChange(cc, namespace, { type: DISMISS, request_id: nextId(), operation_id: op.id, thread_id: id }); } catch (_) { /* The thread says how it stands. */ }
     finally { own.busy = false; onChange(id); look(id); }
   }
-  // What the row says, and what its buttons do. The first that is true wins.
+  // What the row says, and what its buttons do. The first that is true wins. Its ID is the change or the request that it
+  // is about. A request that `repeats` a failed change is about that change, and goes with it.
   function row(id) {
     const key = place(id), { op, lead, busy } = threads.get(id) || {}, request = requests.get(key);
     if (op?.state === 'running' || op?.state === 'desk') return op;
     if (request?.state === 'sending' || request?.state === 'accepted')
-      return { state: 'running', name: agentName(request.frame.target.model), start: request.start };
-    if (request?.state === 'unanswered') return { state: 'unanswered', again: () => send(id, request) };
-    const again = op?.state === 'failed' && op.target && (() => send(id, { frame: frame(lead, nextId(), op.prompt, op.target) }));
+      return { id: request.frame.request_id, state: 'running', name: agentName(request.frame.target.model), start: request.start };
+    if (request?.state === 'unanswered') return { id: request.frame.request_id, state: 'unanswered', again: () => send(id, request) };
+    const again = op?.state === 'failed' && op.target && (() => send(id, { repeats: op.id, frame: frame(lead, nextId(), op.prompt, op.target) }));
     // A refused choice from the picker is not what the failed change would repeat.
-    if (request?.state === 'refused')
-      return { state: 'refused', reason: request.reason, dismiss: () => requests.set(key, null), again: !request.picker && again };
+    if (request?.state === 'refused' && (!request.repeats || request.repeats === op?.id))
+      return { id: request.repeats || request.frame.request_id, state: 'refused', reason: request.reason,
+        dismiss: () => requests.set(key, null), again: request.repeats && again };
     return op?.state === 'failed' ? { ...op, busy, again, dismiss: () => dismiss(id, op) } : null;
   }
   // A button does only what its row says. If that is no longer true, the row is drawn again and nothing goes out.
@@ -137,7 +139,7 @@ function createThreadReplace({ cc, namespace, nextId, now, onChange = () => {}, 
           if (!canStart(id)) return false;
           const { hostId: host, provider, model, effort, catalogVersion, resolutionSource, account, prompt, idempotencyKey } = choice;
           prompts.delete(id);
-          void send(id, { picker: true, frame: frame(lead, idempotencyKey, prompt,
+          void send(id, { frame: frame(lead, idempotencyKey, prompt,
             { host, provider, model, effort, catalog_version: catalogVersion, resolution_source: resolutionSource, ...(account && { account }) }) });
           return true;
         } };

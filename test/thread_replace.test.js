@@ -250,6 +250,39 @@ test('Try again on a failed change never touches the words in the picker', async
   assert.equal(s.sent[1].prompt, 'Old words'); assert.notEqual(s.sent[1].request_id, s.sent[0].request_id);
 });
 
+for (const seen of ['starting', 'failed']) test(`a refused Try again never sends the change that somebody else made meanwhile, first seen ${seen}`, async t => {
+  const s = await open(t), other = { operation_id: 'other', target: { ...target, effort: 'max' }, prompt: 'Other words' };
+  s.run('failed', { operation_id: 'first', prompt: 'My words' }); await s.poll(5000);
+  s.answers.push('thread_replacement_pending', 'thread_replacement_pending');
+  await press(s, 'again');
+  assert.deepEqual(stands(s), ['Couldn’t start.', 'again', 'dismiss', 'open']);
+  await press(s, 'again');
+  assert.deepEqual(s.sent.map(frame => frame.prompt), ['My words', 'My words'], 'the refused change is still the latest');
+  if (seen === 'starting') { s.run('starting', other); await s.poll(5000); assert.equal(s.row(), 'Starting Astra 00:08'); }
+  s.run('failed', other); await s.poll(5000);
+  assert.deepEqual(stands(s), [FAILED, 'again', 'dismiss', 'open'], 'the row is about the other change');
+  assert.equal(s.sent.length, 2);
+  await press(s, 'again');
+  assert.equal(s.sent[2].prompt, 'Other words'); assert.equal(s.sent[2].target.effort, 'max');
+});
+
+test('the buttons of a refused Try again send nothing once another change is known', async t => {
+  const s = await open(t), made = createThreadReplaceFor(s, { requests: createChangeRequests() });
+  const show = (operation_id, state = 'failed') => made.observe(id, { lead, replacement_protocol: 'thread_replace_v1',
+    replacement: operation_id && { operation_id, state, target, prompt: operation_id } });
+  show('first');
+  s.answers.push('thread_replacement_pending');
+  await made.view(id).op.again(); await s.settle();
+  const { state, again, dismiss } = made.view(id).op;
+  assert.equal(state, 'refused');
+  for (const [other, now] of [['other', 'failed'], [null, undefined]]) {
+    show(other);
+    again(); dismiss(); await s.settle();
+    assert.deepEqual(s.sent.map(frame => frame.prompt), ['first']);
+    assert.equal(made.view(id).op?.state, now);
+  }
+});
+
 test('a button whose row is no longer true sends nothing', async t => {
   const s = await open(t), view = { requests: createChangeRequests(), prompts: new Map() };
   const made = createThreadReplaceFor(s, view);
