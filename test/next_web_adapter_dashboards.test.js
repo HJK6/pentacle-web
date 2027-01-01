@@ -22,10 +22,10 @@ test('catalog entries are the visible hosted views and the web adapters the new 
     [['board-a', 'web-adapter'], ['view-b', 'hosted-view'], ['board-d', 'web-adapter']]);
 });
 
-test('the menu lists Design, then the catalog boards, with adapter slots', () => {
+test('the menu lists Design and Atrium, then the catalog boards, with adapter slots', () => {
   const rows = dashboardChoices(1440, 'adapter:board-d', { hosted: { entries: catalogEntries(catalog), failed: false } });
-  assert.deepEqual(rows.map(row => row.name), ['Design', 'Board A', 'View B', 'Board D']);
-  assert.deepEqual(rows.map(row => row.adapterId ?? row.hostedId ?? null), [null, 'board-a', 'view-b', 'board-d']);
+  assert.deepEqual(rows.map(row => row.name), ['Design', 'Atrium', 'Board A', 'View B', 'Board D']);
+  assert.deepEqual(rows.map(row => row.adapterId ?? row.hostedId ?? null), [null, null, 'board-a', 'view-b', 'board-d']);
   assert.deepEqual(rows.filter(row => row.active).map(row => row.name), ['Board D']);
 });
 

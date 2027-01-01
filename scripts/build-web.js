@@ -50,12 +50,19 @@ async function build({ minify = false } = {}) {
     format: 'iife', globalName: 'PentacleTerminal', target: 'chrome134', platform: 'browser',
     outdir: nextOut, entryNames: '[name]-[hash]', minify, metafile: true, absWorkingDir: ROOT, logLevel: 'info',
   });
+  const atrium = await esbuild.build({
+    entryPoints: { atrium: path.join(nextSource, 'atrium/atrium_part.js') }, bundle: true,
+    format: 'iife', globalName: 'PentacleAtrium', target: 'chrome134', platform: 'browser',
+    loader: { '.webp': 'file' }, publicPath: '/next/',
+    outdir: nextOut, entryNames: '[name]-[hash]', minify, metafile: true, absWorkingDir: ROOT, logLevel: 'info',
+  });
+  const atriumFile = ext => JSON.stringify('/next/' + path.basename(Object.keys(atrium.metafile.outputs).find(file => file.endsWith(ext))));
   const terminalFile = ext => JSON.stringify('/next/' + path.basename(Object.keys(terminal.metafile.outputs).find(file => file.endsWith(ext))));
   await esbuild.build({
     entryPoints: [path.join(nextSource, 'entry.js')], bundle: true,
     format: 'iife', target: 'chrome134', platform: 'browser',
     outfile: path.join(nextOut, 'bundle.js'), minify,
-    define: { TERMINAL_SCRIPT: terminalFile('.js'), TERMINAL_STYLE: terminalFile('.css') },
+    define: { ATRIUM_SCRIPT: atriumFile('.js'), ATRIUM_STYLE: atriumFile('.css'), TERMINAL_SCRIPT: terminalFile('.js'), TERMINAL_STYLE: terminalFile('.css') },
     logLevel: 'info',
   });
   for (const name of ['design', 'dashboard']) {

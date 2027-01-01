@@ -97,18 +97,18 @@ test('catalog frames and a reconnect read again, and a change during a read queu
     .frame({ type: 'asset.update', asset_id: 'dashboard-catalog', spec_id: null });
 });
 
-test('the menu lists Design and appends hosted entries in catalog order', () => {
+test('the menu lists Design and Atrium and appends hosted entries in catalog order', () => {
   const hosted = { entries: hostedEntries(catalog), failed: false };
   const rows = dashboardChoices(1440, 'hosted:example-b', { hosted });
-  assert.deepEqual(rows.map(row => row.name), ['Design', 'Example A', 'Example B']);
+  assert.deepEqual(rows.map(row => row.name), ['Design', 'Atrium', 'Example A', 'Example B']);
   assert.deepEqual(rows.filter(row => row.active).map(row => row.hostedId), ['example-b']);
   assert.deepEqual(dashboardChoices(1440, 'design:/next/design', { hosted }).filter(row => row.active).map(row => row.name), ['Design']);
-  assert.deepEqual(dashboardChoices(1440, null, { hosted: null }).map(row => row.name), ['Design']);
+  assert.deepEqual(dashboardChoices(1440, null, { hosted: null }).map(row => row.name), ['Design', 'Atrium']);
 });
 
 test('a failed catalog read adds one Try again row after the entries it still has', () => {
   const rows = dashboardChoices(1440, null, { hosted: { entries: hostedEntries(catalog).slice(0, 1), failed: true } });
-  assert.deepEqual(rows.map(row => row.name), ['Design', 'Example A', 'Try again']);
+  assert.deepEqual(rows.map(row => row.name), ['Design', 'Atrium', 'Example A', 'Try again']);
   assert.equal(rows.filter(row => row.retry).length, 1);
   assert.equal(rows.at(-1).active, false);
 });

@@ -1,0 +1,4 @@
+.atrium-card .hosted-body { position:relative; overflow:hidden; background:#030616 }
+.atrium-card .atrium { position:absolute; inset:0 }
+.atrium-card .atrium-switch { padding:6px 12px; color:var(--text); background:var(--raised); border-radius:8px; font:inherit; cursor:pointer }
+.atrium-card .atrium-switch:hover { color:var(--accent) }

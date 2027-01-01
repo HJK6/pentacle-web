@@ -23,6 +23,8 @@ Change shared chat code and daemon-used Design tooling upstream in [Pentacle](ht
 
 [The daemon pin](config/pentacle-daemon-pin.json) selects the Python projector, public contract and browser fixtures independently. Its previous commit is a compatibility check for overlapping behavior. Only the current projector defines expected lane membership, seats and lead seat. There is no automatic source sync.
 
+`pentacle-atrium` is the complete tree of the commit in [the Atrium pin](config/pentacle-atrium-pin.json). To update it, replace the directory with that commit's files and record the new version, commit and tree. Change the display upstream in [pentacle-atrium](https://github.com/HJK6/pentacle-atrium). `renderer/next/atrium` holds only the card and the mapping from sessions to its frame.
+
 ## Integration with a candidate daemon
 
 The normal browser suite checks the committed daemon pin. Core can also run the installed-client check against an explicitly selected, clean candidate. Use a separate checkout for that daemon and record both full commits.
