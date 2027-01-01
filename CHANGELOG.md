@@ -7,7 +7,7 @@ Web has no version numbers of its own. Each Pentacle release names the Web commi
 - Keep typing while a message is on its way. If several messages are refused, their text returns in the order you wrote it, ahead of what you typed since.
 - Send clears the box right away, so you can type your next message.
 - A message without files that couldn’t be sent stays in its chat as **Failed sending** when you reload. Reloading doesn’t send it again. Use the round arrow to send it again or the cross to remove it.
-- After an agent change or a reload, a refused thread message returns to the right conversation, including the new agent’s message box.
+- After an agent change or a reload, a refused thread message without files returns to the right conversation, including the new agent’s message box.
 
 - Threads keep their normal previews during a private review hold. Send a message to resume the discussion.
 
