@@ -381,6 +381,7 @@ function mountCommentMode({ doc, switchHost, panelHost, handle, drawable, screen
       return true;
     },
     paint,
+    reload: () => { void handle.reload(); },
     // Design changed its width: only a panel that changes its place is drawn again.
     layout() { if (lower !== below()) paint(); },
     // A recorded picture settled: pins are drawn or listed again.

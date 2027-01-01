@@ -995,6 +995,25 @@ test('a reply or an edit whose pin or comment is deleted on another client stays
   assert.deepEqual(ui.$$('.design-comments-note').map(note => note.firstChild.textContent), ['Three']);
 });
 
+test('a comment being written stays readable when its review is answered in another window, until Cancel', async t => {
+  const notice = reviewNotice('q1', ['s0', 's1']);
+  const ui = workspace(t, [notice]);
+  await onePin(ui);
+  ui.type('Half a thought');
+  ui.backend.store('q1').open = false;
+  ui.control.update({ notifications: [] });
+  await flush();
+  assert.equal(ui.field().value, 'Half a thought');
+  assert.equal(ui.field().readOnly, true);
+  assert.equal(ui.$('.design-comments-orphan-line').textContent, 'Not saved. Review closed.');
+  assert.equal(ui.$('.design-answer').hidden, true, 'the bar leaves as before');
+  ui.$('.design-comments-cancel').click();
+  await flush();
+  assert.equal(ui.$('.design-comments'), null);
+  assert.equal(ui.$('.design-comment-switch'), null, 'Comment leaves with its review');
+  assert.ok(ui.hit('s0'), 'the set stays');
+});
+
 test('Back, the crumb, Whole board, Close and Escape all wait for a draft, an edit and a save in flight', async t => {
   const ui = workspace(t, [reviewNotice('q1', ['s0', 's1'])]);
   await onePin(ui);

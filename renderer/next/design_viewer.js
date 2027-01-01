@@ -45,7 +45,7 @@ function createDesignViewer(root, options = {}) {
   let catalog, homeData, etag, failed, notice, requestedTarget, active, canvas, answerBar, answerSet, reviewRow = '';
   let pinnedTarget = null, pinnedFailure = '';
   // Comment mode for the set a review owns, once its comment store is proven (design_comment_mode.js).
-  let commentMode = null, commentKey = '';
+  let commentMode = null, commentKey = '', commentSet = null, commentsLeft = false;
   // The review that owns what Design shows: { id, origin: card | tile | address, project_id, design_id, ids }.
   // Only an explicit open makes one (the Questions card, a tile on Home, or an address whose set is exactly one
   // open review); it lasts while Design shows that board, its set or no set, and goes Home, to another board or
@@ -650,9 +650,18 @@ function createDesignViewer(root, options = {}) {
   function paintComments(review, set) {
     const proven = review && set && review.revision_id === set.project.revision_id ? reviews.comments?.(review) : null;
     const key = proven ? JSON.stringify([review.id, review.revision_id, set.project.id, set.design.id]) : '';
-    if (commentMode && key !== commentKey) dropComments();
+    if (commentMode && key !== commentKey) {
+      // Answered in another window while a comment is being written: the text stays readable until Cancel.
+      if (sameSet(commentSet, set) && commentMode.summary().drafting) {
+        if (!commentsLeft) { commentsLeft = true; commentMode.reload(); }
+        return;
+      }
+      dropComments();
+    }
+    commentsLeft = false;
     if (!proven || commentMode) return;
     commentKey = key;
+    commentSet = set;
     const screens = new Map(review.screens.map(screen => [screen.view_id, screen]));
     commentMode = mountCommentMode({
       doc: document, switchHost: boardBar, panelHost: board, handle: proven,
@@ -671,6 +680,7 @@ function createDesignViewer(root, options = {}) {
         answerBar?.paint();
         placeCount();
         canvas?.resize(true);
+        if (commentsLeft && commentMode && !commentMode.summary().drafting) dropComments();
       },
     });
     commentMode.paint();
@@ -680,6 +690,8 @@ function createDesignViewer(root, options = {}) {
     commentMode?.destroy();
     commentMode = null;
     commentKey = '';
+    commentSet = null;
+    commentsLeft = false;
     answer.classList.remove('is-drafting');
     placeCount();
     canvas?.annotations();
