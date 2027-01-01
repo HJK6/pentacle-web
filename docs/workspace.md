@@ -23,9 +23,9 @@ assistant for help. See
 [when a thread stays open](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md#finish-a-discussion).
 
 In an agent’s chat, **Copy agent ID** stays beside the title and **Terminal**
-stays in the header. In a linked thread, **Open source** takes you back
-to the original thread. Choose **Remove link** to unlink a saved first
-message and keep its text.
+stays in the header. Choose **Remove link** to unlink a saved first
+message and keep its text. A thread started from another one shows no
+link back on Web. On the phone, **Open source** takes you to the original thread.
 
 ## Read times in Threads
 
@@ -138,8 +138,10 @@ is unchanged. A thread that was reopened since gets a new one.
 
 Change agent sends one
 `thread.replace.v1` request and then only shows what `thread.show` reports. While the
-change runs, the row above the composer counts from the daemon's start time, and a
-message is saved on the thread for whichever agent leads it afterwards. If the new
+change runs, the row above the composer counts from the daemon's start time. A
+request you enter under **Optional prompt** appears once in the conversation after the
+new agent takes over. Messages you send during the change wait and go to the agent
+that leads afterwards. If the new
 agent cannot start, the row offers Try again and ×. The button needs
 `replacement_protocol: "thread_replace_v1"`.
 
