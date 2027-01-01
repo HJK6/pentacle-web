@@ -157,10 +157,12 @@ export type ChatStoreDiagnosticsHook = (info: {
 type VoiceMeta = { voice: { duration_s: number } };
 // `waits`: verify itself waits for the present connection, so a send may outlive the one it began on.
 // Only a thread's own Chat has a `registration`; it names the agent the message was written to.
-type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => boolean | void };
+type RegisteredSend = { verify: (() => Promise<void>) & { registration?: { namespace: string; threadId: string; streamId?: string; generation: string } }; waits?: boolean; onAdmitted?: () => void; onRefused?: (error: unknown) => boolean | void };
+
+type TrackedSend = RegisteredSend & { order: number };
 
 /** A thread message that left its box and certainly did not reach the agent. */
-type UnsentThreadMessage = { id: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
+type UnsentThreadMessage = { id: string; order: number; streamId?: string; generation: string; namespace: string; threadId: string; text: string; attachments: ChatAttachment[] };
 
 /** A message without a file that has not arrived, as `restoreSend` takes it back on a new page. */
 export type SavedSend = {
@@ -315,7 +317,8 @@ export class ChatStoreController {
   private liveGuardScans = 0;
   private voiceMetas = new Map<string, VoiceMeta>();
   private sendSessionGenerations = new Map<string, string>();
-  private registeredSends = new Map<string, RegisteredSend>();
+  private registeredSends = new Map<string, TrackedSend>();
+  private sendOrder = 0;
   // They outlive the row: the chat of an agent that was replaced can close.
   private unsentMessages = new Map<string, UnsentThreadMessage>();
   // One attempt ended without a proof, so no later refusal proves that nothing arrived.
@@ -780,6 +783,20 @@ export class ChatStoreController {
         delete this.workingElapsedAnchors[streamId];
       }
     }
+    // Inventory drops a departed agent's chat. Keep its refused text until the thread
+    // takes it back, so the tab still has the original row to save across a reload.
+    // Walk the original sends in writing order, not the order the refusals arrived.
+    if (this.unsentMessages.size && next.optimisticSends !== this.state.optimisticSends) {
+      const kept: Record<string, OptimisticSend> = {}, requests: Record<string, string> = {};
+      for (const [id, send] of Object.entries(this.state.optimisticSends ?? {})) {
+        if (next.optimisticSends?.[id] || send.status !== 'failed' || send.attachments?.length
+            || !this.unsentMessages.has(id) || next.sessions.some(item => item.stream_id === send.stream_id)) continue;
+        kept[id] = send;
+        requests[send.request_id] = id;
+      }
+      if (Object.keys(kept).length) next = { ...next, optimisticSends: { ...kept, ...next.optimisticSends },
+        optimisticByRequestId: { ...requests, ...next.optimisticByRequestId } };
+    }
     // The shared reducer prunes optimistic state on echo. Retain only captions
     // that were already Sent and now have a correlated local USER row.
     let nextEvents: ReturnType<typeof selectPentacleDerivedEventIndex> | undefined;
@@ -1189,11 +1206,11 @@ export class ChatStoreController {
         previous: summaryFields(previousSession), previousOwner: priorOwner, written: summaryFields(writtenSession) });
       this.summaryOwners.set(streamId, optimisticId);
     }
-    if (reply.registered) this.registeredSends.set(optimisticId, reply.registered);
+    if (reply.registered) this.registeredSends.set(optimisticId, { ...reply.registered, order: ++this.sendOrder });
     if (reply.meta?.voice) this.voiceMetas.set(optimisticId, structuredClone(reply.meta));
     if (reply.identity?.originalRequest) this.originalRequests.set(optimisticId, structuredClone(reply.identity.originalRequest));
     if (restored) {
-      this.settleRestored(optimistic, restored, reply.registered);
+      this.settleRestored(optimistic, restored, this.registeredSends.get(optimisticId));
       return optimisticId;
     }
     this.setState(optimistic);
@@ -1242,7 +1259,7 @@ export class ChatStoreController {
       ...(check && { registered: { verify: check } }) });
   }
 
-  private settleRestored(state: PentacleStreamState, saved: SavedSend, registered?: RegisteredSend): void {
+  private settleRestored(state: PentacleStreamState, saved: SavedSend, registered?: TrackedSend): void {
     const { requestId, optimisticId, failure, unproved } = saved;
     const open = !failure || !!unproved;
     let next = open ? markOptimisticIndeterminateByRequestId(state, requestId, Date.now())
@@ -1473,7 +1490,7 @@ export class ChatStoreController {
     if (this.disposed || !this.sendBridge || this.sendDispatches.has(requestId)) return;
     this.sendDispatches.add(requestId);
     if (reconciling) this.reconcilingDispatches.add(requestId);
-    let returned = false, refused: RegisteredSend['onRefused'], registered: RegisteredSend | undefined;
+    let returned = false, refused: RegisteredSend['onRefused'], registered: TrackedSend | undefined;
     const firstWrite = !reconciling && !reconnectReplay && !this.unprovedSends.has(optimisticId);
     Promise.resolve()
       .then(async () => {
@@ -1804,10 +1821,13 @@ export class ChatStoreController {
     return false;
   }
 
-  private keepUnsent(registered: RegisteredSend | undefined, id: string, text: string, attachments: ChatAttachment[] = []): void {
+  private keepUnsent(registered: TrackedSend | undefined, id: string, text: string, attachments: ChatAttachment[] = []): void {
     const chat = registered?.verify.registration;
     // Before the hand-over the words are still in the box.
-    if (chat && !registered.onAdmitted) this.unsentMessages.set(id, { id, namespace: chat.namespace, threadId: chat.threadId, text, attachments });
+    if (chat && !registered.onAdmitted) this.unsentMessages.set(id, {
+      id, order: registered.order, streamId: chat.streamId, generation: chat.generation,
+      namespace: chat.namespace, threadId: chat.threadId, text, attachments,
+    });
   }
 
   /** `unsent`: a check before the write, the service's refusal or a receipt proves that nothing arrived. */

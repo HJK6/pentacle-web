@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep typing while a message is on its way. If several messages are refused, their text returns in writing order with your newer edits intact.
+- After an agent change or a reload, a refused thread message returns to the right conversation, including the new agent’s message box.
+
 - Threads keep their normal previews during a private review hold. Send a message to resume the discussion.
 
 - Every browser signed in to local Web now has Threads. Previously paired browsers keep their drafts. `unpair` retires only the old draft binding. To withdraw access, change the Web login secret and restart Web.

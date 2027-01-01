@@ -5,7 +5,7 @@ const { createThreadRecordRecovery } = require('./thread_record_recovery');
 const { threadMedia, closedDecision } = require('../../pentacle-chat-core/src/services/threadRecord.ts');
 const { mountDeliveryRow, mountDeliveryWorking } = require('./delivery_controls');
 const { ALREADY_SENDING, DRAFT_CHANGED, NOT_SENT } = require('./draft_claim');
-const { createDraftPictures } = require('./draft_records');
+const { createDraftPictures, createReturnedText } = require('./draft_records');
 
 async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, actions, makeIntent, getShow, isCurrent, isCurrentRead = isCurrent,
   leadChange, transcriptHost,
@@ -387,12 +387,13 @@ async function mountLedgerComposer(host, { compose, thread, outbox, draftQueue, 
   }
   input.addEventListener('input', changed);
   saveAgain.addEventListener('click', saveCurrent); update();
-  return { async bring(text, attachments, items) {
+  const returnedText = createReturnedText();
+  return { async bring(text, attachments, items, order) {
     while (claim.held) await claim.settled();
     if (!usable()) return false;
     pictures.adopt(items);
     composer.setSavedImages([...composer.savedImages(), ...attachments.filter(image => !composer.savedImages().some(saved => saved.key === image.key))]);
-    composer.setText([text, input.value].filter(Boolean).join('\n')); changed();
+    composer.setText(returnedText(input.value, text, order)); changed();
     await pending; return true;
   }, historyRendered(node, latestAccepted) {
     if (!voiceHandoff) return;

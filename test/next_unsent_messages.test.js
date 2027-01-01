@@ -26,7 +26,7 @@ function tab() {
         world.sends.push({ text, requestId, optimisticId });
         return world.answer();
       } } });
-    await settle(); app.open('fixture:a'); await settle();
+    await settle(); app.open(world.sessions[1].stream_id); await settle();
     const pane = css => app.$('[data-pane=chat] ' + css);
     return Object.assign(app, { row: () => pane('.slot-chat-send-status'), retry: () => pane('.slot-chat-send-retry'), pane,
       count: words => pane('.thread-inner').textContent.split(words).length - 1,
@@ -249,3 +249,97 @@ test('on a page several people open, a kept message shows only for the account t
   app = await world.page(t, shared);
   assert.equal(app.count('Synthetic private message'), 1);
 });
+
+for (const removedBeforeReload of [false, true])
+  test(`a refused thread message follows its thread after the agent leaves (removed before reload ${removedBeforeReload})`, async t => {
+    const world = tab(), words = 'Keep this for my thread', threadId = 'thr-' + '5'.repeat(32);
+    const registration = { namespace: ACCOUNT, threadId, streamId: 'fixture:a', generation: 'generation-a' };
+    world.answer = async () => ({ ok: false, code: 'thread_chat_stale', error: 'Synthetic refusal' });
+    let app = await world.page(t);
+    const verify = Object.assign(async () => {}, { registration });
+    const id = app.store.sendTurn('fixture:a', words, [], { registered: { verify } });
+    await settle();
+    assert.deepEqual([...app.store.unsentThreadMessages(ACCOUNT, threadId)].map(row => row.id), [id]);
+    world.sessions = [assistant, chat('b')];
+    if (removedBeforeReload) {
+      app.frame({ type: 'session.inventory', sessions: world.sessions }); await settle();
+    }
+    app.leave();
+    for (let i = 0; i < 2; i++) {
+      app = await world.page(t);
+      const refused = app.store.unsentThreadMessages(ACCOUNT, threadId);
+      assert.deepEqual([...refused].map(row => [row.id, row.text]), [[id, words]]);
+      assert.equal(app.store.unsentThreadMessages(ACCOUNT, 'other').length, 0);
+      assert.equal(app.count(words), 0, 'the new chat never gets the old message');
+      app.leave();
+    }
+    app.store.dropUnsentThreadMessage(id); app.leave();
+    assert.equal(world.saved, null);
+    assert.equal(world.sends.length, 1);
+  });
+
+test('removing the old agent before reload keeps the order of two refusals', async t => {
+  const world = tab(), threadId = 'thr-' + '5'.repeat(32), answers = [];
+  const registration = { namespace: ACCOUNT, threadId, streamId: 'fixture:a', generation: 'generation-a' };
+  world.answer = () => new Promise(resolve => answers.push(resolve));
+  const app = await world.page(t), verify = Object.assign(async () => {}, { registration });
+  for (const words of ['First', 'Second']) app.store.sendTurn('fixture:a', words, [], { registered: { verify } });
+  await settle();
+  assert.equal(answers.length, 2);
+  for (const refuse of answers.reverse()) {
+    refuse({ ok: false, code: 'thread_chat_stale', error: 'Synthetic refusal' }); await settle();
+  }
+  world.sessions = [assistant, chat('b')];
+  app.frame({ type: 'session.inventory', sessions: world.sessions }); await settle(); app.leave();
+  const next = await world.page(t);
+  const rows = next.store.unsentThreadMessages(ACCOUNT, threadId);
+  assert.deepEqual([...rows].sort((a, b) => a.order - b.order).map(row => row.text), ['First', 'Second']);
+  assert.equal(world.sends.length, 2);
+});
+
+for (const departed of [false, true])
+  test(`a shared page never restores another writer's refused thread row (agent gone ${departed})`, async t => {
+    const world = tab(), shared = { verifyPageViewer: true }, words = 'Private thread words';
+    const threadId = 'thr-' + '5'.repeat(32);
+    const registration = { namespace: ACCOUNT, threadId, streamId: 'fixture:a', generation: 'generation-a' };
+    world.answer = async () => ({ ok: false, code: 'thread_chat_stale', error: 'Synthetic refusal' });
+    let app = await world.page(t, shared);
+    const verify = Object.assign(async () => {}, { registration });
+    app.store.sendTurn('fixture:a', words, [], { registered: { verify } });
+    await settle(); app.leave();
+    const saved = world.saved;
+    assert.equal(JSON.parse(saved)[0].account, ACCOUNT);
+    if (departed) world.sessions = [assistant, chat('b')];
+    for (const account of [null, OTHER]) {
+      world.account = account;
+      app = await world.page(t, shared);
+      assert.equal(app.count(words), 0);
+      assert.equal(app.store.unsentThreadMessages(ACCOUNT, threadId).length, 0);
+      assert.equal(app.store.unsentThreadMessages(OTHER, threadId).length, 0);
+    }
+    world.account = ACCOUNT;
+    app = await world.page(t, shared);
+    assert.equal(app.store.unsentThreadMessages(ACCOUNT, threadId).length, 1);
+    assert.equal(world.sends.length, 1);
+  });
+
+for (const reload of [false, true])
+  test(`Retry keeps a message written while the service returns null (reload ${reload})`, async t => {
+    const world = tab(), words = 'While away';
+    world.answer = async () => ({ ok: false, error: 'Synthetic refusal', phase: 'not_started' });
+    let app = await world.page(t);
+    async function connect(account) {
+      if (reload) app.leave(); else app.disconnect({ epoch: world.epoch });
+      world.account = account;
+      world.epoch++;
+      if (reload) app = await world.page(t); else app.reconnect({ epoch: world.epoch });
+      await settle(); await settle();
+    }
+    await connect(null);
+    app.store.sendTurn('fixture:a', words); await settle();
+    assert.ok(app.retry());
+    await connect(ACCOUNT);
+    assert.equal(app.count(words), 1);
+    assert.ok(app.retry());
+    assert.equal(world.sends.length, 1);
+  });
