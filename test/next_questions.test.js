@@ -3,6 +3,7 @@
 const nodeTest = require('node:test');
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
+const { placed } = require('./helpers/question_places');
 const {
   buildQuestionPlacement,
   createQuestions,
@@ -174,7 +175,7 @@ test('questions arriving before inventory stay unplaced and never use the asking
   dom.window.close();
 });
 
-test('a parked lane with no preview question marks is searched for an off-preview member', () => {
+test('an older service: a member the preview leaves out places its question once its lane is read, and is never asked for', () => {
   const parked = lane('parked', [member('spec-first')], [{ goal_id:'goal-later', title:'Later goal' }], {
     state:'paused', parked:{reason:'fixture'}, members_total:12, open_questions:{count:0}, activity:null,
   });
@@ -183,7 +184,7 @@ test('a parked lane with no preview question marks is searched for an off-previe
   const { document, dom } = docWithMounts();
   const questions = createQuestions({ document, inventory:inventory([parked]), notifications:[q], laneReads:reads });
   assert.equal(questions.getSnapshot().list[0].placement.kind, 'unplaced');
-  assert.deepEqual(reads.requested, [['parked','members']]);
+  assert.deepEqual(reads.requested, []);
   reads.setRead('parked','members',{status:'held',detailRevision:'rev-1',reply:heldReply('parked',[member('spec-hidden','goal-later')])});
   assert.equal(questions.getSnapshot().list[0].placement.goalTitle, 'Later goal');
   questions.dispose(); dom.window.close();
@@ -200,7 +201,7 @@ test('a later complete inventory can place a question without treating an earlie
   questions.dispose(); dom.window.close();
 });
 
-test('placement uses previewed members and waits for held current-revision reads for hidden members and goals', () => {
+test('an older service: placement uses previewed members, and hidden members and goals only from held current-revision reads', () => {
   const first = lane('lane-a', [member('spec-preview', 'goal-visible')], [
     { goal_id: 'goal-visible', title: 'Visible goal' },
   ]);
@@ -218,7 +219,6 @@ test('placement uses previewed members and waits for held current-revision reads
   assert.equal(result.questions[0].placement.kind, 'lane_goal');
   assert.equal(result.questions[0].placement.goalTitle, 'Visible goal');
   assert.equal(result.questions[1].placement.kind, 'unplaced');
-  assert.deepEqual(result.requestedMembers, ['lane-b']);
 
   const heldMembers = createReads();
   const domData = docWithMounts();
@@ -233,7 +233,7 @@ test('placement uses previewed members and waits for held current-revision reads
     status: 'held', detailRevision: 'rev-1', reply: heldReply('lane-b', [member('spec-hidden', 'goal-hidden')]),
   });
   assert.equal(questions.getSnapshot().list[0].placement.kind, 'unplaced');
-  assert.deepEqual(heldMembers.requested.filter(([, kind]) => kind === 'goals'), [['lane-b', 'goals']]);
+  assert.deepEqual(heldMembers.requested, []);
   heldMembers.setRead('lane-b', 'goals', {
     status: 'held', detailRevision: 'rev-1', reply: heldReply('lane-b', [], [{ goal_id: 'goal-hidden', title: 'Hidden goal' }]),
   });
@@ -244,31 +244,19 @@ test('placement uses previewed members and waits for held current-revision reads
   domData.dom.window.close();
 });
 
-test('failed placement reads expose only their matching Retry and a complete no-match stays unplaced', () => {
-  const failedLane = lane('lane-failed', [member('spec-preview', null)], [], { members_total: 9 });
-  const reads = createReads({
-    'lane-failed:members:': { status: 'failed', error: 'read failed' },
-  });
-  const q = notification('question-unplaced', { question: { ...notification('question-unplaced').question, spec_id: 'spec-elsewhere' } });
-  const { document, dom } = docWithMounts();
-  const questions = createQuestions({ document, inventory: inventory([failedLane]), notifications: [q], laneReads: reads });
-  const item = questions.getSnapshot().list[0];
-  assert.equal(item.placement.kind, 'unplaced');
-  assert.deepEqual(item.placement.retryReads, [{ laneId: 'lane-failed', kind: 'members' }]);
-  questions.mountList(document.getElementById('list'));
-  const retry = document.querySelector('.next-question-retry');
-  assert.ok(retry);
-  retry.click();
-  assert.deepEqual(reads.retries, [['lane-failed', 'members', undefined]]);
-
-  reads.setRead('lane-failed', 'members', { status: 'held', detailRevision: 'rev-1', reply: heldReply('lane-failed', [member('spec-preview', null)]) });
-  assert.equal(questions.getSnapshot().list[0].placement.kind, 'unplaced');
-  assert.deepEqual(questions.getSnapshot().list[0].placement.retryReads, []);
-  assert.equal(document.querySelector('.next-question-retry'), null);
-  questions.dispose();
-  dom.window.close();
+test('what the service says outweighs what the page holds: previews, whole reads and an item it does not name', () => {
+  const shown = lane('lane-a', [member('spec-moved', 'goal-a'), member('spec-gone', 'goal-a')], [{ goal_id: 'goal-a', title: 'Goal A' }]);
+  const reads = createReads({ 'lane-a:members:': { status: 'held', detailRevision: 'rev-1', reply: heldReply('lane-a', [member('spec-moved', 'goal-a'), member('spec-gone', 'goal-a')]) } });
+  const ask = id => notification(id, { question: { ...notification(id).question, spec_id: `spec-${id}` } });
+  const notifications = ['moved', 'gone', 'elsewhere'].map(ask);
+  const places = said => buildQuestionPlacement({ inventory: said, notifications, laneReads: reads }).questions.map(({ placement }) => [placement.kind, placement.laneId, placement.goalTitle]);
+  const lanes = inventory([shown, lane('lane-b', [], [])]);
+  const none = ['unplaced', undefined, undefined];
+  assert.deepEqual(places(placed(lanes, { 'spec-moved': ['lane-b', 'goal-b', 'Goal past the preview'], 'spec-elsewhere': ['lane-not-listed'] })), [['lane_goal', 'lane-b', 'Goal past the preview'], none, none]);
+  assert.deepEqual(places(placed(lanes, { 'spec-moved': ['lane-b'] })), [['lane', 'lane-b', undefined], none, none]);
+  assert.deepEqual(places(placed(lanes, {})), [none, none, none]);
+  assert.deepEqual(reads.requested, []);
 });
-
 test('a question heading draws its lane\'s symbol, or the fallback symbol when the lane has none', () => {
   for (const [icon, shown] of [['flask', 'flask'], [null, 'unknown'], ['newer-than-this-build', 'unknown']]) {
     const data = inventory([lane('lane-a', [member('spec-a')], [], { icon })]);

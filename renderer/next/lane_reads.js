@@ -52,7 +52,12 @@ function errorMessage(error) {
   return 'Lane details unavailable';
 }
 
-function createLaneReads({ show, now = () => Date.now(), document: pageDocument = globalThis.document } = {}) {
+/**
+ * `needed(lane)` tells whether a lane that was read once is needed now: it is on screen, or its read gives an open question
+ * its place. Any other lane is let go when its next read is due and read again once somebody asks for it. So a restarted
+ * service, which no longer knows what this page holds, does not send every lane in full again.
+ */
+function createLaneReads({ show, now = () => Date.now(), document: pageDocument = globalThis.document, needed = () => true } = {}) {
   if (typeof show !== 'function') throw new TypeError('show must be a function');
 
   let inventory = null;
@@ -140,6 +145,12 @@ function createLaneReads({ show, now = () => Date.now(), document: pageDocument 
     return stateFor(kind === 'goals' ? goalEntry : entryFor(laneId, kind, goalId));
   }
 
+  /** The goals this page last read for a lane, also once the lane was let go: enough to link a goal's name, never to draw its state. */
+  function lastGoals(laneId) {
+    const reply = (entryFor(laneId, 'members') || {}).baseReply || (entryFor(laneId, 'goals') || {}).baseReply;
+    return Array.isArray(reply?.projection?.goals) ? reply.projection.goals : [];
+  }
+
   function makeWaiter(entry) {
     if (entry.waiter) return entry.waiter.promise;
     let resolve;
@@ -174,6 +185,26 @@ function createLaneReads({ show, now = () => Date.now(), document: pageDocument 
     entry.settledAt = now();
     settleWaiter(entry);
     emit();
+  }
+
+  /**
+   * Nothing of a lane let go is drawn. Its last reply stays as the base of a change-only read. Called once the needed reads
+   * have started, so that a question waiting for one of them does not ask for these.
+   */
+  function letGo(entries) {
+    for (const entry of entries) {
+      entry.token += 1;
+      clearWaiting(entry);
+      entry.active = false;
+      entry.status = 'idle';
+      entry.reply = null;
+      entry.detailRevision = null;
+      entry.error = null;
+      entry.deferred = false;
+      entry.hiddenRevisionChanged = false;
+      settleWaiter(entry);
+    }
+    if (entries.length) emit();
   }
 
   function hold(entry, reply, revision) {
@@ -605,7 +636,14 @@ function createLaneReads({ show, now = () => Date.now(), document: pageDocument 
         if (item.status !== 'idle') emit();
         continue;
       }
-      if (item.stale || item.pair !== lanePair(lane)) readSlices(item);
+      if (!item.stale && item.pair === lanePair(lane)) continue;
+      if (needed(lane)) readSlices(item);
+      else {
+        item.token += 1;
+        clearSlicesWait(item);
+        slices.delete(item.laneId);
+        emit();
+      }
     }
   }
 
@@ -615,6 +653,7 @@ function createLaneReads({ show, now = () => Date.now(), document: pageDocument 
       .filter(lane => lane && typeof lane.lane_id === 'string')
       .map(lane => [lane.lane_id, lane]));
     lanes = nextLanes;
+    const unneeded = [];
 
     for (const entry of reads.values()) {
       const nextLane = laneFor(entry.laneId);
@@ -688,9 +727,13 @@ function createLaneReads({ show, now = () => Date.now(), document: pageDocument 
         }
         // Most pushes change only presence; a read is due on a new revision or an old result.
         const due = seatChanged || revisionChanged || oldVersion !== nextVersion || now() - entry.settledAt > SETTLED_REFRESH_MS;
-        if (entry.active && due) start(entry, { preserveReply: !revisionChanged && entry.detailRevision === nextRevision });
+        if (entry.active && due) {
+          if (needed(nextLane)) start(entry, { preserveReply: !revisionChanged && entry.detailRevision === nextRevision });
+          else unneeded.push(entry);
+        }
       }
     }
+    letGo(unneeded);
     updateSlices();
   }
 
@@ -740,14 +783,17 @@ function createLaneReads({ show, now = () => Date.now(), document: pageDocument 
 
   pageDocument?.addEventListener?.('visibilitychange', () => {
     if (hidden()) return;
+    const unneeded = [];
     for (const entry of reads.values()) {
       if (!entry.active || !laneFor(entry.laneId)) continue;
       if (entry.deferred || (entry.status !== 'loading'
         && (entry.hiddenRevisionChanged || now() - entry.settledAt > SETTLED_REFRESH_MS))) {
+        if (!needed(laneFor(entry.laneId))) { unneeded.push(entry); continue; }
         start(entry, { preserveReply: currentReply(entry) !== null, resetRestarts: !entry.deferred });
       }
       entry.hiddenRevisionChanged = false;
     }
+    letGo(unneeded);
     for (const resolve of visibilityWaiters) resolve();
     visibilityWaiters.clear();
   });
@@ -759,6 +805,7 @@ function createLaneReads({ show, now = () => Date.now(), document: pageDocument 
     requestGoal,
     requestSlices,
     getRead,
+    lastGoals,
     getSlices,
     disconnected,
     retry,

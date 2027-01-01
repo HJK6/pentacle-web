@@ -116,7 +116,6 @@ test('U4: a question before the first inventory frame stays unplaced, then moves
 
   let item = questions.getSnapshot().list[0];
   assert.equal(item.placement.kind, 'unplaced');
-  assert.deepEqual(item.placement.retryReads, []);
   assert.equal(document.querySelector('.next-question-heading-title').textContent, 'Question late-frame');
   assert.equal(document.querySelector('.next-question-chat-link'), null);
 
@@ -157,7 +156,7 @@ test('U4 and U5: a complete eight-member preview places a lane-only question wit
   dom.window.close();
 });
 
-test('U4 and U5: a previewed member with an unsent goal waits for the goal read, shows Retry on failure, then has lane and goal cards', () => {
+test('U4 and U5: an older service: a previewed member with an unsent goal has lane and goal cards once its lane is read', () => {
   const reads = readStore();
   const laneValue = lane('goal-lane', [member('spec-goal', 'goal-hidden', 'Synthetic spec')], {
     goals_total: 1,
@@ -174,16 +173,11 @@ test('U4 and U5: a previewed member with an unsent goal waits for the goal read,
 
   let item = questions.getSnapshot().list[0];
   assert.equal(item.placement.kind, 'unplaced');
-  assert.deepEqual(reads.requested, [['goal-lane', 'goals']]);
-  assert.deepEqual(item.placement.retryReads, []);
+  assert.deepEqual(reads.requested, []);
   reads.setRead('goal-lane', 'goals', { status: 'failed', error: 'synthetic read failure' });
   item = questions.getSnapshot().list[0];
   assert.equal(item.placement.kind, 'unplaced');
-  assert.deepEqual(item.placement.retryReads, [{ laneId: 'goal-lane', kind: 'goals' }]);
   assert.equal(document.querySelector('.next-question-heading-title').textContent, 'Question goal-question');
-  assert.ok(document.querySelector('.next-question-retry'));
-  document.querySelector('.next-question-retry').click();
-  assert.deepEqual(reads.retries, [['goal-lane', 'goals', undefined]]);
 
   reads.setRead('goal-lane', 'goals', {
     status: 'held',
@@ -239,50 +233,8 @@ test('U4: a truncated frame with every lane read held and no match leaves the sp
 
   const item = questions.getSnapshot().list[0];
   assert.equal(item.placement.kind, 'unplaced');
-  assert.deepEqual(item.placement.retryReads, []);
-  assert.equal(item.placement.retryLaneIds.length, 0);
   assert.equal(document.querySelector('.next-question-heading-title').textContent, 'Question outside-all-lanes');
   assert.equal(document.querySelector('.next-question-chat-link'), null);
-  assert.equal(document.querySelector('.next-question-retry'), null);
-  assert.deepEqual(reads.requested, []);
-
-  questions.dispose();
-  dom.window.close();
-});
-
-test('U4: Retry searches the one failed lane after held reads in other lanes find no member', () => {
-  const failedLane = lane('retry-lane', [member('spec-preview')], { members_total: 12 });
-  const heldLane = lane('already-read-lane', [member('another-preview')], { members_total: 12 });
-  const reads = readStore({
-    'retry-lane:members:': { status: 'failed', error: 'synthetic failure' },
-    'already-read-lane:members:': {
-      status: 'held', detailRevision: 'rev-a',
-      reply: heldReply('already-read-lane', [member('another-preview')]),
-    },
-  });
-  const { document, dom } = mounts();
-  const questions = createQuestions({
-    document,
-    inventory: inventory([failedLane, heldLane]),
-    notifications: [notice('retry-found', 'spec-retry-found')],
-    laneReads: reads,
-  });
-  questions.mountList(document.getElementById('list'));
-
-  let item = questions.getSnapshot().list[0];
-  assert.equal(item.placement.kind, 'unplaced');
-  assert.deepEqual(item.placement.retryReads, [{ laneId: 'retry-lane', kind: 'members' }]);
-  document.querySelector('.next-question-retry').click();
-  assert.deepEqual(reads.retries, [['retry-lane', 'members', undefined]]);
-
-  reads.setRead('retry-lane', 'members', {
-    status: 'held',
-    detailRevision: 'rev-a',
-    reply: heldReply('retry-lane', [member('spec-retry-found')]),
-  });
-  item = questions.getSnapshot().list[0];
-  assert.equal(item.placement.kind, 'lane');
-  assert.equal(item.placement.laneId, 'retry-lane');
   assert.equal(document.querySelector('.next-question-retry'), null);
   assert.deepEqual(reads.requested, []);
 
@@ -320,7 +272,6 @@ test('U4: changing detail_revision discards a held member read and a superseded 
   });
   let item = questions.getSnapshot().list[0];
   assert.equal(item.placement.kind, 'unplaced');
-  assert.equal(item.placement.retryReads.length, 0);
 
   reads.setRead('changing-lane', 'members', {
     status: 'held',

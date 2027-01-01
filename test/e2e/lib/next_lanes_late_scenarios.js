@@ -575,12 +575,12 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
 
   const rootFailed = await laneRootEvidence(session, L11_ID);
   const failedL11Calls = await laneCallEvidence(session, L11_ID);
-  // D23: the home card reads the inventory alone, so it has no goals read to fail and no Retry; questions read the lane below.
+  // D23: the home card reads the inventory alone, so it has no goals read to fail and no Retry.
   // D24: the gate's daemon serves the updates feed, so the card leads with its first two previews, both blocked, as on the
   // phone; with the feed off it has none (test/next_lanes.test.js, "the L11 card from home draws no lead goal rows without the
   // updates feed…").
   const leadRows = l11.inventory.goals.slice(0, 2).map(goal => `${goal.title}blocked`);
-  check(report, 'E8: the L11 card is drawn from the inventory with its two blocked lead goals, no Retry and no members read before question-driven reads',
+  check(report, 'E8: the L11 card is drawn from the inventory with its two blocked lead goals, no Retry and no members read',
     !!rootFailed && !/Retry/.test(rootFailed.text) && JSON.stringify(rootFailed.attention.map(row => row.title)) === JSON.stringify(leadRows)
       && !failedL11Calls.some(call => call.revision === REVISION_A && call.membersLimit === 32),
     { rootFailed, failedL11Calls, leadRows });
@@ -611,10 +611,10 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
   const ordinaryUnaffected = await questionEvidence(session, ids[3]);
   const noRoadPreview = await questionEvidence(session, ids[4]);
   const failedL11AfterQuestions = await laneCallEvidence(session, L11_ID);
-  check(report, 'E8: previewed and off-preview L11 questions keep their own titles, Retry, and answer forms',
-    previewFailed?.ownTitle === 'Synthetic preview question' && !previewFailed.linkTitle && previewFailed.retry && !previewFailed.isChatLink
+  check(report, 'E8: previewed and off-preview questions show their lane, goal and answer forms although L11 cannot be read',
+    previewFailed?.linkTitle?.includes('Fixture lane eleven') && previewFailed.goalTitle === previewGoal.title && !previewFailed.retry && !previewFailed.isChatLink
       && previewFailed.hasForm && previewFailed.hasSend && previewFailed.optionCount > 0
-      && offPreviewFailed?.ownTitle === 'Synthetic off-preview question' && !offPreviewFailed.linkTitle && offPreviewFailed.retry && !offPreviewFailed.isChatLink
+      && offPreviewFailed?.linkTitle?.includes('Fixture lane eleven') && offPreviewFailed.goalTitle === offPreviewGoal.title && !offPreviewFailed.retry && !offPreviewFailed.isChatLink
       && offPreviewFailed.hasForm && offPreviewFailed.hasSend && offPreviewFailed.optionCount > 0,
     { previewFailed, offPreviewFailed });
   for (const questionId of ids.slice(0, 2)) {
@@ -626,12 +626,12 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
   }
   const selectedPreviewFailed = await questionEvidence(session, ids[0]);
   const selectedOffPreviewFailed = await questionEvidence(session, ids[1]);
-  check(report, 'E8: both failed-read L11 question forms accept a choice and enable Send',
+  check(report, 'E8: both L11 question forms accept a choice and enable Send',
     selectedPreviewFailed?.hasForm && selectedPreviewFailed.hasSend && selectedPreviewFailed.optionCount > 0 && !selectedPreviewFailed.sendDisabled
       && selectedOffPreviewFailed?.hasForm && selectedOffPreviewFailed.hasSend && selectedOffPreviewFailed.optionCount > 0 && !selectedOffPreviewFailed.sendDisabled,
     { selectedPreviewFailed, selectedOffPreviewFailed });
-  check(report, 'E8: a no-lane spec also shows Retry while L11 could not be searched',
-    noLaneFailed?.ownTitle === 'Synthetic no-lane question' && !noLaneFailed.linkTitle && noLaneFailed.retry && !noLaneFailed.isChatLink && noLaneFailed.optionCount > 0,
+  check(report, 'E8: a no-lane spec keeps its own title without Retry',
+    noLaneFailed?.ownTitle === 'Synthetic no-lane question' && !noLaneFailed.linkTitle && !noLaneFailed.retry && !noLaneFailed.isChatLink && noLaneFailed.optionCount > 0,
     noLaneFailed);
   check(report, 'E8: the ordinary lane question remains placed with pristine answer options and a disabled Send',
     ordinaryUnaffected?.linkTitle?.includes('Fixture unaffected lane')
@@ -639,14 +639,14 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
       && ordinaryUnaffected.hasForm && ordinaryUnaffected.hasSend
       && ordinaryUnaffected.optionCount > 0 && ordinaryUnaffected.sendDisabled,
     ordinaryUnaffected);
-  check(report, 'E8: the accepted L65 preview question has pristine answer options and a disabled Send before the goals-only read',
+  check(report, 'E8: the accepted L65 preview question has pristine answer options and a disabled Send',
     noRoadPreview?.linkTitle?.includes('Fixture L65 lane')
       && noRoadPreview.goalTitle === noRoad.goals.find(goal => goal.goal_id === noRoad.members.find(member => member.spec_id === noRoad.questionSpecId).goal_id)?.title
       && !noRoadPreview.retry && noRoadPreview.hasForm && noRoadPreview.hasSend
       && noRoadPreview.optionCount > 0 && noRoadPreview.sendDisabled,
     noRoadPreview);
-  check(report, 'E8: off-preview questions trigger the full L11 membership read',
-    failedL11AfterQuestions.some(call => call.revision === REVISION_A && call.membersLimit === 32),
+  check(report, 'E8: no question reads L11',
+    failedL11AfterQuestions.length === 0,
     { failedL11AfterQuestions });
   check(report, 'E8: all five questions remain counted while lane detail is unavailable',
     await hasOpenQuestionsControl(session, 5), { ids });
@@ -655,7 +655,6 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
   const noRoadRootCalls = await laneCallEvidence(session, L65_ID);
   // D23, D24: the capped L65 lane reads no goals page from home; its question mark comes from the inventory preview, and
   // its preview has no lead goal to show, so the card shows none (the gate serves the updates feed).
-  // A slices read beside the questions' L65 members read is one member too, but no goals page, so it is not counted.
   check(report, 'E8: the capped L65 lane shows its question mark from the inventory and reads no goals page from home',
     rootNoRoad?.questionMark === true && rootNoRoad.attention.length === 0
       && !noRoadRootCalls.some(call => call.membersLimit === 1 && !call.withSlices),
@@ -667,9 +666,9 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
   const callsAfterFlush = await session.eval('window.__nextLanes.calls.length');
   const afterWaitPreview = await questionEvidence(session, ids[0]);
   const afterWaitOffPreview = await questionEvidence(session, ids[1]);
-  check(report, 'E8: a two-frame checkpoint does not invent headings or issue extra reads while reads remain failed',
-    callsAfterFlush === callsBeforeFlush && afterWaitPreview?.ownTitle === 'Synthetic preview question' && !afterWaitPreview.linkTitle && afterWaitPreview.retry
-      && afterWaitOffPreview?.ownTitle === 'Synthetic off-preview question' && !afterWaitOffPreview.linkTitle && afterWaitOffPreview.retry
+  check(report, 'E8: a two-frame checkpoint keeps the headings and issues no reads',
+    callsAfterFlush === callsBeforeFlush && afterWaitPreview?.goalTitle === previewGoal.title && !afterWaitPreview.retry
+      && afterWaitOffPreview?.goalTitle === offPreviewGoal.title && !afterWaitOffPreview.retry
       && !afterWaitPreview.isChatLink && !afterWaitOffPreview.isChatLink,
     { afterWaitPreview, afterWaitOffPreview, callsBeforeFlush, callsAfterFlush });
 
@@ -688,37 +687,9 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
 
   await closeQuestionList(session);
   await session.eval(`window.__nextLanes.failures.delete(${JSON.stringify(L11_ID)}); true`);
-  // D23: the home card has no goals read to retry; the lane recovers through its question's own Retry below.
-  const callsAfterRootRetry = await laneCallEvidence(session, L11_ID);
-
-  await showQuestion(session, ids[1]);
-  const offPreviewRetry = `${questionSelector(ids[1])} ${IDENTITY_RETRY}`;
-  await session.waitFor(`!!document.querySelector(${JSON.stringify(offPreviewRetry)})`, { timeoutMs: ctx.timeoutMs });
-  const callsBeforeQuestionRetry = callsAfterRootRetry.length;
-  await session.click(offPreviewRetry);
-  await session.waitFor(`window.__nextLanes.calls.filter(call => call.laneId === ${JSON.stringify(L11_ID)}).length > ${callsBeforeQuestionRetry}`, { timeoutMs: ctx.timeoutMs });
-  for (const [id, goal] of [[ids[0], previewGoal], [ids[1], offPreviewGoal]]) {
-    await showQuestion(session, id);
-    await session.waitFor(`document.querySelector(${JSON.stringify(questionSelector(id))})?.querySelector('.next-question-goal-title')?.textContent === ${JSON.stringify(goal.title)}`, { timeoutMs: ctx.timeoutMs });
-  }
-  await session.waitFor(`(() => {
-    const row=document.querySelector('.next-lanes-card[data-lane-id=${JSON.stringify(L11_ID)}]')?.closest('.next-lanes-card-wrap');
-    return !!row?.querySelector('.next-lanes-qm');
-  })()`, { timeoutMs: ctx.timeoutMs });
-  const previewPlaced = await questionEvidence(session, ids[0]);
-  const offPreviewPlaced = await questionEvidence(session, ids[1]);
-  const callsAfterQuestionRetry = await laneCallEvidence(session, L11_ID);
-  check(report, 'E8: the question Retry issues the failed members read for the current lane revision',
-    callsAfterQuestionRetry.slice(callsBeforeQuestionRetry).some(call => call.revision === REVISION_A && call.membersLimit === 32),
-    { callsBeforeQuestionRetry, callsAfterQuestionRetry });
-  check(report, 'E8: Retry on an L11 question finds both specs and restores lane plus goal headings',
-    [previewPlaced, offPreviewPlaced].every(item => item?.linkTitle?.includes('Fixture lane eleven') && item.goalTitle)
-      && previewPlaced.goalTitle === previewGoal.title && offPreviewPlaced.goalTitle === offPreviewGoal.title,
-    { previewPlaced, offPreviewPlaced });
-
   const rootWithQuestions = await laneRootEvidence(session, L11_ID);
   // D24: with the feed on, the recovered card still leads with the same two blocked previews (leadRows, above).
-  check(report, 'E8: the recovered L11 card keeps its question mark and its two blocked lead goals',
+  check(report, 'E8: the L11 card keeps its question mark and its two blocked lead goals',
     rootWithQuestions?.questionMark === true && JSON.stringify(rootWithQuestions.attention.map(row => row.title)) === JSON.stringify(leadRows),
     { rootWithQuestions, leadRows });
 
@@ -726,21 +697,22 @@ async function runDataRecovery(ctx, { ownedIds, hooks }) {
   await session.click(`${questionSelector(ids[1])} .next-question-heading-link`);
   await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level === 'spec'", { timeoutMs: ctx.timeoutMs });
   await selectQuestionCard(session, ids[1], ctx.timeoutMs);
-  check(report, 'E8: the recovered question card appears at spec level',
+  check(report, 'E8: the question card appears at spec level once L11 can be read again',
     await session.eval(`document.querySelector('.next-lanes-scroll .next-question-card')?.dataset.questionId === ${JSON.stringify(ids[1])}`));
   await session.click('.next-lanes-back');
   await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level === 'goal'", { timeoutMs: ctx.timeoutMs });
   await selectQuestionCard(session, ids[1], ctx.timeoutMs);
-  check(report, 'E8: the recovered question card appears at goal level',
+  check(report, 'E8: the question card appears at goal level once L11 can be read again',
     await session.eval(`document.querySelector('.next-lanes-scroll .next-question-card')?.dataset.questionId === ${JSON.stringify(ids[1])}`));
   await session.click('.next-lanes-back');
   await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level === 'lane'", { timeoutMs: ctx.timeoutMs });
   await selectQuestionCard(session, ids[1], ctx.timeoutMs);
-  check(report, 'E8: the recovered question card appears at lane level',
+  check(report, 'E8: the question card appears at lane level once L11 can be read again',
     await session.eval(`document.querySelector('.next-lanes-scroll .next-question-card')?.dataset.questionId === ${JSON.stringify(ids[1])}`));
 
   // The lane changes while its drawn page shows the off-preview question's card: its members read at the new revision is
   // held for 2.5 s, and at every animation frame of the hold the page and the card are drawn and Loading lane is not.
+  await session.waitFor("!!document.querySelector('.next-lanes-scroll [data-testid=next-lanes-lane]')", { timeoutMs: ctx.timeoutMs });
   const l11B = makeL11({ revision: REVISION_B, previewQuestionIds: [previewId], offPreviewQuestionIds: [offPreviewId] });
   await session.eval(`(() => {
     const control = window.__nextLanes;
@@ -854,7 +826,6 @@ function createE9Fixture() {
     memberCount: 8,
   });
   const { l11A, l11B, movedLane, movedSpecId } = e9MovedRevisionFixture(movedQuestionId);
-  const movedLaneId = movedLane.inventory.lane_id;
   const hiddenSpecId = 'spec_gate__next_lanes_hidden_fixture';
   const hidden = makeOrdinaryLane({
     laneId: fixtureLaneId('z-omitted-paused'),
@@ -896,8 +867,6 @@ function createE9Fixture() {
   const bridge = {
     versions,
     holdRules: [
-      { laneId: PARKED_ID, goalId: null, membersLimit: 32, remaining: 1 },
-      { laneId: movedLaneId, goalId: null, membersLimit: 32, remaining: 1 },
       { laneId: L11_ID, goalId: null, membersLimit: 32, remaining: 2 },
       { laneId: L11_ID, goalId: l11A.members.find(member => member.spec_id === movedSpecId).goal_id,
         revision: REVISION_B, membersLimit: 32, remaining: 1 },
@@ -1035,7 +1004,6 @@ async function runDataEvidence(ctx, { ownedIds, hooks }) {
     { firstFrameReceipt, acceptedFrame: acceptedFirstFrame
       ? { frameSequence: acceptedFirstFrame.frameSequence, flushSequence: acceptedFirstFrame.renderFrame }
       : null, normalizedParked });
-  await session.waitFor(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(PARKED_ID)} && item.revision === ${JSON.stringify(REVISION_A)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`, { timeoutMs: ctx.timeoutMs });
   const reconnectEvidence = await reconnectAndReplaceSubscription(ctx);
   await session.waitFor(`(window.PentacleChatStore?.getState?.()?.notifications || [])
     .some(item => item?.question?.question_id === ${JSON.stringify(parkedQuestionId)})`,
@@ -1052,8 +1020,7 @@ async function runDataEvidence(ctx, { ownedIds, hooks }) {
   const frameAfterReconnect = await currentFrameEvidence(session);
   const parkedAfterReconnect = await questionEvidence(session, parkedQuestionId);
   const ordinaryAfterReconnect = await questionEvidence(session, ordinaryQuestionId);
-  const parkedStillPending = await session.eval(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(PARKED_ID)}
-    && item.revision === ${JSON.stringify(REVISION_A)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`);
+  const readsAfterReconnect = await session.eval('window.__nextLanes.calls.length');
   check(report, 'E9(b): a real /cc reconnect retains connection, session and owned-notification state',
     reconnectEvidence.after.socketSequence > reconnectEvidence.before.socketSequence
       && reconnectEvidence.after.socketReadyState === 1
@@ -1088,12 +1055,11 @@ async function runDataEvidence(ctx, { ownedIds, hooks }) {
       && frameAfterReconnect.frameSequence === firstFrameReceipt.frameSequence
       && frameAfterReconnect.truncated === true
       && frameAfterReconnect.laneIds[63] === PARKED_ID
-      && parkedStillPending
-      && parkedAfterReconnect?.ownTitle === 'Synthetic parked ninth-member question'
-      && !parkedAfterReconnect.linkTitle && !parkedAfterReconnect.retry
+      && readsAfterReconnect === 0
+      && parkedAfterReconnect?.linkTitle?.includes('Fixture parked lane') && !parkedAfterReconnect.retry
       && ordinaryAfterReconnect?.linkTitle?.includes('Fixture ordinary lane'),
     { before: reconnectEvidence.before, replacement: reconnectEvidence.replacement, after: reconnectEvidence.after,
-      frameAfterReconnect, parkedStillPending, parkedAfterReconnect, ordinaryAfterReconnect });
+      frameAfterReconnect, readsAfterReconnect, parkedAfterReconnect, ordinaryAfterReconnect });
   await verifyE9Placement(ctx, fixture);
 }
 
@@ -1107,35 +1073,16 @@ async function verifyE9Placement(ctx, fixture) {
     .some(row => row?.stream_id === ${JSON.stringify(PRODUCER)})`);
   check(report, 'E9(b): the omitted-lane question producer remains a listed chat after the truncated frame',
     producerListedAfterFrame === true, { producer: PRODUCER, producerListedAfterFrame });
-  check(report, 'E9(b): the truncated frame places only the ordinary preview question before the parked read lands',
-    afterFirstFrame[1]?.linkTitle?.includes('Fixture ordinary lane')
-      && afterFirstFrame[1]?.goalTitle === ordinary.goals[0].title
-      && [0, 2, 3, 4].every(index => afterFirstFrame[index]?.ownTitle && !afterFirstFrame[index].linkTitle && !afterFirstFrame[index].isChatLink),
+  check(report, 'E9(a): the frame alone places the ninth member beyond the preview and the previewed one, without reading a lane',
+    afterFirstFrame[0]?.linkTitle?.includes('Fixture parked lane') && afterFirstFrame[0].goalTitle === parked.goals[0].title
+      && afterFirstFrame[1]?.linkTitle?.includes('Fixture ordinary lane') && afterFirstFrame[1].goalTitle === ordinary.goals[0].title
+      && [0, 1].every(index => !afterFirstFrame[index].isChatLink && !afterFirstFrame[index].retry)
+      && await session.eval('window.__nextLanes.calls.length') === 0,
     afterFirstFrame);
-  check(report, 'E9(b): a spec in a lane omitted by the truncated frame stays under its own title with no Retry',
-    afterFirstFrame[3]?.ownTitle === 'Synthetic truncated-hidden question'
-      && !afterFirstFrame[3].linkTitle && !afterFirstFrame[3].isChatLink && !afterFirstFrame[3].retry,
-    afterFirstFrame[3]);
-  check(report, 'E9(a): the parked ninth-member question remains its own title while the members read is held',
-    afterFirstFrame[0]?.ownTitle === 'Synthetic parked ninth-member question'
-      && !afterFirstFrame[0].linkTitle && !afterFirstFrame[0].isChatLink && !afterFirstFrame[0].retry,
-    afterFirstFrame[0]);
-
-  const releasedParked = await session.eval(`window.__nextLanesReleaseMatchingAndFlush({ laneId: ${JSON.stringify(PARKED_ID)}, goalId: null, membersLimit: 32, revision: ${JSON.stringify(REVISION_A)} })`);
-  check(report, 'E9(a): the held parked members page is released and flushed at revision A',
-    releasedParked?.released === true && releasedParked.status === 'resolved'
-      && releasedParked.laneId === PARKED_ID
-      && releasedParked.requestedRevision === REVISION_A && releasedParked.answeredRevision === REVISION_A
-      && releasedParked.frameProcessed === true,
-    flushReceipt(releasedParked));
-  await showQuestion(session, parkedQuestionId);
-  await session.waitFor(`!!document.querySelector(${JSON.stringify(`${questionSelector(parkedQuestionId)} .next-question-heading-link .next-question-goal-title`)})`, { timeoutMs: ctx.timeoutMs });
-  const afterParkedRead = await questionEvidence(session, parkedQuestionId);
-  check(report, 'E9(a): after the parked lane members read, the ninth-member question is headed by its lane and goal',
-    afterParkedRead?.linkTitle?.includes('Fixture parked lane')
-      && afterParkedRead.goalTitle === parked.goals[0].title
-      && !afterParkedRead.isChatLink,
-    afterParkedRead);
+  check(report, 'E9(b): a spec in no lane, or in one omitted by the truncated frame, stays under its own title with no Retry',
+    [2, 3, 4].every(index => afterFirstFrame[index]?.ownTitle && !afterFirstFrame[index].linkTitle
+      && !afterFirstFrame[index].isChatLink && !afterFirstFrame[index].retry),
+    afterFirstFrame);
 
   const laterFrame = truncatedInventoryFrame([parked, ordinary, lateB], hidden);
   const laterFrameReceipt = await emitInventory(session, laterFrame);
@@ -1163,7 +1110,8 @@ async function verifyE9Placement(ctx, fixture) {
 
   const frameA = truncatedInventoryFrame([parked, ordinary, lateB, l11A], hidden);
   const frameAReceipt = await emitInventory(session, frameA);
-  await session.waitFor(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(L11_ID)} && item.revision === ${JSON.stringify(REVISION_A)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`, { timeoutMs: ctx.timeoutMs });
+  await showQuestion(session, movedQuestionId);
+  await session.waitFor(`!!document.querySelector(${JSON.stringify(`${questionSelector(movedQuestionId)} .next-question-heading-link .next-question-goal-title`)})`, { timeoutMs: ctx.timeoutMs });
   const evidenceAtA = await laneBridgeEvidence(session);
   const normalizedA = normalizedLane(evidenceAtA, L11_ID);
   const previewA = normalizedA?.progress?.members || [];
@@ -1178,17 +1126,22 @@ async function verifyE9Placement(ctx, fixture) {
       && l11AQuestionMember?.open_questions?.count === 1,
     { rawPreview: l11A.inventory.members.map(member => member.spec_id),
       normalizedPreview: previewA, membersTotal: l11A.inventory.members_total, detailMember: l11AQuestionMember });
-  check(report, 'E9(d): the A renderer checkpoint is accepted and the moved question stays unplaced immediately before B',
+  check(report, 'E9(d): the A renderer checkpoint is accepted and places the question beyond the preview at its A goal',
     frameAReceipt.accepted === true
       && normalizedA?.detail_revision === REVISION_A
       && evidenceAtA.frameSequence === frameAReceipt.frameSequence
       && (evidenceAtA.acceptedFrames || []).some(item => item.frameSequence === frameAReceipt.frameSequence
         && normalizedLane(item, L11_ID)?.detail_revision === REVISION_A)
-      && movedAtA?.ownTitle === 'Synthetic revision-moved question' && !movedAtA.linkTitle && !movedAtA.isChatLink && !movedAtA.retry,
+      && movedAtA?.linkTitle?.includes(l11A.inventory.title) && !movedAtA.isChatLink && !movedAtA.retry
+      && movedAtA.goalTitle === l11A.goals.find(goal => goal.goal_id === l11AQuestionMember.goal_id)?.title
+      && await session.eval('window.__nextLanes.calls.length') === 0,
     { frameAReceipt, frameSequence: evidenceAtA.frameSequence, flushSequence: evidenceAtA.renderFrame,
       normalizedRevision: normalizedA?.detail_revision, movedAtA });
+  await closeQuestionList(session);
+  await openLaneFromHome(session, L11_ID, ctx.timeoutMs);
+  await session.waitFor(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(L11_ID)} && item.revision === ${JSON.stringify(REVISION_A)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`, { timeoutMs: ctx.timeoutMs });
   const callsAtA = await session.eval(`window.__nextLanes.calls.filter(call => call.laneId === ${JSON.stringify(L11_ID)} && Number(call.options.membersLimit) === 32).map(call => call.revision)`);
-  check(report, 'E9(d): the L11 members read starts at revision A and is held',
+  check(report, 'E9(d): opening the L11 page starts its members read at revision A, which is held',
     callsAtA.includes(REVISION_A), { callsAtA });
 
   const formerGoalId = l11AQuestionMember?.goal_id || null;
@@ -1211,11 +1164,14 @@ async function verifyE9Placement(ctx, fixture) {
       rawPreviewIds: movedLane.inventory.members.map(member => member.spec_id),
       destinationMember: movedLaneQuestionMember, l11BPreviewIds: l11B.inventory.members.map(member => member.spec_id) });
 
+  const headingsBeforeB = await session.eval('window.__nextLanesQuestionHeadingGuard.snapshot().length');
   const frameB = truncatedInventoryFrame([parked, ordinary, lateB, l11B, movedLane], hidden);
   const frameBReceipt = await emitInventory(session, frameB);
   await session.waitFor(`window.__nextLanes.calls.some(call => call.laneId === ${JSON.stringify(L11_ID)} && Number(call.options.membersLimit) === 32 && call.options.goalId == null && call.revision === ${JSON.stringify(REVISION_B)})`, { timeoutMs: ctx.timeoutMs });
   await session.waitFor(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(L11_ID)} && item.revision === ${JSON.stringify(REVISION_B)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`, { timeoutMs: ctx.timeoutMs });
-  await session.waitFor(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(movedLaneId)} && item.revision === ${JSON.stringify(REVISION_B)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`, { timeoutMs: ctx.timeoutMs });
+  await session.click('.next-lanes-back');
+  await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level === 'all'", { timeoutMs: ctx.timeoutMs });
+  await showQuestion(session, movedQuestionId);
   // D24: with the updates feed on, the home card leads with the current frame's first two previews, both blocked, read from
   // the inventory alone; with it off, it has no lead rows. Which one holds comes from the page's connection state (its
   // confirmed work_lane_updates_v1), never from the card under test. B swaps A's first two goals, so with the feed on a card
@@ -1243,9 +1199,9 @@ async function verifyE9Placement(ctx, fixture) {
     && bGoalsById.get(secondAGoal.goal_id)?.pos === firstAGoal.pos
     && bGoalsById.get(firstAGoal.goal_id)?.rank === secondAGoal.rank
     && bGoalsById.get(secondAGoal.goal_id)?.rank === firstAGoal.rank;
-  check(report, 'E9(d): revision B swaps goal positions, starts its members read, and its card leads with B\'s first two previews while that read is held',
+  check(report, 'E9(d): revision B swaps goal positions, rereads the open page, moves the question to its new lane at once, and its card leads with B\'s first two previews while that read is held',
     positionsSwapped && leadRowsAre(rootAtB?.attention)
-      && movedBeforeStaleRelease?.ownTitle === 'Synthetic revision-moved question'
+      && movedBeforeStaleRelease?.laneTitle === movedLane.inventory.title && movedBeforeStaleRelease.goalTitle === movedLane.goals[0].title
       && !movedBeforeStaleRelease.isChatLink && !movedBeforeStaleRelease.retry
       && callsAtB.includes(REVISION_A) && callsAtB.includes(REVISION_B)
       && revisionRequestsCoalesce(allCallsAtB, L11_ID, REVISION_A, REVISION_B)
@@ -1285,43 +1241,38 @@ async function verifyE9Placement(ctx, fixture) {
   // before delivering a held reply, and keep the observer on it through the flush.
   async function releaseObservedPage(label, laneId, revision, goalId = null) {
     const match = { laneId, revision, goalId, membersLimit: 32 };
-    const ownTitle = 'Synthetic revision-moved question';
+    const placed = item => item?.laneTitle === movedLane.inventory.title && item.goalTitle === movedLane.goals[0].title;
     await showQuestion(session, movedQuestionId);
-    const headingSelector = `${questionSelector(movedQuestionId)} .nq-title`;
+    const headingSelector = `${questionSelector(movedQuestionId)} .next-question-heading-link`;
     await session.waitFor(`!!document.querySelector(${JSON.stringify(headingSelector)})`, { timeoutMs: ctx.timeoutMs });
     await session.eval(`document.querySelector(${JSON.stringify(headingSelector)}).scrollIntoView({ block: 'nearest' })`);
     const before = await questionEvidence(session, movedQuestionId);
-    check(report, `E9(d): moved question has its own title before ${label}`,
-      before?.visible && before.ownTitle === ownTitle && !before.linkTitle && !before.isChatLink && !before.retry,
+    check(report, `E9(d): moved question is headed by its new lane and goal before ${label}`,
+      before?.visible && placed(before) && !before.isChatLink && !before.retry,
       { before, match });
     const start = await session.eval('window.__nextLanesQuestionHeadingGuard.snapshot().length');
     const receipt = await session.eval(`window.__nextLanesReleaseMatchingAndFlush(${JSON.stringify(match)})`);
     const after = await questionEvidence(session, movedQuestionId);
     const changes = await session.eval(`window.__nextLanesQuestionHeadingGuard.snapshot().slice(${start})
       .filter(item => item.questionId === ${JSON.stringify(movedQuestionId)} && item.surface === 'list')`);
-    const destination = laneId === movedLaneId;
-    const expectedDestination = after?.goalTitle === movedLane.goals[0].title && after.laneTitle === movedLane.inventory.title;
-    check(report, `E9(d): the moved question stays observable through ${label} with its expected heading`,
+    check(report, `E9(d): the moved question stays observable through ${label} with its heading`,
       after?.visible && !after.isChatLink && !after.retry
-        && (destination ? expectedDestination : after.ownTitle === ownTitle && !after.linkTitle)
-        && changes.every(item => item.present && item.visible && !item.chatLink && !item.retry
-          && ((item.ownTitle === ownTitle && !item.linkText) || (destination && item.linkText === after.linkTitle))),
+        && placed(after)
+        && changes.every(item => item.present && item.visible && !item.chatLink && !item.retry && item.linkText === after.linkTitle),
       { before, after, changes, match, receipt });
     return receipt;
   }
 
   const evidenceBeforeStaleRelease = await laneBridgeEvidence(session);
   const callsBeforeStaleRelease = (await laneCallEvidence(session, L11_ID)).filter(call => call.membersLimit === 32).length;
-  const destinationPendingBeforeStaleRelease = await session.eval(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(movedLaneId)} && item.revision === ${JSON.stringify(REVISION_B)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`);
   check(report, 'E9(d): the stale-release checkpoint begins on the accepted B frame with both revision reads pending',
     evidenceBeforeStaleRelease.frameSequence === frameBReceipt.frameSequence
       && normalizedLane(evidenceBeforeStaleRelease, L11_ID)?.detail_revision === REVISION_B
-      && destinationPendingBeforeStaleRelease
       && await session.eval(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(L11_ID)} && item.revision === ${JSON.stringify(REVISION_A)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)
         && window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(L11_ID)} && item.revision === ${JSON.stringify(REVISION_B)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)
         && !window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(L11_ID)} && item.revision === ${JSON.stringify(REVISION_B)} && Number(item.options.membersLimit) === 1 && item.options.goalId == null)`),
     { frameSequence: evidenceBeforeStaleRelease.frameSequence, flushSequence: evidenceBeforeStaleRelease.renderFrame,
-      callsBeforeStaleRelease, destinationPendingBeforeStaleRelease, rootAtB });
+      callsBeforeStaleRelease, rootAtB });
 
   // The bridge's renderFrame is a two-rAF flush counter; following DOM reads below establish visible state.
   const staleRelease = await releaseObservedPage('the stale A release', L11_ID, REVISION_A);
@@ -1340,18 +1291,16 @@ async function verifyE9Placement(ctx, fixture) {
   const callsAfterStaleRelease = await laneCallEvidence(session, L11_ID);
   const memberCallsAfterStaleRelease = callsAfterStaleRelease.filter(call => call.membersLimit === 32);
   const bStillPending = await session.eval(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(L11_ID)} && item.revision === ${JSON.stringify(REVISION_B)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`);
-  const destinationStillPendingAfterStaleRelease = await session.eval(`window.__nextLanes.pending.some(item => item.laneId === ${JSON.stringify(movedLaneId)} && item.revision === ${JSON.stringify(REVISION_B)} && Number(item.options.membersLimit) === 32 && item.options.goalId == null)`);
   const rootAfterStaleRelease = await laneRootEvidence(session, L11_ID);
   const movedAfterStaleRelease = await questionEvidence(session, movedQuestionId);
   const openCountAfterStale = await session.eval("document.querySelector('[aria-label^=Questions]')?.dataset.count");
-  check(report, 'E9(d): releasing stale A does not change the renderer accepted frame sequence, preview B, or moved-question title',
+  check(report, 'E9(d): releasing stale A does not change the renderer accepted frame sequence, preview B, or the moved question\'s place',
     evidenceAfterStaleRelease.frameSequence === evidenceBeforeStaleRelease.frameSequence
       && evidenceAfterStaleRelease.frameSequence === staleRelease.frameSequence
       && evidenceAfterStaleRelease.renderFrame === staleRelease.renderFrame
       && normalizedLane(evidenceAfterStaleRelease, L11_ID)?.detail_revision === REVISION_B
       && openCountAfterStale === String(ids.length)
-      && movedAfterStaleRelease?.ownTitle === 'Synthetic revision-moved question'
-      && !movedAfterStaleRelease.linkTitle && !movedAfterStaleRelease.isChatLink && !movedAfterStaleRelease.retry,
+      && movedAfterStaleRelease?.laneTitle === movedLane.inventory.title && !movedAfterStaleRelease.isChatLink && !movedAfterStaleRelease.retry,
     { staleRelease, evidenceBeforeStaleRelease: {
       frameSequence: evidenceBeforeStaleRelease.frameSequence, flushSequence: evidenceBeforeStaleRelease.renderFrame,
     }, evidenceAfterStaleRelease: {
@@ -1359,11 +1308,11 @@ async function verifyE9Placement(ctx, fixture) {
       l11Revision: normalizedLane(evidenceAfterStaleRelease, L11_ID)?.detail_revision,
     }, movedAfterStaleRelease, openCountAfterStale });
   check(report, 'E9(d): the stale A read leaves B pending without adding a member request or showing old root lines',
-    frameAfterStaleRelease.revisions?.[L11_ID] === REVISION_B && bStillPending && destinationStillPendingAfterStaleRelease
+    frameAfterStaleRelease.revisions?.[L11_ID] === REVISION_B && bStillPending
       && memberCallsAfterStaleRelease.length === callsBeforeStaleRelease
       && leadRowsAre(rootAfterStaleRelease?.attention),
     { frameAfterStaleRelease, callsBeforeStaleRelease, memberCallsAfterStaleRelease, bStillPending,
-      destinationStillPendingAfterStaleRelease, rootAfterStaleRelease, leadRowsB });
+      rootAfterStaleRelease, leadRowsB });
 
   await openLaneFromHome(session, L11_ID, ctx.timeoutMs);
   await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level === 'lane'", { timeoutMs: ctx.timeoutMs });
@@ -1372,10 +1321,8 @@ async function verifyE9Placement(ctx, fixture) {
   const questionCardAfterStaleRelease = await session.eval("document.querySelector('.next-lanes-scroll .next-question-card')?.dataset.questionId || null");
   check(report, 'E9(d): stale A draws no goal or question card after the B frame is accepted; the page still waits for B',
     laneAfterStaleRelease.loading === true && laneAfterStaleRelease.stops.length === 0
-      && questionCardAfterStaleRelease === null
-      && destinationStillPendingAfterStaleRelease,
-    { laneAfterStaleRelease, questionCardAfterStaleRelease,
-      destinationStillPendingAfterStaleRelease });
+      && questionCardAfterStaleRelease === null,
+    { laneAfterStaleRelease, questionCardAfterStaleRelease });
   await session.click('.next-lanes-back');
   await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level === 'all'", { timeoutMs: ctx.timeoutMs });
 
@@ -1463,21 +1410,6 @@ async function verifyE9Placement(ctx, fixture) {
   await session.click('.next-lanes-back');
   await session.waitFor("document.querySelector('.next-lanes-scroll')?.dataset.level === 'all'", { timeoutMs: ctx.timeoutMs });
 
-  const releasedCurrentLane = await releaseObservedPage('the destination release', movedLaneId, REVISION_B);
-  check(report, 'E9(d): the destination lane reply is released and processed at revision B',
-    releasedCurrentLane?.released === true && releasedCurrentLane.status === 'resolved'
-      && releasedCurrentLane.laneId === movedLaneId
-      && releasedCurrentLane.requestedRevision === REVISION_B
-      && releasedCurrentLane.answeredRevision === REVISION_B && releasedCurrentLane.frameProcessed === true,
-    flushReceipt(releasedCurrentLane));
-  await showQuestion(session, movedQuestionId);
-  await session.waitFor(`!!document.querySelector(${JSON.stringify(`${questionSelector(movedQuestionId)} .next-question-heading-link .next-question-goal-title`)})`, { timeoutMs: ctx.timeoutMs });
-  const movedAtB = await questionEvidence(session, movedQuestionId);
-  check(report, 'E9(d): after B member evidence lands, the moved question is headed by its new lane and goal',
-    movedAtB?.linkTitle?.includes('Fixture moved-member lane')
-      && movedAtB.goalTitle === movedLane.goals[0].title && !movedAtB.isChatLink,
-    movedAtB);
-
   await closeQuestionList(session);
   const destinationGoalId = movedLane.goals[0].goal_id;
   await openLaneFromHome(session, movedLaneId, ctx.timeoutMs);
@@ -1519,7 +1451,6 @@ async function verifyE9Placement(ctx, fixture) {
   const finalBridgeEvidence = await laneBridgeEvidence(session);
   const finalQuestionEvidence = await questionEvidenceAll(session, ids);
   const requiredReadTargets = [
-    [PARKED_ID, REVISION_A],
     [L11_ID, REVISION_A],
     [L11_ID, REVISION_B],
     [movedLaneId, REVISION_B],
@@ -1530,18 +1461,21 @@ async function verifyE9Placement(ctx, fixture) {
     return call ? { laneId, revision, status: call.status, answeredRevision: call.answeredRevision,
       replyRevision: call.reply?.detail_revision || null } : { laneId, revision, missing: true };
   });
+  // Only the two opened lanes are ever read. No question asks for a lane.
+  const readLanes = [...new Set(finalBridgeEvidence.calls.map(call => call.laneId))].sort();
   const noUnresolvedReads = finalBridgeEvidence.pending.length === 0
+    && readLanes.join('|') === [L11_ID, movedLaneId].sort().join('|')
     && finalBridgeEvidence.calls.every(call => call.status === 'resolved')
     && requiredReadEvidence.every(item => item.status === 'resolved'
       && item.answeredRevision === item.revision && item.replyRevision === item.revision);
-  check(report, 'E9(b): after every applicable read resolves, the omitted question remains under its own title without chat or Retry',
+  check(report, 'E9(b): only the two opened lanes were read, and the omitted question remains under its own title without chat or Retry',
     excludedAfterAllReads?.ownTitle === 'Synthetic truncated-hidden question'
       && !excludedAfterAllReads.linkTitle && !excludedAfterAllReads.isChatLink && !excludedAfterAllReads.retry
       && finalFrameEvidence.truncated === true
       && !finalFrameEvidence.laneIds.includes(hidden.inventory.lane_id)
       && finalFrameEvidence.counts?.active === 63 && finalFrameEvidence.counts?.paused === 2
       && noUnresolvedReads,
-    { excludedAfterAllReads, finalFrameEvidence, pending: finalBridgeEvidence.pending, requiredReadEvidence });
+    { excludedAfterAllReads, finalFrameEvidence, pending: finalBridgeEvidence.pending, readLanes, requiredReadEvidence });
   const finalQuestionPlacements = [
     finalQuestionEvidence[0]?.linkTitle?.includes('Fixture parked lane') && finalQuestionEvidence[0]?.goalTitle === parked.goals[0].title,
     finalQuestionEvidence[1]?.linkTitle?.includes('Fixture ordinary lane') && finalQuestionEvidence[1]?.goalTitle === ordinary.goals[0].title,
@@ -1557,12 +1491,14 @@ async function verifyE9Placement(ctx, fixture) {
   const headingHistory = await session.eval('window.__nextLanesQuestionHeadingGuard?.stop() || []');
   const observedQuestionIds = new Set(headingHistory.filter(item => item.present).map(item => item.questionId));
   const chatLinkedQuestions = headingHistory.filter(item => item.present && item.chatLink);
-  const movedOldLaneHeadings = headingHistory.filter(item => item.questionId === movedQuestionId
-    && [item.headingText, item.ownTitle, item.linkText].some(value => value?.includes('Fixture lane eleven')));
-  check(report, 'E9: the continuous heading guard saw every owned question and recorded no chat link or stale lane-eleven heading',
+  const movedAfterB = headingHistory.slice(headingsBeforeB).filter(item => item.questionId === movedQuestionId && item.present);
+  const movedUnplacedAfterB = movedAfterB.filter(item => item.surface === 'list' && !item.linkText);
+  const movedOldLaneHeadings = movedAfterB.filter(item => [item.headingText, item.ownTitle, item.linkText]
+    .some(value => value?.includes(l11A.inventory.title)));
+  check(report, 'E9: the continuous heading guard saw every owned question and recorded no chat link, and from B on no lane-eleven heading and no time without its place',
     ids.every(questionId => observedQuestionIds.has(questionId))
-      && chatLinkedQuestions.length === 0 && movedOldLaneHeadings.length === 0,
-    { headingHistory, observedQuestionIds: [...observedQuestionIds], chatLinkedQuestions, movedOldLaneHeadings });
+      && chatLinkedQuestions.length === 0 && movedOldLaneHeadings.length === 0 && movedUnplacedAfterB.length === 0,
+    { headingHistory, observedQuestionIds: [...observedQuestionIds], chatLinkedQuestions, movedOldLaneHeadings, movedUnplacedAfterB });
 }
 
 const nextLaneDataRecovery = isolated(runDataRecovery);
