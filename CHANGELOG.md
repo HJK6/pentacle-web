@@ -9,6 +9,9 @@ Web has no version numbers of its own. Each Pentacle release names the Web commi
 - A message without files that couldn’t be sent stays in its chat as **Failed sending** when you reload. Reloading doesn’t send it again. Use the round arrow to send it again or the cross to remove it.
 - After an agent change or a reload, a refused thread message without files returns to the right conversation, including the new agent’s message box.
 
+- While a thread changes its agent, the row above the message box always shows how the change stands, also after a lost connection. If the answer is lost, Try again repeats exactly the same request with its prompt. If the change is refused, the reason stands there and your prompt is back in the picker.
+- Your reading place in a thread stays when its agent changes, also when fewer messages load at first.
+
 - Threads keep their normal previews during a private review hold. Send a message to resume the discussion.
 
 - Every browser signed in to local Web now has Threads. Previously paired browsers keep their drafts. `unpair` retires only the old draft binding. To withdraw access, change the Web login secret and restart Web.

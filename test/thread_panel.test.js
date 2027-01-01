@@ -3403,6 +3403,85 @@ for (const boundary of ['more', 'end', 'unknown']) {
   });
 }
 
+// A history that is 30 rows long and 50 pixels a row, with a page that gets shorter when the thread opens again.
+async function longThread(t, { paged = false, combined = false } = {}) {
+  const ROW = 50, next = { stream_id: 'fixture:next', generation: 'two' };
+  const entries = Array.from({ length: 30 }, (_, i) => ({ ...wire.timeline.entries[0], subject_id: 'reply-' + (30 - i), request_id: null,
+    happened_at: new Date(Date.UTC(2026, 11, 20, 3, 30 - i)).toISOString(), text: 'Reply number ' + (30 - i), full_text: true }));
+  const size = { view: 200 }, held = {};
+  const hold = name => new Promise(resolve => { held[name] = resolve; });
+  let show = { ...noLead, replacement: { operation_id: 'op', state: 'starting', elapsed_ms: 1, target: { model: 'gpt-6.3-astra' } } };
+  let short = false;
+  // The second thread in the shared fixture is combined into this one.
+  const list = combined ? wire.list : { ...wire.list, threads: wire.list.threads.slice(0, 1) };
+  const page = await recordPanel(t, { list, show: () => show, timeline: async ({ after_key: after }) => {
+    if (!short) return after ? timelinePage(entries.slice(10)) : paged ? timelinePage(entries.slice(0, 10), true) : timelinePage(entries);
+    await hold(after ? 'older' : 'fresh');
+    return after ? timelinePage(entries.slice(10)) : timelinePage(entries.slice(0, 10), true);
+  } });
+  const env = page.doc.defaultView, pane = () => page.doc.querySelector('.threads-history');
+  const rows = () => [...page.doc.querySelectorAll('.threads-history [data-transcript-key]')];
+  const tops = new WeakMap(), box = (y, height) => ({ top: y, bottom: y + height, height, width: 300, left: 0, right: 300 });
+  Object.defineProperties(env.HTMLElement.prototype, {
+    clientHeight: { configurable: true, get() { return this.matches('.threads-history') ? size.view : 0; } },
+    scrollHeight: { configurable: true, get() { return this.matches('.threads-history') ? rows().length * ROW : 0; } },
+    scrollTop: { configurable: true, get() { return Math.max(0, Math.min(tops.get(this) || 0, this.scrollHeight - this.clientHeight)); },
+      set(value) { tops.set(this, Math.max(0, Math.min(value, this.scrollHeight - this.clientHeight))); } } });
+  env.HTMLElement.prototype.getBoundingClientRect = function () {
+    const index = rows().indexOf(this);
+    return this.matches('.threads-history') ? box(0, size.view) : index < 0 ? box(0, 0) : box(index * ROW - pane().scrollTop, ROW);
+  };
+  const settle = async () => { for (let i = 0; i < 6; i++) await flush(); };
+  return { page, rows, size, held, settle,
+    top: () => [Number(rows().find(row => row.getBoundingClientRect().bottom > 0)?.textContent.match(/Reply number (\d+)/)?.[1]), pane().scrollTop % ROW],
+    scrollTo(value) { pane().dispatchEvent(new env.Event('wheel', { bubbles: true })); pane().scrollTop = value; pane().dispatchEvent(new env.Event('scroll')); },
+    async change() {
+      short = true; show = { ...noLead, lead: next, replacement: { ...show.replacement, state: 'complete' } };
+      void page.refresh(); await settle();
+    } };
+}
+
+for (const during of ['nothing', 'a scroll', 'a smaller window', 'a larger window'])
+  test(`a shorter first page after an agent change removes nothing under the reader, with ${during} meanwhile`, async t => {
+    const s = await longThread(t);
+    s.scrollTo(7 * 50 + 10);
+    assert.deepEqual(s.top(), [8, 10]);
+    await s.change();
+    assert.deepEqual([s.rows().length, ...s.top()], [30, 8, 10]);
+    if (during === 'a scroll') s.scrollTo(12 * 50 + 10);
+    if (during === 'a smaller window') s.size.view = 100;
+    if (during === 'a larger window') s.size.view = 300;
+    s.held.fresh(); await s.settle();
+    assert.equal(s.held.older, undefined, 'the saved rows make another read unnecessary');
+    assert.deepEqual([s.rows().length, ...s.top()], [30, during === 'a scroll' ? 13 : 8, 10]);
+    const again = s.page.refresh(); await s.settle(); s.held.fresh(); await again; await s.settle();
+    assert.deepEqual([s.rows().length, ...s.top()], [30, during === 'a scroll' ? 13 : 8, 10]);
+  });
+
+for (const combined of [false, true]) for (const moves of [false, true]) test(`a place above the first page ${combined ? 'of a combined thread ' : ''}is found again${moves ? ', unless the reader moves first' : ''}`, async t => {
+  const s = await longThread(t, { paged: !combined, combined });
+  if (!combined) { s.page.button('Show earlier messages').click(); await s.settle(); }
+  assert.equal(s.rows().length, 30);
+  s.scrollTo(7 * 50 + 10);
+  await s.change();
+  if (combined) assert.deepEqual([s.rows().length, ...s.top()], [30, 8, 10], 'the saved page holds the place meanwhile');
+  s.held.fresh(); await s.settle();
+  assert.equal(s.rows().length, 10); assert.ok(s.held.older, 'the page that holds the place is on its way');
+  if (moves) s.scrollTo(3 * 50 + 10);
+  s.size.view = 100;
+  s.held.older(); await s.settle();
+  assert.deepEqual([s.rows().length, ...s.top()], [30, moves ? 24 : 8, 10]);
+});
+
+test('a move on a saved page that is replaced is kept as well', async t => {
+  const s = await longThread(t, { combined: true });
+  s.scrollTo(7 * 50 + 10);
+  await s.change();
+  s.scrollTo(12 * 50 + 10);
+  s.held.fresh(); await s.settle(); s.held.older(); await s.settle();
+  assert.deepEqual([s.rows().length, ...s.top()], [30, 13, 10]);
+});
+
 test('a failed first read of the saved first message never opens an empty box over it', async t => {
   const backing = storeFixture(); let fail = false, failures = 0;
   const store = { close() {}, transact: fn => backing.transact(tx => fn({ ...tx, get: async key => {
