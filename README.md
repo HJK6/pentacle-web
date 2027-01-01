@@ -5,7 +5,7 @@ The browser app and its Node host serve chat, terminals, dashboards and reports 
 ## Install or update with Pentacle
 
 For a new installation, follow [Quick start](https://github.com/HJK6/pentacle#quick-start).
-It installs the matching Web version. If you already run Pentacle 3.0.0,
+It installs the matching Web version. If you already run Pentacle,
 [update the daemon and Web together](https://github.com/HJK6/pentacle/blob/main/UPGRADE.md).
 With an older daemon, a goal can look unstarted while its items are in
 progress, and checklist details can be missing.
@@ -44,7 +44,7 @@ Adapt this example for `host.json`.
 }
 ```
 
-The profile is a single literal assignment containing strict JSON. The host parses it as data. Match the daemon URL, host identity and credential path to your installation.
+With `identity` set to `token`, leave `origin` out or keep it equal to `http://<bind>:<port>`. The profile is a single literal assignment containing strict JSON. The host parses it as data. Match the daemon URL, host identity and credential path to your installation.
 
 ```js
 module.exports = {
@@ -94,8 +94,9 @@ on `127.0.0.1` and use only trusted accounts and software on this host.
    setup for Threads. A different login is denied. Without `operator_login`
    the allowed login can open Web but cannot use Threads.
 
-The start log says `Threads default` for a new profile or `Threads managed`
-for an existing managed binding. If it says `Threads unavailable`, check the
+The start log has a line `[desktop] Threads default` for a new profile or
+`[desktop] Threads managed` for an existing managed binding. If it says
+`Threads unavailable`, check the
 private directory and [release guide](docs/release.md). Each browser saves its
 own drafts. In default mode the profile's absolute filename, origin, login
 and daemon endpoint select storage. Edits and restarts keep it. Changing any
@@ -108,7 +109,8 @@ before sharing a browser. Removing access cannot recall local copies.
 
 ## Local Threads
 
-Start Web with the [local setup](#start-a-local-host). Open the configured
+Every browser signed in to local Web can use Threads. Start Web with the
+[local setup](#start-a-local-host). Open the configured
 `http://127.0.0.1:<port>` address and sign in with the Web login secret.
 Choose **Threads**. No terminal confirmation is needed, including after
 an update. A second signed-in browser can read and change the same threads,
