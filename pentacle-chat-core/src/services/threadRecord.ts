@@ -72,11 +72,11 @@ export function closedRevision(show: ThreadShow | null, id: string): string | un
 
 const chosen = (decision?: ClosedDecision) => decision?.route === 'new' || decision?.route === 'existing';
 
-/** A message sent in a finished thread continues it. An older saved choice keeps its own destination. */
+/** A finished thread takes no new message. An older saved choice keeps its own destination. */
 export function closedDecision(show: ThreadShow | null, id: string, saved?: ClosedDecision): ClosedDecision | undefined {
+  if (!saved || !chosen(saved)) return undefined;
   const revision = closedRevision(show, id);
-  if (saved && chosen(saved)) return revision === undefined ? saved : {...saved, expected_revision: revision};
-  return revision === undefined ? undefined : {route: 'reopen', expected_revision: revision};
+  return revision === undefined ? saved : {...saved, expected_revision: revision};
 }
 
 export function validDecision(value: unknown, source: string): value is ClosedDecision {

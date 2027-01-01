@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { createThreadOutbox } = require('../renderer/next/thread_outbox');
 const { createThreadActions } = require('../renderer/next/thread_actions');
 const { bindThreadCapability } = require('../renderer/next/thread_capability');
+const { closedDecision } = require('../pentacle-chat-core/src/services/threadRecord.ts');
 const wire = require('../pentacle-chat-core/tests/fixtures/thread-wire-v1.json');
 
 class Store {
@@ -146,4 +147,13 @@ test('definitive stale refusal is distinct from unknown and does not block a sep
   const secondDraft = await box.saveDraft(second.thread_id, second.input);
   assert.equal((await actions.send({ intent: second, show: wire.show, fresh: true, draftVersion: secondDraft, confirmed: true })).state, 'admitted');
   assert.deepEqual(frames.map(frame => frame.request_id), [first.request_id, second.request_id]);
+});
+
+test('a finished thread gets no destination of its own and only a saved choice keeps one', () => {
+  const id = wire.show.thread_id, saved = { route: 'new', expected_revision: 'one' };
+  const finished = { ...wire.show, state: 'finished', closed_protocol: 'composite_v2', revision: 'two' };
+  assert.equal(closedDecision(finished, id), undefined);
+  assert.equal(closedDecision(finished, id, { route: 'reopen', expected_revision: 'one' }), undefined);
+  assert.deepEqual(closedDecision(finished, id, saved), { route: 'new', expected_revision: 'two' });
+  assert.deepEqual(closedDecision(wire.show, id, saved), saved);
 });
