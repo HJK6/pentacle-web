@@ -11,6 +11,8 @@ Open the three dots in the header for **Thread options**. Use the arrow
 keys to move through the available actions and Escape to close the menu.
 
 - **Rename** changes the thread title.
+- **Change agent** opens **Swap model**. Pick a model and, if you like, add a
+  request for the new agent under **Optional prompt**.
 - **Delete** asks you to confirm. It archives the thread and keeps its
   history. The agent closes only if it has no other work.
 
@@ -18,7 +20,7 @@ If the thread stays open, finish sending any report comments and check
 whether a message or an agent change is still in progress. A new message
 from you can cancel a pending close. If the agent stops, ask your
 assistant for help. See
-[when a thread stays open](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md).
+[when a thread stays open](https://github.com/HJK6/pentacle/blob/main/docs/thread-ledger.md#finish-a-discussion).
 
 In an agent’s chat, **Copy agent ID** stays beside the title and **Terminal**
 stays in the header. In a linked thread, **Open source** takes you back
@@ -41,7 +43,8 @@ works. Select the center of the map to close the project and see the name again.
 
 Open a goal and select a work item. **In progress** with **No agent
 assigned** means work has started and no agent is on it now. **~3h left**
-means about three hours of work remain.
+means about three hours of work remain. An item lists the agents working
+right now first.
 
 The bar counts passed and waived checks. Web hides it when the results
 can’t be confirmed. Read **Checks left**, **Tracked** and **Parked** to

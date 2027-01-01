@@ -1,5 +1,7 @@
 # Shared web release and recovery
 
+This page is for a managed macOS host behind an identity proxy. If you installed Web with the Pentacle quick start, follow the [upgrade guide](https://github.com/HJK6/pentacle/blob/main/UPGRADE.md) instead.
+
 The web repository owns the browser and Node host. The daemon stays on its own release. This procedure upgrades one existing macOS LaunchAgent behind the current HTTPS identity proxy. It never creates a production job, changes a proxy mapping, edits a profile or deletes an old package.
 
 ## Rehearse before requesting a window

@@ -1,7 +1,8 @@
 # Pentacle Web host
 
 [Start the host](../README.md#start-a-local-host) from this checkout.
-Follow [Local Threads](../README.md#local-threads) to pair your browser.
+Follow [Local Threads](../README.md#local-threads). Every browser signed in to
+local Web has Threads. There is nothing to pair.
 Review [browser connections](../docs/configuration.md#browser-connections)
 before changing the proxy or restarting a shared host.
 
