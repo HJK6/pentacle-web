@@ -1,7 +1,7 @@
 'use strict';
 
 const { icon, make } = require('./question_blocks');
-const { WHOLE, createDraft, groupComments, statusLine, total } = require('./design_comments');
+const { WHOLE, groupComments, statusLine, total } = require('./design_comments');
 const { GONE, NOT_SAVED, refusals } = require('./design_comment_store');
 
 const COMMENTS_FAILED = 'Comments did not load.';
@@ -20,14 +20,14 @@ const PICTURE_FAILED = 'Picture did not load.';
 // says whether the panel goes below the picture, `mayComment()` whether Comment may open now (not while the bar's feedback box has words) and `onChange`
 // repaints what lies outside the panel: the pins, the bar and the canvas size.
 function mountCommentMode({ doc, switchHost, panelHost, handle, drawable, screenTitle, current, canvas, below, onChange, mayComment = () => true }) {
-  const draft = createDraft();
-  let commenting = false, lower = false, active = null, expanded = false, saving = false, focusNext = false;
+  const { draft } = handle.held;
+  let commenting = draft.blocks(), lower = false, active = commenting ? handle.held.active : null, expanded = false, saving = false, focusNext = false;
   // Text that waits for another save after an earlier add turned out to have landed, and the last Delete that failed.
   let unsent = false, undeleted = null;
   // The last add that failed: { ref, body, target, code }, with `code` '' when no reply came. It may have
   // landed, so it is settled under its own client_ref and text before anything newer is sent
   // (docs/typed_question_cards.md § Design review comments).
-  let unsettled = null;
+  let unsettled = commenting ? handle.held.unsettled : null;
   const unsubscribe = handle.subscribe(() => paint());
 
   // ---- the switch in the board bar
@@ -389,6 +389,7 @@ function mountCommentMode({ doc, switchHost, panelHost, handle, drawable, screen
     // Another screen is the current one: its own picture may have failed.
     moved: () => paintError(),
     destroy() {
+      if (draft.blocks()) Object.assign(handle.held, { active, unsettled });
       unsubscribe();
       toggle.remove();
       panel.remove();

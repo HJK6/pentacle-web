@@ -6,6 +6,8 @@
 // review open; any error, or a reply without it (an older daemon), drops what was shown and leaves the review
 // with today's whole-design feedback. docs/typed_question_cards.md § Design review comments.
 
+const { createDraft } = require('./design_comments');
+
 const NOT_SAVED = 'Not saved.', GONE = 'No longer here.';
 // What the daemon refuses for good. Anything else is NOT_SAVED, which the panel shows with Try again.
 const refusals = {
@@ -17,7 +19,7 @@ const refusals = {
   design_review_unavailable: GONE,
   asset_not_found: GONE,
 };
-// A failed read after a save is tried again on its own; Send and Approve wait for it.
+// A read that got no answer is tried again on its own; after a save, Send and Approve wait for it.
 const RETRY_MS = 3000;
 
 const assetIdFor = questionId => 'design-review-' + questionId;
@@ -49,9 +51,10 @@ function createDesignComments({ cc, retryMs = RETRY_MS }) {
     entry.reading = true;
     while (entry.covered < entry.asked) {
       const covers = entry.asked;
-      let proven = false;
+      let proven = false, lost = false;
       try {
         const reply = await cc.assetCommentsList?.({ asset_id: entry.asset_id });
+        lost = reply?.ok === false && !Object.hasOwn(refusals, codeOf(reply));
         const proof = reply?.design_review;
         proven = !!reply && reply.ok !== false && Array.isArray(reply.comments) && proof?.schema_version === 1
           && proof.question_id === entry.id && proof.revision_id === entry.revision_id;
@@ -63,13 +66,13 @@ function createDesignComments({ cc, retryMs = RETRY_MS }) {
           clearTimeout(entry.retry);
           entry.retry = null;
         }
-      } catch (_) {}
+      } catch (error) { lost = !Object.hasOwn(refusals, codeOf(error)); }
       if (!proven) {
         // Nothing stale stays on screen or in the count.
         entry.state = 'off';
         entry.comments = [];
         entry.open = false;
-        if (!reflected(entry) && !entry.retry) {
+        if ((lost || !reflected(entry)) && !entry.retry) {
           entry.retry = setTimeout(() => { entry.retry = null; void load(entry); }, retryMs);
           entry.retry.unref?.();
         }
@@ -129,6 +132,8 @@ function createDesignComments({ cc, retryMs = RETRY_MS }) {
       error: () => entry.error,
       clearError() { entry.error = ''; },
       reload: () => load(entry),
+      // What is being written outlives the panel: the review opened again shows it again.
+      held: entry.held,
       // A new pin at a place, a comment added to a pin, or one on the whole design.
       addPin: (anchor, body, clientRef) => write(entry, 'assetCommentAdd', { block_id: 'new', anchor, body, client_ref: clientRef }),
       addTo: (blockId, body, clientRef) => write(entry, 'assetCommentAdd', { block_id: blockId, body, client_ref: clientRef }),
@@ -151,7 +156,8 @@ function createDesignComments({ cc, retryMs = RETRY_MS }) {
       if (!entry) {
         entry = { id: review.id, revision_id: review.revision_id, asset_id: assetIdFor(review.id), state: 'loading',
           open: false, comments: [], saving: 0, error: '', asked: 0, covered: 0, proven: 0, wrote: 0, reading: false,
-          waiters: [], retry: null, writing: null, listeners: new Set() };
+          waiters: [], retry: null, writing: null, listeners: new Set(),
+          held: { draft: createDraft(), active: null, unsettled: null } };
         entries.set(key, entry);
         void load(entry);
       }
