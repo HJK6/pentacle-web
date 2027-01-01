@@ -93,6 +93,15 @@ test('a thread opens complete', async t => {
       assert.deepEqual(messages.map(frame => frame.bottom).filter(Boolean), [], 'the end stays in view when the rest arrives');
     });
 
+  for (const gone of [{ lead_qualifies: false }, { chat: null }]) await t.test('a thread without its agent opens with its messages: ' + JSON.stringify(gone), async t => {
+    const view = await open(t);
+    await view.page.evaluate(gone => { const show = window.cc.threadShow; window.cc.threadShow = async (...args) => ({ ...await show(...args), ...gone }); }, gone);
+    await view.choose(CHAT);
+    await view.page.waitForFunction(() => window.proof.marks.at(-1)?.rows === 30, null, { timeout: 5000 });
+    await view.page.waitForTimeout(300);
+    assert.deepEqual(parts(await view.shown()), [30, 0, 3, 1]);
+  });
+
   await t.test('a reader further up comes back to the same place', async t => {
     const view = await open(t), places = {};
     for (const title of [CHAT, RECORD]) {

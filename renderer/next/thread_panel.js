@@ -129,7 +129,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   // Lines, linked messages and questions come in between and below the messages, so a first opening shows them together.
   function isFilling(state) {
     if (!filling) return false;
-    const shown = summarySession.snapshot(), base = native ? !!returnChat : state.started;
+    // The details can say that no agent leads the thread now. Then there is no chat to wait for.
+    const shown = summarySession.snapshot(), base = native ? !!returnChat || freshShow : state.started;
     if (filling.id !== state.selected || state.denied || state.historyHidden || state.error || state.stale || pendingAnchor || sends.size || change
       || filling.late || (base && state.started && (native || filling.composed) && (shown.eventsLoaded || shown.error)
         && (questionsRead || !questionIds(questionShow).length))) { endFilling(); return false; }
