@@ -1397,7 +1397,7 @@ summary.thread-event-head::-webkit-details-marker{display:none}
 .assistant-thread-mark{flex:none;width:14px;height:14px;color:var(--assistant-thread-lane)}
 .assistant-thread-reply{width:fit-content;max-width:100%;border-left:2px solid var(--assistant-thread-lane);padding:9px 12px;background:linear-gradient(90deg,color-mix(in srgb,var(--assistant-thread-lane) 10%,var(--clear)),var(--clear))}
 .assistant-thread-reply-header{display:flex;align-items:center;gap:6px;min-width:0;margin-bottom:3px}
-.assistant-thread-reply-header .assistant-thread-open{flex:none;max-width:calc(100% - 28px)}
+.assistant-thread-reply-header .assistant-thread-open{flex:none;min-height:24px;max-width:calc(100% - 28px)}
 .assistant-thread-quote{display:block;text-align:left;flex:1}
 .assistant-thread-reply.is-handover .assistant-thread-reply-header{flex-wrap:wrap}
 .assistant-thread-reply.is-handover .assistant-thread-open{max-width:calc(100% - 32px)}

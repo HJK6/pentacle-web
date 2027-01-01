@@ -59,7 +59,7 @@ window.cc = {
   notificationList:()=>answer('notices',{ok:true,notifications:notices}),
   onChatStreamFrame(){},onPtyData(){},onDisconnect(){},
   requestStreamEvents:args=>answer('chat history '+args.streamId,()=>{loaded.add(args.streamId);for(const fn of listeners)fn();return {ok:true,complete:true,stream_id:args.streamId};}),
-  threadScopeGet:()=>{proof.scopes=(proof.scopes||0)+1;return new Promise(r=>setTimeout(()=>r({namespace:'a'.repeat(64),connectionGeneration:'1'}),delay));},
+  threadScopeGet:()=>{proof.scopes=(proof.scopes||0)+1;return new Promise(r=>setTimeout(()=>{proof.scopes--;r({namespace:'a'.repeat(64),connectionGeneration:'1'});},delay*(Number(slow.account)||1)));},
   threadList:()=>answer('thread list',()=>({...wire.list,threads:[{...wire.list.threads[0],stream_id:'fixture:assistant',title:'Thread with a chat',waiting:true},
     {...wire.list.threads[0],stream_id:'fixture:assistant',thread_id:RECORD,canonical_thread_id:RECORD,title:'Thread from the record',waiting:true,filing:{...wire.list.threads[0].filing,mark:RECORD},last_visible_at:'2026-12-20T02:00:06Z',qualified_lead:B}],start_protocol:'composite_v2',chat_spawn:true})),
   threadShow:(ns,id)=>answer('thread details',()=>({...wire.show,stream_id:'fixture:assistant',thread_id:id,canonical_thread_id:id,state:'open',title:id===NATIVE?'Thread with a chat':'Thread from the record',filing:{...wire.show.filing,mark:id},

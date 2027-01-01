@@ -940,8 +940,18 @@ function composerPicture(host) {
     if (name === 'id' || name.startsWith('data-')) node.removeAttribute(name);
   return copy;
 }
+// The same still copy before there is a box: it keeps the room of an empty one.
+function emptyComposerPicture(mount, { placeholder, media = false }) {
+  const host = mount.cloneNode(false);
+  host.hidden = false; mount.before(host);
+  const box = mountComposer({ host, draftKey: 'picture', placeholder, env: mount.ownerDocument.defaultView, submitText() {}, ...(media && { submitMedia() {} }) });
+  const picture = composerPicture(host);
+  host.remove(); void box.dispose();
+  return picture;
+}
 module.exports = {
   mountComposer,
+  emptyComposerPicture,
   claimCapture,
   releaseCaptureOwner,
   durationLabel,

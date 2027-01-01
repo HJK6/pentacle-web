@@ -54,10 +54,10 @@ test('a thread opens complete', async t => {
       async frames(title) {
         for (let last = -1; ;) {
           await page.waitForTimeout(300);
-          const { marks, reads } = await page.evaluate(() => JSON.parse(JSON.stringify(window.proof)));
+          const { marks, reads, scopes } = await page.evaluate(() => JSON.parse(JSON.stringify(window.proof)));
           // Until the new thread is painted, the frames still show the one before.
           const from = marks.findIndex(mark => !mark.rows || mark.rows === FULL[title][0]);
-          const settled = marks.length === last && reads.length && reads.every(read => read.answered);
+          const settled = marks.length === last && !scopes && reads.length && reads.every(read => read.answered);
           if (settled && from >= 0) return { frames: marks.slice(from), reads };
           last = marks.length;
         }
@@ -100,6 +100,31 @@ test('a thread opens complete', async t => {
     await view.page.waitForFunction(() => window.proof.marks.at(-1)?.rows === 30, null, { timeout: 5000 });
     await view.page.waitForTimeout(300);
     assert.deepEqual(parts(await view.shown()), [30, 0, 3, 1]);
+  });
+
+  for (const width of [1280, 390]) await t.test('the message box has its room before it can take words, ' + width + ' px', async t => {
+    const view = await open(t, width);
+    await view.choose(RECORD, { account: 10 });
+    await view.box().waitFor();
+    const { frames } = await view.frames(RECORD), messages = withMessages(frames);
+    assert.deepEqual([messages[0].box, messages.at(-1).box], [false, true], 'the messages do not wait for the box');
+    assert.deepEqual([...new Set(messages.map(frame => `${frame.anchorY} ${frame.bottom}`))], [`${messages[0].anchorY} 0`], 'and do not move when it comes');
+    assert.equal(await view.page.locator('.threads-compose:visible').count(), 1, 'one box is left');
+    assert.deepEqual(view.errors, []);
+  });
+
+  await t.test('Reply takes no room of its own in the line of a thread', async t => {
+    const { page } = await open(t);
+    const heights = await page.evaluate(() => {
+      const label = { id: 'thr-a', title: 'Report for spring', mark: 'M2 2h4', hue: 'blue' }, host = document.createElement('div');
+      host.className = 'thread'; document.body.append(host);
+      return [[null, false], [{ text: 'An earlier message', sourceKey: 'k' }, false], [null, true], [{ text: 'An earlier message', sourceKey: 'k' }, true]].map(([quote, handover]) =>
+        [false, true].map(writable => {
+          host.innerHTML = window.PentacleChatView.renderAssistantThreadReply({ ...label, writable }, quote, 'Done.', 'message', handover);
+          return host.firstElementChild.getBoundingClientRect().height;
+        }));
+    });
+    for (const [without, withReply] of heights) { assert.ok(without > 0); assert.equal(withReply, without); }
   });
 
   await t.test('a reader further up comes back to the same place', async t => {
