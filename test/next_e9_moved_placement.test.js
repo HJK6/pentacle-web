@@ -37,7 +37,6 @@ test('E9 moved preview excludes the member and current placement ignores stale A
   const place = laneReads => buildQuestionPlacement({inventory:stateB, notifications:[notification], laneReads});
   const pending = place(reads);
   assert.equal(pending.questions[0].placement.kind, 'unplaced');
-  assert.ok(pending.requestedMembers.includes(movedLane.inventory.lane_id));
   const movedPending = reads.requestMembers(movedLane.inventory.lane_id);
   const a = calls.find(row => row.laneId === l11A.inventory.lane_id);
   a.resolve(F.pageLaneDetail(l11A, {membersLimit:32}));

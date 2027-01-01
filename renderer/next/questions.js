@@ -111,38 +111,37 @@ function safeRead(laneReads, laneId, kind, goalId) {
   }
 }
 
-function listGoals(lane, laneReads) {
-  const goals = Array.isArray(lane?.goals) ? [...lane.goals] : [];
+function shownGoals(lane, laneReads) {
   const read = safeRead(laneReads, lane?.lane_id, 'goals');
-  if (!currentHeldRead(read, lane)) return { goals, read };
-  const detailGoals = readProjection(read).goals;
-  if (Array.isArray(detailGoals)) return { goals: detailGoals, read };
-  if (Array.isArray(read?.reply?.goals)) return { goals: read.reply.goals, read };
-  return { goals, read };
+  const held = currentHeldRead(read, lane) ? readProjection(read).goals || read.reply.goals : null;
+  return asArray(held || lane?.goals);
 }
 
-function laneMembers(lane, laneReads) {
-  const preview = Array.isArray(lane?.progress?.members) ? lane.progress.members : (Array.isArray(lane?.members) ? lane.members : []);
+function shownMembers(lane, laneReads) {
   const read = safeRead(laneReads, lane?.lane_id, 'members');
-  const all = new Map();
-  for (const member of preview) {
-    if (text(member?.spec_id)) all.set(text(member.spec_id), member);
+  const held = currentHeldRead(read, lane) ? asArray(readProjection(read).members) : [];
+  return [...held, ...asArray(lane?.progress?.members || lane?.members)];
+}
+
+/**
+ * The lane and goal of an item, or null. The service names them in the lane list, and what it does not name is in no lane. Only
+ * without that field does the page use what it already holds, the previews and the lane on screen. It never asks a lane for this.
+ */
+function placeOf(specId, inventory, laneReads) {
+  const lanes = asArray(inventory?.lanes);
+  if (inventory?.question_places) {
+    const place = inventory.question_places.get(specId);
+    const lane = place && lanes.find((candidate) => text(candidate?.lane_id) === place.laneId);
+    return lane ? { ...place, lane } : null;
   }
-  if (currentHeldRead(read, lane)) {
-    const detailMembers = readProjection(read).members;
-    if (Array.isArray(detailMembers)) {
-      for (const member of detailMembers) {
-        if (text(member?.spec_id)) all.set(text(member.spec_id), member);
-      }
-    }
+  for (const lane of lanes) {
+    const member = shownMembers(lane, laneReads).find((candidate) => text(candidate?.spec_id) === specId);
+    if (!member) continue;
+    const goalId = text(member.goal_id);
+    const goal = goalId && shownGoals(lane, laneReads).find((candidate) => text(candidate?.goal_id) === goalId);
+    return goalId && !goal ? null : { lane, title: text(member.title), goalId, goalTitle: text(goal?.title) };
   }
-  const rawTotal = Number(lane?.progress?.members_total ?? lane?.members_total);
-  const previewComplete = Number.isFinite(rawTotal) && rawTotal <= preview.length;
-  return {
-    members: [...all.values()],
-    read,
-    known: previewComplete || currentHeldRead(read, lane),
-  };
+  return null;
 }
 
 function questionTitle(notification) {
@@ -176,68 +175,29 @@ function sessionIndex(sessions) {
   return byStream;
 }
 
-function placementFor(notification, lanes, laneReads, listedSessions) {
+function placementFor(notification, inventory, laneReads, listedSessions) {
   const specId = questionSpecId(notification);
   const producerId = questionProducerId(notification);
-  if (notification?.question_identity_pending) return { kind: 'unplaced', retryIdentity: !!notification.question_identity_failed, retryReads: [], retryLaneIds: [] };
+  if (notification?.question_identity_pending) return { kind: 'unplaced', retryIdentity: !!notification.question_identity_failed };
   if (!specId) {
     const chat = producerId ? listedSessions.get(producerId) : null;
     if (chat) {
       return {
         kind: 'chat', chatId: producerId,
         chatTitle: text(chat.display_name || chat.title || chat.session_name || chat.name),
-        retryReads: [], retryLaneIds: [],
       };
     }
-    return { kind: 'title', retryReads: [], retryLaneIds: [] };
+    return { kind: 'title' };
   }
 
-  for (const lane of lanes) {
-    const memberState = laneMembers(lane, laneReads);
-    const member = memberState.members.find((candidate) => text(candidate?.spec_id) === specId);
-    if (!member) continue;
-    const laneId = text(lane?.lane_id);
-    const laneTitle = text(lane?.title);
-    const specTitle = text(member?.title);
-    const goalId = text(member?.goal_id);
-    if (!goalId) {
-      return {
-        kind: 'lane', laneId, laneTitle, laneIcon: lane?.icon || null, specId, specTitle,
-        retryReads: [], retryLaneIds: [],
-      };
-    }
-
-    const { goals, read } = listGoals(lane, laneReads);
-    const goal = goals.find((candidate) => text(candidate?.goal_id) === goalId);
-    if (goal) {
-      return {
-        kind: 'lane_goal', laneId, laneTitle, laneIcon: lane?.icon || null,
-        goalId, goalTitle: text(goal.title), specId, specTitle,
-        retryReads: [], retryLaneIds: [],
-      };
-    }
-
-    const retryReads = read?.status === 'failed' ? [{ laneId, kind: 'goals' }] : [];
-    return {
-      kind: 'unplaced', specId, retryReads, retryLaneIds: retryReads.map((entry) => entry.laneId),
-    };
-  }
-
-  const retryReads = [];
-  for (const lane of lanes) {
-    const memberState = laneMembers(lane, laneReads);
-    if (memberState.read?.status === 'failed') {
-      retryReads.push({ laneId: text(lane?.lane_id), kind: 'members' });
-    }
-  }
-  return {
-    kind: 'unplaced', specId, retryReads,
-    retryLaneIds: [...new Set(retryReads.map((entry) => entry.laneId))],
-  };
+  const place = placeOf(specId, inventory, laneReads);
+  if (!place) return { kind: 'unplaced', specId };
+  const { lane, title: specTitle, goalId, goalTitle } = place;
+  const where = { laneId: text(lane.lane_id), laneTitle: text(lane.title), laneIcon: lane.icon || null, specId, specTitle };
+  return goalId ? { kind: 'lane_goal', ...where, goalId, goalTitle } : { kind: 'lane', ...where };
 }
 
 function buildQuestionPlacement({ inventory, notifications, sessions, laneReads } = {}) {
-  const lanes = Array.isArray(inventory?.lanes) ? inventory.lanes : [];
   const listedSessions = sessionIndex(sessions);
   const questions = [];
   const snoozed = [];
@@ -253,7 +213,7 @@ function buildQuestionPlacement({ inventory, notifications, sessions, laneReads 
       ...drawnParts(notification, zone),
       specId: questionSpecId(notification),
       producerId: questionProducerId(notification),
-      placement: placementFor(notification, lanes, laneReads, listedSessions),
+      placement: placementFor(notification, inventory, laneReads, listedSessions),
     };
     if (returnAt) {
       snoozed.push({ ...item, returnAt });
@@ -266,38 +226,7 @@ function buildQuestionPlacement({ inventory, notifications, sessions, laneReads 
   const listed = new Set([...questions, ...snoozed].map((item) => item.id));
   for (const id of drawnById.keys()) if (!listed.has(id)) drawnById.delete(id);
 
-  const requestedMembers = new Set();
-  const requestedGoals = new Set();
-  const hasUnlocatedSpec = questions.some((item) => item.specId && !lanes.some((lane) =>
-    laneMembers(lane, laneReads).members.some((member) => text(member?.spec_id) === item.specId)));
-  if (hasUnlocatedSpec && lanes.length) {
-    const searchOrder = lanes.map((lane, index) => ({ lane, index }))
-      .sort((a, b) => Number((b.lane.progress?.members || b.lane.members || []).some((member) => Number(member?.open_questions?.count) > 0))
-        - Number((a.lane.progress?.members || a.lane.members || []).some((member) => Number(member?.open_questions?.count) > 0)) || a.index - b.index);
-    for (const { lane } of searchOrder) {
-      const state = laneMembers(lane, laneReads);
-      if (!state.known && state.read?.status === 'idle' && text(lane?.lane_id)) requestedMembers.add(text(lane.lane_id));
-    }
-  }
-
-  for (const item of questions) {
-    if (item.placement.kind !== 'unplaced' || !item.specId) continue;
-    // A member visible in a preview can require the uncapped goals read even
-    // while another question remains unplaced elsewhere.
-    for (const lane of lanes) {
-      const state = laneMembers(lane, laneReads);
-      if (!state.members.some((member) => text(member?.spec_id) === item.specId)) continue;
-      const member = state.members.find((candidate) => text(candidate?.spec_id) === item.specId);
-      const goalId = text(member?.goal_id);
-      if (!goalId) break;
-      const goals = listGoals(lane, laneReads);
-      if (goals.goals.some((goal) => text(goal?.goal_id) === goalId)) break;
-      if (goals.read?.status === 'idle' && text(lane?.lane_id)) requestedGoals.add(text(lane.lane_id));
-      break;
-    }
-  }
-
-  return { questions, snoozed, nextReturn, requestedMembers: [...requestedMembers], requestedGoals: [...requestedGoals] };
+  return { questions, snoozed, nextReturn };
 }
 
 function questionActionKind(notification) {
@@ -522,12 +451,6 @@ function createQuestions(options = {}) {
     for (const listener of listeners) listener(snapshot);
   }
 
-  function requestRead(laneId, kind) {
-    const method = kind === 'members' ? laneReads?.requestMembers : laneReads?.requestGoals;
-    if (typeof method !== 'function') return;
-    try { Promise.resolve(method.call(laneReads, laneId)).catch(() => {}); } catch (_) { /* the read controller exposes failure state */ }
-  }
-
   // A snooze or "Bring back now" he just made shows at once; the daemon's own value replaces it when it arrives.
   function withLocalSnoozes(notifications) {
     if (!localSnoozes.size) return notifications;
@@ -542,30 +465,9 @@ function createQuestions(options = {}) {
     });
   }
 
-  // A question placed on a lane keeps that place while the lane is read again: when the only reason it is unplaced is that
-  // the lane, still listed, has a members read that is not idle and holds no answer. Its first place needs a current read.
-  // A failed read's Retry goes with the kept place.
-  const keptPlacements = new Map();
-  function keepPlacements(lanes) {
-    const listed = new Set();
-    for (const item of [...projection.questions, ...projection.snoozed]) {
-      listed.add(item.id);
-      const kept = keptPlacements.get(item.id);
-      const lane = kept && lanes.find((candidate) => text(candidate?.lane_id) === kept.laneId);
-      const read = lane && safeRead(laneReads, kept.laneId, 'members');
-      if (item.placement.kind === 'lane' || item.placement.kind === 'lane_goal') keptPlacements.set(item.id, item.placement);
-      else if (read && item.placement.kind === 'unplaced' && kept.specId === item.specId && read.status !== 'idle' && !read.reply && !currentHeldRead(read, lane)) {
-        item.placement = { ...kept, retryReads: item.placement.retryReads, retryLaneIds: item.placement.retryLaneIds };
-      }
-      else keptPlacements.delete(item.id);
-    }
-    for (const id of [...keptPlacements.keys()]) if (!listed.has(id)) keptPlacements.delete(id);
-  }
-
   function computeProjection() {
     const data = currentData();
     projection = buildQuestionPlacement({ ...data, notifications: withLocalSnoozes(asArray(data.notifications)), laneReads });
-    keepPlacements(asArray(data.inventory?.lanes));
     let changed = false;
     for (const item of projection.snoozed) {
       if (snoozedIds.has(item.id)) continue;
@@ -585,8 +487,6 @@ function createQuestions(options = {}) {
     computeProjection();
     retireThreadReviews();
     renderAll();
-    for (const laneId of projection.requestedMembers) requestRead(laneId, 'members');
-    for (const laneId of projection.requestedGoals) requestRead(laneId, 'goals');
     emit();
   }
 
@@ -605,7 +505,7 @@ function createQuestions(options = {}) {
         const source = projection.questions.find((item) => item.id === id);
         if (source) byId.set(id, { ...source, state: current });
         else {
-          const placement = placementFor(current.notification, data.inventory?.lanes || [], laneReads, sessionIndex(data.sessions));
+          const placement = placementFor(current.notification, data.inventory, laneReads, sessionIndex(data.sessions));
           byId.set(id, { id, notification: current.notification, ...drawnParts(current.notification), specId: questionSpecId(current.notification), producerId: questionProducerId(current.notification), placement, state: current });
         }
       }
@@ -997,14 +897,7 @@ function createQuestions(options = {}) {
     if (item.placement.retryIdentity && typeof options.retryQuestionIdentity === 'function') {
       return Promise.resolve(options.retryQuestionIdentity()).catch(() => false);
     }
-    if (typeof laneReads?.retry !== 'function') return Promise.resolve(false);
-    const reads = item.placement.retryReads || [];
-    const tasks = reads.map(({ laneId, kind, goalId }) => {
-      try { return Promise.resolve(laneReads.retry(laneId, kind, goalId)).catch(() => false); }
-      catch (_) { return Promise.resolve(false); }
-    });
-    refresh();
-    return Promise.all(tasks).then(() => { refresh(); return tasks.length > 0; });
+    return Promise.resolve(false);
   }
 
   // ---- what typed cards need around them: pictures, a design beside the card, dictation, Later
@@ -1484,7 +1377,7 @@ function createQuestions(options = {}) {
     const head = element('div', 'next-question-list-heading', row);
     renderQuestionHeading(head, item);
     const placement = item.placement;
-    if (placement.kind === 'unplaced' && (placement.retryIdentity || placement.retryReads?.length)) {
+    if (placement.retryIdentity) {
       const retry = element('button', 'next-question-retry', head, 'Retry');
       retry.type = 'button';
       retry.addEventListener('click', () => { void retryForQuestion(item.id); });
@@ -1662,7 +1555,7 @@ function createQuestions(options = {}) {
       renderQuestionHeading(source, item);
       source.lastChild.appendChild(icon(doc, 'chevron', 13));
     }
-    if (placement.kind === 'unplaced' && (placement.retryIdentity || placement.retryReads?.length)) {
+    if (placement.retryIdentity) {
       const retry = element('button', 'next-question-retry', parent, 'Retry');
       retry.type = 'button';
       retry.dataset.testid = 'next-question-identity-retry';
@@ -1713,7 +1606,7 @@ function createQuestions(options = {}) {
     return {
       id, notification, ...drawnParts(notification),
       specId: questionSpecId(notification), producerId: questionProducerId(notification),
-      placement: placementFor(notification, data.inventory?.lanes || [], laneReads, sessionIndex(data.sessions)),
+      placement: placementFor(notification, data.inventory, laneReads, sessionIndex(data.sessions)),
     };
   }
 

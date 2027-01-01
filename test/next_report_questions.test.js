@@ -16,6 +16,7 @@ const { mountChat } = require('../renderer/next/chat');
 const { claimCapture, mountComposer, releaseCaptureOwner } = require('../renderer/next/composer');
 const { mountLanesCard } = require('../renderer/next/lanes');
 const { deferred, fakeDictation, handClock, setHidden } = require('./helpers/fake_microphone');
+const { placed: withPlaces } = require('./helpers/question_places');
 
 const FIXTURE = path.join(require('./daemon-fixtures.cjs'), 'typed_cards_report_v1.json');
 const CARD = JSON.parse(fs.readFileSync(FIXTURE, 'utf8')).cards[0];
@@ -1037,7 +1038,7 @@ async function placedCard(t, place, prepare) {
   const voice = fakeDictation(), listeners = new Set();
   let revision = 'rev-a', read = { status: 'held' };
   const lane = () => ({ lane_id: 'lane-a', title: 'Lane', detail_revision: revision, goals: [], goals_total: 0, members: [], members_total: 1, progress: { members: [], members_total: 1 } });
-  const inventory = () => ({ lanes: [lane()], truncated: false, counts: { open: 1 } });
+  const inventory = () => withPlaces({ lanes: [lane()], truncated: false, counts: { open: 1 } }, { 'spec-a': ['lane-a'] });
   const members = [{ spec_id: 'spec-a', title: 'Spec A', status: 'ready_for_dev' }];
   const reads = {
     getRead: (id, kind) => (kind !== 'members' ? { status: 'idle', reply: null } : read.status !== 'held' ? { ...read, reply: null }
@@ -1073,7 +1074,7 @@ async function placedCard(t, place, prepare) {
     open();
     Object.assign(page, { leave: () => lanes.openTarget({ laneId: 'lane-other' }), next: () => s.control.selectContextQuestion(context, 'q-next'), back: open, destroy: () => lanes.destroy(),
       redraw() { s.control.update({ inventory: inventory() }); lanes.render(); },
-      // A new state of the lane: its details, and with them the question's place, are read again.
+      // A new state of the lane: its details are read again.
       reread() { revision = 'rev-b'; read = { status: 'loading' }; s.control.update({ inventory: inventory() }); tell(); },
       arrive() { read = { status: 'held' }; tell(); },
       fail() { read = { status: 'failed' }; tell(); } });

@@ -11,13 +11,14 @@ const { JSDOM } = require('jsdom');
 const { mountLanesCard } = require('../renderer/next/lanes');
 const { createLaneReads } = require('../renderer/next/lane_reads');
 const { createQuestions } = require('../renderer/next/questions');
+const { placed: withPlaces } = require('./helpers/question_places');
 
 const LANE_ID = 'lane_harbour';
 const REV_A = 'a'.repeat(64);
 const REV_B = 'b'.repeat(64);
 const ITEMS = 12;
 const QUESTION_ID = 'q-harbour-review';
-const QUESTION_SPEC = 'spec-harbour-10'; // past the inventory's eight-item preview: placed through the lane read only
+const QUESTION_SPEC = 'spec-harbour-10'; // past the inventory's eight-item preview: placed by what the service says
 const TYPED = 'Raise the north rail';
 const SAID = 'and paint the bollards';
 
@@ -43,7 +44,7 @@ const OTHER_ID = 'lane_anchorage';
 
 /**
  * A lane of twelve items on two goals; reads answer at once or are held until released or failed. With `other`, a second
- * lane comes first in the inventory, its preview short of its nine items, so the questions read it before the harbour.
+ * lane comes first in the inventory, its preview short of its nine items.
  */
 function createWorld({ other = false } = {}) {
   const world = { revision: REV_A, version: 1, hold: false, held: [], calls: [], goalTitle: 'South quay', itemTitle: null, movedTo: null, other, seat: 'idle' };
@@ -71,7 +72,9 @@ function createWorld({ other = false } = {}) {
     lane_id: OTHER_ID, title: 'Anchorage buoys', icon: 'flask', detail_revision: REV_A, version: 1, goals: world.otherGoals(), goals_total: 1,
     goal_road: 'm', goal_classes: 'm-', progress: { members: world.otherMembers().slice(0, 8), members_total: 9 },
   });
-  world.inventory = () => ({ lanes: [...(world.other ? [world.otherLane()] : []), world.lane()], truncated: false, counts: { open: world.other ? 2 : 1 } });
+  world.inventory = () => withPlaces({ lanes: [...(world.other ? [world.otherLane()] : []), world.lane()], truncated: false, counts: { open: world.other ? 2 : 1 } },
+    Object.fromEntries(world.members().filter(member => ['spec-harbour-10', 'spec-harbour-11'].includes(member.spec_id))
+      .map(member => [member.spec_id, [LANE_ID, member.goal_id, world.goals().find(goal => goal.goal_id === member.goal_id).title, member.title]])));
   // A full page as the daemon answers it; without a cursor the controller reads in full each time.
   world.reply = (options, laneId = LANE_ID) => {
     const other = laneId === OTHER_ID;
@@ -258,7 +261,7 @@ async function openLanePage(t) {
   const first = page.look();
   assert.equal(first.lanePage, true, 'the lane page is drawn');
   assert.ok(first.goals.includes('South quay'));
-  assert.equal(first.card, true, 'the card of the tenth item is on the lane page, placed through the lane read');
+  assert.equal(first.card, true, 'the card of the tenth item is on the lane page');
   page.scroller().scrollTop = 120;
   assert.equal(page.scroller().scrollTop, 120, 'the drawn page holds the offset');
   return page;
@@ -322,9 +325,9 @@ test('when the read again fails, the card stays with its words and recording, ab
 test('before the first answer of a visit the lane page shows the ring, with its question cards above it', async t => {
   const world = createWorld();
   const page = mount(t, world);
-  // The question is placed through a first, answered read; the page itself is opened while its own read is held.
+  // The question has its place from the lane list; the page itself is opened while its own read is held.
   await settle();
-  assert.deepEqual(page.placements.at(-1), 'lane_goal:g-south');
+  assert.deepEqual(world.calls, [], 'no lane is read for it');
   world.hold = true;
   world.revision = REV_B;
   page.push();
@@ -398,22 +401,19 @@ test('a drawn item page of an item past the preview keeps its page and card whil
   assert.deepEqual(page.voice.log, ['start']);
 });
 
-test('a question keeps its lane place while the lane is read again, follows the answer in that same draw, and is first placed only by a current read', async t => {
+test('a question follows its item to another goal with the push that says so, while the lane is still being read again', async t => {
   const page = await openLanePage(t);
   await changeLane(page, world => { world.movedTo = 'g-north'; });
-  // A second question arrives while the read is out; its item is past the preview too, so it has no place yet.
+  // A second question arrives while the read is out; its item is past the preview too.
   const late = reviewNotice('q-harbour-late', 'spec-harbour-11');
   page.questions.update({ notifications: [reviewNotice(), late] });
   await settle();
   const placed = id => page.questions.getSnapshot().list.find(item => item.id === id)?.placement || null;
-  assert.equal(placed(QUESTION_ID).kind, 'lane_goal');
-  assert.equal(placed(QUESTION_ID).goalId, 'g-south', 'the place it had, while the read is out');
-  assert.equal(placed('q-harbour-late').kind, 'unplaced', 'a first place needs a current read');
-  assert.ok((page.questions.getSnapshot().byGoal.get(LANE_ID)?.get('g-south') || []).some(item => item.id === QUESTION_ID), 'the goal and its marks keep it');
+  assert.equal(placed(QUESTION_ID).goalId, 'g-north');
+  assert.equal(placed('q-harbour-late').goalId, 'g-south');
+  assert.equal(page.look().card, true, 'the card stays on the lane page');
   page.world.release();
   await settle();
-  assert.equal(placed(QUESTION_ID).goalId, 'g-north', 'the answer moves it');
-  assert.equal(placed('q-harbour-late').goalId, 'g-south');
   const sequence = page.placements.filter((value, index, all) => index === 0 || value !== all[index - 1]);
   assert.deepEqual(sequence.slice(-2), ['lane_goal:g-south', 'lane_goal:g-north'], `straight from the old place to the new: ${sequence.join(' ')}`);
 });
@@ -437,10 +437,10 @@ function everyDraw(page, from, { level = 'lane', offset = 120 } = {}) {
 test('a second lane earlier in the reads that changes its seat in the same push never takes the page or the card away, at any draw', async t => {
   const page = mount(t, createWorld({ other: true }), { readFirst: OTHER_ID });
   await settle();
-  assert.ok(page.world.calls.findIndex(call => call.laneId === OTHER_ID) < page.world.calls.findIndex(call => call.laneId === LANE_ID),
-    `the other lane is read first, so its read comes first in the controller: ${page.world.calls.map(call => `${call.laneId}/${call.options.membersLimit}${call.options.withSlices ? 's' : ''}`).join(' ')}`);
   page.card.openLane(LANE_ID);
   await settle();
+  assert.ok(page.world.calls.findIndex(call => call.laneId === OTHER_ID) < page.world.calls.findIndex(call => call.laneId === LANE_ID),
+    `the other lane is read first, so its read comes first in the controller: ${page.world.calls.map(call => `${call.laneId}/${call.options.membersLimit}${call.options.withSlices ? 's' : ''}`).join(' ')}`);
   assert.equal(page.look().card, true);
   page.scroller().scrollTop = 120;
   await speakFeedback(page);
@@ -460,8 +460,9 @@ test('a goal read made before the lane\'s members read keeps the goal page and t
   const page = mount(t, createWorld(), { question: false });
   page.card.openGoal(LANE_ID, 'g-south', 'South quay');
   await settle();
-  // The question comes after the goal page made its goal read, so the members read the questions need comes second.
+  // The question comes after the goal page made its goal read, and the lane's members are read after that.
   page.questions.update({ notifications: [reviewNotice()] });
+  void page.reads.requestMembers(LANE_ID);
   await settle();
   const first = page.world.calls.findIndex(call => call.options.goalId === 'g-south');
   const members = page.world.calls.findIndex(call => !call.options.goalId && !call.options.withSlices && call.options.membersLimit !== 1);
