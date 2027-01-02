@@ -17,7 +17,8 @@ const choice = value => value && typeof value === 'object' && CHOICE.every(key =
 // Each change names what the reader saw. The daemon compares it in the write transaction.
 const CHANGES = {
   'thread_ledger.thread.rename': { title: present },
-  'thread_ledger.thread.archive.v1': { expected_revision: present, expected_lead: value => value === null || agent(value) },
+  'thread_ledger.thread.archive.v1': { expected_revision: present, expected_lead: value => value === null || agent(value),
+    only_empty: value => value === undefined || value === true },
   'thread_ledger.thread.replace.v1': { expected_lead: agent, target: choice, prompt: value => value === undefined || present(value) },
   'thread_ledger.thread.replace.dismiss.v1': { operation_id: present },
 };

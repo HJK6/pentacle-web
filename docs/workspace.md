@@ -140,6 +140,14 @@ daemon does not advertise `archive_protocol: "thread_archive_v1"`.
 After a lost answer, Delete repeats the same request while the thread
 is unchanged. A thread that was reopened since gets a new one.
 
+A New thread that this browser started and that you leave without a word is
+taken back: the page sends the Delete request with `only_empty: true`, and the
+service refuses it if anything was written or another device has read the
+thread. Nothing is sent while unsent words, files or a recording wait in this
+browser, or while another page of it shows the thread. What a closed page left
+behind is asked for when the thread list opens. It needs the Web Locks of the
+browser. An older service refuses the field, and the thread stays.
+
 Change agent sends one
 `thread.replace.v1` request and then only shows what `thread.show` reports. While the
 change runs, the row above the composer counts from the daemon's start time. A

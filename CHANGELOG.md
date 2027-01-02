@@ -4,6 +4,7 @@ Web has no version numbers of its own. Each Pentacle release names the Web commi
 
 ## Unreleased
 
+- A new chat that you leave without writing anything no longer stays in the thread list. One with unsent words, files or a recording stays. Needs the service of the same release.
 - Atrium is a new choice in the Dashboards menu on windows at least 600 pixels wide. It shows each lane as a room with its agents, as a castle or a spaceship. Select a room to open its lane beside it.
 - Give each machine its own icon in **Settings → Machines**. There are fifteen to choose from, ten of them new. The phone shows the same one. Needs a service that can store the choice.
 - A thread you opened before shows everything at once: messages, objective, decisions, questions and the message box. Your reading place stays. A thread opened for the first time appears in one step instead of piece by piece.

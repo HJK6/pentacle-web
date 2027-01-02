@@ -602,6 +602,13 @@ const threadDrafts = {
   // Messages that were refused after their box was empty.
   unsent: (namespace, id) => store.unsentThreadMessages?.(namespace, id) || [],
   returned: id => store.dropUnsentThreadMessage(id),
+  // Whether this page still holds or shows anything for a thread and its agent's chat.
+  waiting: (namespace, id, stream) => [threadDraftKey(id), stream].some(key => {
+    const draft = drafts.get(key);
+    return draft && (typeof draft === 'string' ? draft : draft.text || draft.pictures?.items.length || draft.claim?.held || draft.entry || draft.recorded);
+  }) || !!store.unsentThreadMessages?.(namespace, id)?.length
+    || Object.values(store.getState().optimisticSends || {}).some(send => send.stream_id === stream)
+    || Object.values(cards).some(card => card.id === stream),
   watch: look => store.subscribe(look),
 };
 function rememberNativeThreadPosition(control, id) {

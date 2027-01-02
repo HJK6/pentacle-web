@@ -88,4 +88,4 @@ function createThreadManage({ cc, namespace, nextId, archives = new Map(), onCha
     archive: (id, lead) => run(id, {}, async () => { await archive(id, lead); await onArchived(id); }, notDeleted),
   };
 }
-module.exports = { createThreadManage, canArchive, shownLead, sendChange, refusal };
+module.exports = { ARCHIVE, createThreadManage, canArchive, shownLead, sendChange, refusal };

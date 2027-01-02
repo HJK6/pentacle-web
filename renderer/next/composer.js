@@ -625,6 +625,8 @@ function mountComposer({
       if (disposed || request !== voiceRequest || generation !== voiceGeneration) return;
     }
     setError('');
+    // Until a new page, a chat that was spoken to is not taken for an unused one.
+    draft.recorded = true;
     captureOwner = owner;
     owner.released = new Promise(resolve => { owner.release = resolve; });
     voicePhase = 'starting';

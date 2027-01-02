@@ -24,6 +24,7 @@ const { pagePictures, threadDraftKey, createReturnedText } = require('./draft_re
 const { isDocument } = require('./composer_documents');
 const { ledgerPosition } = require('./thread_switch_anchor');
 const { createThreadChat } = require('./thread_chat');
+const { createUnusedChats } = require('./unused_chats');
 const { threadOpeningView } = require('./thread_opening');
 const { replyRoute } = require('./assistant_thread_labels');
 const { renderLedgerDelivery } = require('./chat');
@@ -781,6 +782,17 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     await draftQueue.save(key, '');
   }
   const chat = createThreadChat({ namespace, store: scopedStore, cc });
+  const leftOutbox = createThreadOutbox({ store: detachedStore, scope: namespace, clientId: 'web-profile' });
+  const unused = createUnusedChats({ cc, env, namespace, store: detachedStore, nextId: () => env.crypto.randomUUID(),
+    async waiting(id, lead) {
+      for (const place of [id, threadDraftKey(id)]) {
+        const draft = await draftQueue.load(place, leftOutbox);
+        if (draft.text || draft.attachments?.length || draft.missing?.length || draft.failed
+          || pagePictures(env, namespace, place).items.length) return true;
+      }
+      return !!threadDrafts?.waiting(namespace, id, lead?.stream_id);
+    },
+    onGone(id) { if (!disposed) session.finishThread(id); } });
   let native = false, change = null;
   let pendingAnchor = null, replacing = null;
   // The show in use was read in this opening. Before that it is the one the thread was left with.
@@ -1188,6 +1200,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
   }
   const markers = promiseMarkers(cc, env);
   function selectThread(id) {
+      if (!addressedRoute) { void unused.leave(); unused.open(id); }
       chatDraft = null;
       if (pendingAnchor?.id !== id) pendingAnchor = null;
       stopRefresh(); markers.clear(); sends = new Map(); native = false; change = null; failures = 0;
@@ -1326,7 +1339,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     refresh({ ...session.snapshot(), selected: initialThreadId, error: '' });
     view.open(initialThreadId);
   }
-  if (!initialThreadId) scheduleBrowse();
+  if (!initialThreadId) { scheduleBrowse(); void unused.catchUp(); }
   void opening.restore().then(() => { if (boundary.current().threadId) refresh(session.snapshot()); });
   function setNativePosition(id, position) {
     if (!disposed && id && position) pendingAnchor = { id, position };
@@ -1339,7 +1352,7 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     session.destroy();
     clearSummary();
     const cleanup = view.destroy();
-    return Promise.resolve(cleanup).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).finally(() => store.close());
+    return Promise.resolve(cleanup).catch(() => {}).then(() => draftQueue.close(chatDraft?.claim.settled())).then(() => unused.leave()).finally(() => store.close());
   } };
 }
 module.exports = { isFinishedThread, mountThreadPanel };
