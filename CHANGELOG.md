@@ -5,6 +5,7 @@ Web has no version numbers of its own. Each Pentacle release names the Web commi
 ## Unreleased
 
 - Atrium is a new choice in the Dashboards menu on windows at least 600 pixels wide. It shows each lane as a room with its agents, as a castle or a spaceship. Select a room to open its lane beside it.
+- Give each machine its own icon in **Settings → Machines**. There are fifteen to choose from, ten of them new. The phone shows the same one. Needs a service that can store the choice.
 - A thread you opened before shows everything at once: messages, objective, decisions, questions and the message box. Your reading place stays. A thread opened for the first time appears in one step instead of piece by piece.
 - Comment on a design review where it matters: choose Comment, click a place on a screen and write. Your pins are listed beside the design, or below it in a narrow window, and Send feedback sends them all.
 - After a daemon restart the page loads faster: it reads again only the lane on screen. Other lanes are read when you open them. An open question gets its lane and goal from the daemon; with an older daemon, a question deep inside a long lane shows its own title until you open that lane.

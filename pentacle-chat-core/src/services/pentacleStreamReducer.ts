@@ -19,6 +19,7 @@ import {
 import { isHelperSuggestionEvent, isTerminalDividerText, isTransientTranscriptNoise } from './pentacleEventInterpreter';
 import { parseDashboardLinkEvent } from './dashboardLinks';
 import { normalizePentacleHost } from './pentacleHosts';
+import { normalizeMachineIcons } from './machineIcons';
 import { logTelemetry } from '../utils/telemetry';
 import { TELEMETRY_EVENTS } from '../utils/telemetryEvents';
 import type {
@@ -3156,10 +3157,12 @@ function changedStreamIds(
 export function applyPentacleHostsStats(
   state: PentacleStreamState,
   hosts: Record<string, unknown> | undefined,
+  icons?: unknown,
 ): PentacleStreamState {
   return {
     ...state,
     machineStats: normalizeHostsStats(hosts),
+    machineIcons: normalizeMachineIcons(icons, state.machineIcons),
   };
 }
 

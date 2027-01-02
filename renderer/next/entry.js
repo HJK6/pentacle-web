@@ -155,6 +155,26 @@ const saveSetting = (key, value) => { try { storage?.setItem(key, value); } catc
 const reading = createReadingWidth(document.documentElement, storage);
 let settingsFields = null;
 const microphone = createMicrophonePreference(window, storage, () => settingsFields?.paintMicrophone());
+// Until the service has answered, the first picture shows the icons of the last visit.
+const machineIconsKey = 'pentacle.next.machine-icons';
+let savedMachineIcons = null;
+try { const saved = JSON.parse(readSetting(machineIconsKey)); if (saved && typeof saved === 'object' && !Array.isArray(saved)) savedMachineIcons = saved; } catch {}
+const machineIcons = () => state.machineIcons || savedMachineIcons;
+function keepMachineIcons(icons) {
+  state.machineIcons = icons || null; savedMachineIcons = state.machineIcons;
+  saveSetting(machineIconsKey, JSON.stringify(state.machineIcons));
+}
+// Empty with a service that cannot store an icon. The choice shows when the service sends it back.
+const machineSettings = {
+  get view() {
+    if (!state.machineIcons) return [];
+    const ids = Array.isArray(config.hostIds) && config.hostIds.length ? config.hostIds : ['local'];
+    return [...new Map(ids.map(id => [hostPresentation.streamHost(config, id).toLowerCase(), id])).values()].map(id => ({
+      id, label: hostPresentation.hostLabel(config, id), color: hostPresentation.ACCENTS[hostPresentation.hostColor(config, id, ids)],
+      icon: hostPresentation.hostSigil(config, id, ids, state.machineIcons) }));
+  },
+  choose: (id, icon) => { void Promise.resolve(cc.machineIconSet(hostPresentation.streamHost(config, id), icon)).catch(() => {}); },
+};
 trackScroll(document);
 const seen = createSeenMarks(storage);
 const shellTransport = window.pentacleShell;
@@ -336,6 +356,7 @@ const cards = Object.fromEntries(['chat', 'chat2'].map((key, slot) => [key, moun
   knownHosts: () => [...visibleChats().filter(s => !isProtected(s)).map(s => s.host || (String(s.stream_id || '').includes(':') ? s.stream_id.split(':')[0] : '')), ...Object.keys(state.hosts || {})],
   replaceView,
   onSwitch: seat => seat === threadSeat() ? openThreadSwitch(threadContext.id, cards[seat].title) : openChatSwitch(seat),
+  machineIcons,
   nameFor: chatName, recorderOptions: microphone.recorderOptions, onMode: () => paintWorking(),
 })]));
 // The bridge keeps one listener per event, so both cards' terminals are fed from here.
@@ -1422,7 +1443,7 @@ function renderPopover() {
       choices.append(choice);
     }
     paintSettings();
-    settingsFields = mountSettingsFields(popover, {reading, microphone});
+    settingsFields = mountSettingsFields(popover, {reading, microphone, machines: machineSettings});
   } else if (state.popover === 'limits') {
     const hostIds = Array.isArray(config.hostIds) && config.hostIds.length ? config.hostIds : ['local'];
     const hostOrder = hostIds.map(id => hostPresentation.streamHost(config, id));
@@ -2178,7 +2199,7 @@ cc.onChatStreamFrame(frame => {
   questionsControl?.assetFrame(frame);
   applyDashboardVisibility(frame);
   hostedDashboards.frame(frame);
-  if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; render(); }
+  if (frame?.type === 'hosts.stats' && frame.hosts) { state.hosts = frame.hosts; keepMachineIcons(frame.icons); render(); settingsFields?.paintMachines(); }
   if (state.popover === 'limits') renderPopover();
   if (frame?.connected === true || reconnected) {
     readySignals++; directDrafts.again();
@@ -2194,7 +2215,7 @@ async function loadSnapshot() {
     const snapshotVersion = questionNotifications.readVersion();
     const snapshot = await cc.getChatStreamState();
     const current = cc.webConnectionState?.(); if (connection && (!current?.open || current.epoch !== connection.epoch)) return;
-    state.connected = !!snapshot?.connected; state.hosts = snapshot?.hosts_stats || {};
+    state.connected = !!snapshot?.connected; state.hosts = snapshot?.hosts_stats || {}; if (snapshot?.hosts_icons) keepMachineIcons(snapshot.hosts_icons); else state.machineIcons = null; settingsFields?.paintMachines();
     const snapshotFrame = { type: 'snapshot', ...(snapshot || {}) };
     operatorDocuments.frame(snapshotFrame);
     applyDashboardVisibility(snapshotFrame);

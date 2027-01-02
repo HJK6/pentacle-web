@@ -1364,21 +1364,76 @@ test('copy feedback belongs to the card selection and ignores a late write', asy
   assert.equal(copy.getAttribute('aria-label'), 'Copy agent ID');
 });
 
+test('Settings gives each machine an icon once the service can store one', async t => {
+  const chosen = [];
+  const s = openShell(t, 1440, null, false, window => {
+    window.__PENTACLE_CONFIG__ = { hostIds:['local','other'], hostNames:{ local:'Laptop', other:'Studio' }, chatStream:{ hostMap:{ local:'workshop', other:'studio' } } };
+    window.cc.machineIconSet = async (...args) => { chosen.push(args); return { ok:true }; };
+  });
+  await flush();
+  s.frame({type:'hosts.stats', hosts:{}});
+  s.$('[aria-label=Settings]').click();
+  const section = () => s.$('.next-machine-setting');
+  assert.equal(section().hidden, true);
+  s.frame({type:'hosts.stats', hosts:{}, icons:{studio:'cat'}});
+  assert.equal(section().hidden, false);
+  const rows = () => [...section().querySelectorAll('.next-machine-choice')];
+  assert.deepEqual(rows().map(row => row.textContent), ['Laptop','Studio']);
+  rows()[1].click();
+  const icons = () => [...section().querySelectorAll('.next-machine-icons button')];
+  assert.equal(icons().length, 15);
+  assert.deepEqual(icons().filter(el => el.getAttribute('aria-checked') === 'true').map(el => el.title), ['Cat']);
+  const owl = icons().find(el => el.title === 'Owl'); owl.focus(); owl.click();
+  assert.deepEqual(chosen, [['studio','owl']]);
+  assert.deepEqual(icons().filter(el => el.getAttribute('aria-checked') === 'true').map(el => el.title), ['Cat']);
+  s.frame({type:'hosts.stats', hosts:{}, icons:{studio:'owl'}});
+  assert.deepEqual(icons().filter(el => el.getAttribute('aria-checked') === 'true').map(el => el.title), ['Owl']);
+  assert.equal(s.window.document.activeElement.title, 'Owl');
+  rows()[1].click();
+  assert.equal(icons().length, 0);
+});
+
+test('the first picture shows the machine icons of the last visit until the service sends its own', async t => {
+  const { machineGlyph } = require('../renderer/machine_glyph');
+  const key = 'pentacle.next.machine-icons';
+  const shape = svg => [...svg.querySelectorAll('*')].map(el => [el.localName, ...[...el.attributes].map(a=>[a.name,a.value])]);
+  const visit = async saved => {
+    const s = openShell(t, 1440, null, false, window => {
+      window.__PENTACLE_CONFIG__ = { hostIds:['local','other'], hostColors:{ local:'forest-green', other:'red' } };
+      if (saved !== undefined) window.localStorage.setItem(key, saved);
+    });
+    await flush(); s.choose('a');
+    s.draws = icon => assert.deepEqual(shape(s.$('[data-pane=chat] .next-chat-machine svg')), shape(machineGlyph(s.window.document, icon, {size:22})));
+    s.saved = () => s.window.localStorage.getItem(key);
+    return s;
+  };
+  const first = await visit(); first.draws('djinni');
+  first.frame({type:'hosts.stats', hosts:{}, icons:{local:'owl'}}); first.draws('owl');
+  const next = await visit(first.saved()); next.draws('owl');
+  // Only the service says whether an icon can be chosen.
+  next.$('[aria-label=Settings]').click(); assert.equal(next.$('.next-machine-setting').hidden, true);
+  next.frame({type:'hosts.stats', hosts:{}, icons:{local:'cat'}}); next.draws('cat'); assert.equal(next.saved(), '{"local":"cat"}');
+  next.frame({type:'hosts.stats', hosts:{}}); next.draws('djinni'); assert.equal(next.saved(), 'null');
+  for (const damaged of ['{', '"owl"', '{"local":"rune"}']) (await visit(damaged)).draws('djinni');
+});
+
 test('machine marks use the product sigils and react to a newly known host', async t => {
-  const esbuild = require('esbuild');
-  const bundle = esbuild.buildSync({ entryPoints:[require.resolve('../renderer/next/machine_sigil.ts')], bundle:true, format:'iife', globalName:'PentacleCosmic', platform:'browser', write:false }).outputFiles[0].text;
-  const s = openShell(t, 1440, null, false, window => { window.__PENTACLE_CONFIG__ = { hostIds:['local'], hostColors:{ local:'forest-green', other:'red' } }; window.eval(bundle); });
+  const { machineGlyph } = require('../renderer/machine_glyph');
+  const s = openShell(t, 1440, null, false, window => { window.__PENTACLE_CONFIG__ = { hostIds:['local'], hostColors:{ local:'forest-green', other:'red' } }; });
   await flush(); s.choose('a');
   let mark = s.$('[data-pane=chat] .next-chat-machine'); assert.equal(mark.hidden, true);
   s.frame({type:'hosts.stats', hosts:{local:{},other:{}}});
   mark = s.$('[data-pane=chat] .next-chat-machine'); assert.equal(mark.hidden, false);
   assert.equal(mark.getAttribute('aria-label'),'Local'); assert.equal(mark.style.color,'');
   const shape = svg => [...svg.querySelectorAll('*')].map(el => [el.localName, ...[...el.attributes].map(a=>[a.name,a.value])]);
-  assert.deepEqual(shape(mark.querySelector('svg')), shape(s.window.PentacleCosmic.machineSigil('djinni',{size:22,color:'currentColor'})));
+  assert.deepEqual(shape(mark.querySelector('svg')), shape(machineGlyph(s.window.document,'djinni',{size:22})));
   s.rows.find(row=>row.stream_id==='fixture:b').host='other'; s.update(); s.choose('b');
   const second=s.$('[data-pane=chat2] .next-chat-machine svg');
-  assert.deepEqual(shape(second),shape(s.window.PentacleCosmic.machineSigil('sun',{size:22,color:'currentColor'})));
+  assert.deepEqual(shape(second),shape(machineGlyph(s.window.document,'sun',{size:22})));
   assert.notDeepEqual(shape(second),shape(mark.querySelector('svg')));
+  s.frame({type:'hosts.stats', hosts:{local:{},other:{}}, icons:{Local:'owl',other:'rune'}});
+  assert.deepEqual(shape(mark.querySelector('svg')), shape(machineGlyph(s.window.document,'owl',{size:22})));
+  assert.deepEqual(shape(s.$('[data-pane=chat2] .next-chat-machine svg')), shape(machineGlyph(s.window.document,'sun',{size:22})));
   s.frame({type:'hosts.stats',hosts:{local:{}}});
   s.rows.find(row=>row.stream_id==='fixture:b').host='local'; s.update();
   assert.equal(mark.hidden,true);

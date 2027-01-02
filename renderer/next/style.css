@@ -607,6 +607,13 @@ html[data-rail] .next-app>.popover.chat-switch{right:auto;bottom:auto;left:var(-
 .popover .next-mic-choice{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:5px;padding:7px 8px;background:var(--hover);color:var(--text)}
 .popover .next-mic-options button{padding:6px 8px}
 .next-mic-options button[aria-checked=true]{color:var(--accent)}
+.next-machine-setting{display:flex;flex-direction:column;gap:5px;margin-top:12px;padding:8px 6px 0;border-top:1px solid var(--line);font-size:13px;color:var(--dim)}
+.popover .next-machine-choice{display:flex;align-items:center;gap:10px;padding:7px 8px;background:var(--hover);color:var(--text)}
+.next-machine-choice svg{flex:none;color:var(--host)}.next-machine-choice span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.next-machine-icons{display:grid;grid-template-columns:repeat(5,1fr);gap:4px}
+.popover .next-machine-icons button{display:grid;place-items:center;height:42px;padding:0;color:var(--dim)}
+.popover .next-machine-icons button:hover{color:var(--text)}
+.popover .next-machine-icons button[aria-checked=true]{background:var(--hover);color:var(--host);box-shadow:inset 0 0 0 1.5px var(--host)}
 
 /* Do not affect xterm or the deliberately hidden Design tabs. The transparent
    border is part of the native scrollbar box, not the painted thumb. */

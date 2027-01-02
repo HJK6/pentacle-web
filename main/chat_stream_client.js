@@ -189,6 +189,7 @@ class ChatStreamClient {
     this._limits = nullLimits();
     this._limitsHealth = null;
     this._hostsStats = {};
+    this._hostsIcons = null;
     // Latest work_lanes.inventory frame; null until a lane-aware daemon sends one.
     this._workLanes = null;
     this._recentLimit = 500;
@@ -265,6 +266,7 @@ class ChatStreamClient {
       limits: validatedLimits(this._limits),
       limits_health: this._limitsHealth,
       hosts_stats: { ...this._hostsStats },
+      hosts_icons: this._hostsIcons,
       ...(this._workLanes ? { work_lanes: this._workLanes } : {}),
       // Version info for the Settings footer (issue #13): this host's own build
       // SHA and the connected daemon's checkout SHA. Both ride the snapshot so
@@ -1010,6 +1012,10 @@ try {
     const payload = { type: 'rename', host, session_name: sessionName, display_name: displayName };
     if (source) payload.source = source;
     return this.sendCommand(payload, 'rename');
+  }
+
+  setMachineIcon({ machine, icon } = {}) {
+    return this.sendCommand({ type: 'machine.icon.set', machine, icon }, 'machine.icon.set');
   }
 
   async scheduleGet(scheduleId) {
@@ -2055,6 +2061,7 @@ try {
       } else if (msg.type === 'hosts.stats' && msg.hosts && typeof msg.hosts === 'object') {
         this._forwardFrame(msg);
         this._hostsStats = { ...msg.hosts };
+        this._hostsIcons = msg.icons || null;
       } else if (msg.type === 'chat.event' && msg.event) {
         this._forwardFrame(msg);
         if (msg.event.kind === 'DRAFT' && msg.event.stream_id) {

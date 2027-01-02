@@ -34,6 +34,7 @@ import {
   SEV,
   MACHINES as TOKEN_MACHINES,
 } from './cosmic_tokens';
+import { machineGlyph } from '../machine_glyph';
 
 // ---------------------------------------------------------------------------
 // Tokens (single source of truth: renderer/src/cosmic_tokens.ts)
@@ -107,18 +108,6 @@ function html<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-// Shared stroke props for the 64x64 sigils (public: fill none, stroke color,
-// strokeWidth 2.4, round caps/joins). Applied to the <g> wrapper.
-function sigilStrokeAttrs(color: string): Attrs {
-  return {
-    fill: 'none',
-    stroke: color,
-    'stroke-width': 2.4,
-    'stroke-linecap': 'round',
-    'stroke-linejoin': 'round',
-  };
-}
-
 function path(d: string, extra: Attrs = {}): SVGElement {
   return svg('path', { d, ...extra });
 }
@@ -129,108 +118,9 @@ function path(d: string, extra: Attrs = {}): SVGElement {
 
 export type MachineSigilOpts = { size?: number; color?: string };
 
-// MageStar helper — ported verbatim from MachineSigil.tsx.
-function mageStarPath(cx: number, cy: number, r: number, color: string): SVGElement {
-  const pts: string[] = [];
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i * Math.PI) / 4;
-    const rr = i % 2 ? r * 0.4 : r;
-    pts.push(`${cx + rr * Math.sin(a)},${cy - rr * Math.cos(a)}`);
-  }
-  return path(`M${pts.join(' L')} Z`, { fill: color, stroke: 'none' });
-}
-
+// The drawings live in the shared table. This only adds the accent of the kind.
 export function machineSigil(kind: MachineSigilKind, opts: MachineSigilOpts = {}): SVGElement {
-  const size = opts.size ?? 64;
-  const color = opts.color ?? KIND_ACCENT[kind];
-  const root = svg('svg', { width: size, height: size, viewBox: '0 0 64 64' });
-  const g = svg('g', sigilStrokeAttrs(color));
-  root.appendChild(g);
-
-  if (kind === 'djinni') {
-    g.appendChild(path('M4 26 C9 29 13 30 18 30.5 C28 31 40 31 46 30.5 C50.5 31.5 51.5 35.5 48 38.5 C44 42.5 36 44.5 30 44.5 C22 44.5 14 41.5 11 37.5 C8 33.5 6 30 4 26 Z'));
-    g.appendChild(path('M25.5 30.5 C25.5 23 38.5 23 38.5 30.5'));
-    g.appendChild(path('M29.5 23.4 C29.5 21.4 34.5 21.4 34.5 23.4'));
-    g.appendChild(svg('circle', { cx: 32, cy: 18.4, r: 2.6, fill: color, stroke: 'none' }));
-    g.appendChild(path('M47 31 C57 29 59.5 39.5 51 41.5 C48.3 42.1 47.7 39.8 49.6 38.8'));
-    g.appendChild(path('M30 44.5 L29.2 49 M34 44.5 L34.8 49'));
-    g.appendChild(path('M26 51.5 C27 49 37 49 38 51.5'));
-    return root;
-  }
-
-  if (kind === 'mage') {
-    g.appendChild(path('M26 6 C24.5 12 22 18 19 23 L33 23 C30 18 27.5 12 26 6 Z'));
-    g.appendChild(path('M15 23.5 C20 27 32 27 37 23.5'));
-    g.appendChild(mageStarPath(25, 15, 2.6, color));
-    g.appendChild(svg('circle', { cx: 26, cy: 27.6, r: 3.3 }));
-    g.appendChild(path('M22.6 30.4 C22 38 24 43 26 45 C28 43 30 38 29.4 30.4'));
-    g.appendChild(path('M20 32 C17 43 15.4 50 14.5 55.4 L37.5 55.4 C36.6 49 34.6 40 32 32'));
-    g.appendChild(path('M26 45 L26 55.2'));
-    g.appendChild(path('M17 46.5 C24 49.4 31 49.4 35.4 46.5'));
-    g.appendChild(path('M32 39 C37 37.6 41 38 44 39.4'));
-    g.appendChild(path('M45.6 13 L43.6 56'));
-    g.appendChild(svg('circle', { cx: 46, cy: 10.4, r: 3, fill: color, stroke: 'none' }));
-    g.appendChild(path('M46 4.4 L46 7.4 M51.6 10.4 L48.8 10.4 M50 6.4 L48.1 8.2'));
-    return root;
-  }
-
-  if (kind === 'sun') {
-    for (let a = 0; a < 360; a += 30) {
-      const rad = (a * Math.PI) / 180;
-      const long = (a / 30) % 2 === 0;
-      const r1 = 20;
-      const r2 = long ? 30 : 26;
-      g.appendChild(
-        svg('line', {
-          x1: 32 + r1 * Math.cos(rad),
-          y1: 32 + r1 * Math.sin(rad),
-          x2: 32 + r2 * Math.cos(rad),
-          y2: 32 + r2 * Math.sin(rad),
-        }),
-      );
-    }
-    g.appendChild(
-      path('M32 16 C36 23 41 27 41 35 A9 9 0 1 1 23 35 C23 29 26 26 28 22 C29.5 27 31 28.5 32 30 C34.5 25 32 20 32 16 Z', {
-        fill: `${color}22`,
-      }),
-    );
-    g.appendChild(
-      path('M32 31 C34 33 34.5 36 33 38 A3.2 3.2 0 1 1 29.6 35.5 C29.6 34 30.8 33 32 31 Z', {
-        fill: color,
-        stroke: 'none',
-      }),
-    );
-    return root;
-  }
-
-  if (kind === 'ibis') {
-    g.appendChild(path('M52 5 A7.5 7.5 0 1 0 52 20 A9 9 0 0 1 52 5 Z', { fill: color, stroke: 'none' }));
-    g.appendChild(path('M19.5 12.5 C20.5 8 27.5 7.5 29 12.5 C29.8 15.5 28 17.5 25 18'));
-    g.appendChild(path('M19.5 12.5 C12 16 7.5 23 5 33'));
-    g.appendChild(path('M20.5 16.5 C14 20 9.5 26 5 33'));
-    g.appendChild(path('M22 18 C19 24 20.5 30 24.5 36'));
-    g.appendChild(path('M29 13.5 C31.5 20 27.5 25 29.5 31'));
-    g.appendChild(path('M24.5 36 C28 30 40 29 50 33 C55 35 59 39.5 61 44 C54 44.5 48 45 42 45 C33 45 26 42 24.5 36 Z'));
-    g.appendChild(path('M33 37 C41 35 49 37 56 41.5'));
-    g.appendChild(path('M38 45 L37 52 L38.5 58.5 M44 45 L45 52 L43.5 58.5'));
-    g.appendChild(path('M34.5 58.5 L40.5 58.5 M41.5 58.5 L47.5 58.5'));
-    g.appendChild(svg('circle', { cx: 24.2, cy: 12.6, r: 1.6, fill: color, stroke: 'none' }));
-    return root;
-  }
-
-  // flower (default)
-  for (let a = 0; a < 360; a += 60) {
-    g.appendChild(
-      svg('ellipse', { cx: 32, cy: 14.5, rx: 4.2, ry: 8, transform: `rotate(${a} 32 24)` }),
-    );
-  }
-  g.appendChild(svg('circle', { cx: 32, cy: 24, r: 6, fill: `${color}22` }));
-  g.appendChild(path('M27 22 Q29 20 31 22 M33 22 Q35 20 37 22'));
-  g.appendChild(path('M30 23.5 L29.5 26 M32 23.5 L32 26.5 M34 23.5 L34.5 26'));
-  g.appendChild(path('M32 30 L32 58'));
-  g.appendChild(path('M32 48 C40 45 45 51 44 58'));
-  g.appendChild(path('M32 40 C25 38 21 43 22 49'));
-  return root;
+  return machineGlyph(document, kind, { size: opts.size ?? 64, color: opts.color ?? KIND_ACCENT[kind] });
 }
 
 // ---------------------------------------------------------------------------

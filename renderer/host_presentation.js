@@ -1,5 +1,7 @@
 'use strict';
 
+const { MACHINE_ICONS } = require('./machine_glyph');
+
 const PALETTE = ['forest-green', 'red', 'royal-blue', 'mauve', 'yellow'];
 const ACCENTS = { 'forest-green': '#1fbf4a', 'royal-blue': '#1f5bff', red: '#ff2e3e', orange: '#a377a1', mauve: '#a377a1', yellow: '#ffd60a', green: 'var(--green)', blue: 'var(--blue)', purple: 'var(--purple)', cyan: 'var(--cyan)' };
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -33,8 +35,11 @@ function hostColor(config = {}, hostId, roster = config.chatStream?.hosts || ['l
   return PALETTE[Math.max(0, index) % PALETTE.length];
 }
 
-// Decorative identity follows the palette, never an operator's display label.
-function hostSigil(config = {}, hostId, roster = config.chatStream?.hosts || ['local']) {
+// The icon the owner chose, as the service sends it. Without one the icon follows the palette, never a display label.
+function hostSigil(config = {}, hostId, roster = config.chatStream?.hosts || ['local'], chosen = null) {
+  const identity = streamHost(config, hostId).toLowerCase();
+  const own = Object.entries(chosen || {}).find(([host]) => host.toLowerCase() === identity)?.[1];
+  if (MACHINE_ICONS.some(icon => icon.key === own)) return own;
   const color = hostColor(config, hostId, roster);
   return ({ 'forest-green': 'djinni', green: 'djinni', 'royal-blue': 'mage', blue: 'mage', cyan: 'mage', red: 'sun', orange: 'flower', mauve: 'flower', purple: 'flower', yellow: 'ibis' })[color];
 }
