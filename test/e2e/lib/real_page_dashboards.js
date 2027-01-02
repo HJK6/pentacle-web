@@ -65,8 +65,8 @@ async function realPageDashboardCatalog(ctx) {
     await openMenu();
     await wait(`${rows}.includes('Example Board')`, 'the catalog');
     const listed = await session.eval(rows);
-    report.ok('the menu lists Design and the catalog boards this web can host, in catalog order',
-      json(listed) === json(['Design', 'Example Board', 'Example Broken', 'Example Hosted']), { listed });
+    report.ok('the menu lists Design, Atrium and the catalog boards this web can host, in catalog order',
+      json(listed) === json(['Design', 'Atrium', 'Example Board', 'Example Broken', 'Example Hosted']), { listed });
 
     const shown = await openVersion(first.version);
     const text = await session.eval(`document.querySelector('${card}').textContent`);
@@ -114,7 +114,7 @@ async function realPageDashboardCatalog(ctx) {
       refuse();
       await openMenu();
       await wait(`${rows}.includes(${json(RETRY)})`, name);
-      report.ok(`${name} leaves no board of the old catalog`, json(await session.eval(rows)) === json(['Design', RETRY])
+      report.ok(`${name} leaves no board of the old catalog`, json(await session.eval(rows)) === json(['Design', 'Atrium', RETRY])
         && await session.eval(`document.querySelector('${card}').hidden`), await session.eval(rows));
       await session.click('.rail-button[aria-label="Dashboards"]');
     }

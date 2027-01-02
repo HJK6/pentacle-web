@@ -2,7 +2,7 @@
 
 const path = require('path');
 
-// Design is the only bundled dashboard: the new web menu lists Design, then the
+// The desktop menu lists Design and Atrium before the
 // host catalog's boards, and mounts a catalog web-adapter board that reaches its
 // private server module (identity mode with an operator login).
 async function nextDashboardsDesignOnly(ctx) {
@@ -29,8 +29,8 @@ async function nextDashboardsDesignOnly(ctx) {
     await openMenu();
     await session.waitFor(`${rows}.includes('Fixture Board')`, { timeoutMs });
     const listed = await session.eval(rows);
-    report.ok('menu lists Design, then the catalog boards in catalog order, and no personal dashboard',
-      JSON.stringify(listed) === JSON.stringify(['Design', 'Fixture Board', '3D Modeler']), { listed });
+    report.ok('menu lists Design and Atrium, then the catalog boards in catalog order, and no personal dashboard',
+      JSON.stringify(listed) === JSON.stringify(['Design', 'Atrium', 'Fixture Board', '3D Modeler']), { listed });
 
     await choose('Fixture Board');
     await session.waitFor(`document.querySelector('${board}')?.textContent === 'pong'`, { timeoutMs });

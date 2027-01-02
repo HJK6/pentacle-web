@@ -41,7 +41,7 @@ function openPage(t) {
   const sharedView = require('./fixtures/shared_chat_view.cjs').installSharedChatView(window);
   window.PentacleChatView = { replaceTranscriptHtml: sharedView.replaceTranscriptHtml,
     renderTranscriptTimelineHtml: id => `<p>Transcript for ${id}</p>`, hydrateFileAttachments: async () => {} };
-  const subscribers = [];
+  const subscribers = [], frames = [];
   window.PentacleChatStore = {
     getState: () => ({ sessions: rows, drafts: {} }), getLimits: () => [], subscribe(fn) { subscribers.push(fn); }, getTurnPhase: () => 'idle',
     getTurnState: () => ({ phase: 'idle' }), getWorkingElapsedMs: () => null, canSendQueuedNow: () => false,
@@ -51,7 +51,7 @@ function openPage(t) {
   const policy = { tailnetSuffix: 'example.ts.net', pentacleOrigin: 'https://chat.example.ts.net' };
   window.cc = {
     getChatStreamState: async () => ({ connected: true, sessions: rows, hostedDashboardPolicy: policy }), promptList: async () => ({ ok: true, questions: [] }),
-    onChatStreamFrame() {}, onPtyData() {}, requestStreamEvents: async () => ({ ok: true }), chatSpawnCatalog: async () => ({ ok: false }),
+    onChatStreamFrame(fn) { frames.push(fn); }, onPtyData() {}, requestStreamEvents: async () => ({ ok: true }), chatSpawnCatalog: async () => ({ ok: false }),
     getBuild: async () => null,
     assetList: async () => {
       server.reads += 1;
@@ -75,6 +75,7 @@ function openPage(t) {
     return tag;
   };
   window.Function('require', fs.readFileSync(entry, 'utf8'))(id => {
+    if (id === './atrium/loader') return { loadAtrium(card, { read, openLane }) { board.atrium = read; board.openLane = openLane; return () => { delete board.atrium; }; } };
     if (id === '../web_cc') return { installWebCc() {} };
     if (id.startsWith('@xterm/')) return { Terminal: Term, FitAddon: Addon, Unicode11Addon: Addon, WebglAddon: Addon };
     // The bundled loader reads the page's window; here the page is this jsdom window.
@@ -90,7 +91,7 @@ function openPage(t) {
   });
   const $ = css => window.document.querySelector(css);
   const menu = () => [...window.document.querySelectorAll('.popover:not([hidden]) .dashboard-choice')];
-  return { $, window, server, board, menu, redraw: () => subscribers.forEach(fn => fn()), openMenu: () => $('.rail [aria-label="Dashboards"]').click() };
+  return { frames, $, window, server, board, menu, redraw: () => subscribers.forEach(fn => fn()), openMenu: () => $('.rail [aria-label="Dashboards"]').click() };
 }
 
 test('an open catalog board stays mounted through a pending reread and closes once the catalog hides it', async t => {
@@ -102,9 +103,9 @@ test('an open catalog board stays mounted through a pending reread and closes on
 
   page.openMenu();
   await flush();
-  assert.deepEqual(page.menu().map(row => row.textContent), ['Design', NAME]);
+  assert.deepEqual(page.menu().map(row => row.textContent), ['Design', 'Atrium', NAME]);
   assert.equal(page.$('.popover img'), null, 'a catalog name is text');
-  page.menu()[1].click();
+  page.menu().find(row => row.textContent === NAME).click();
   await flush();
   const body = page.$('.hosted-body');
   assert.equal(page.$('.hosted-dashboard').hidden, false);
@@ -118,7 +119,7 @@ test('an open catalog board stays mounted through a pending reread and closes on
   await flush();
   page.redraw();
   await flush();
-  assert.deepEqual(page.menu().map(row => row.textContent), ['Design', NAME], 'the last catalog is listed while the reread is pending');
+  assert.deepEqual(page.menu().map(row => row.textContent), ['Design', 'Atrium', NAME], 'the last catalog is listed while the reread is pending');
   assert.equal(body.firstChild, content);
   page.server.held();
   await flush();
@@ -132,7 +133,7 @@ test('an open catalog board stays mounted through a pending reread and closes on
   page.server.visible = false;
   page.openMenu();
   await flush();
-  assert.deepEqual(page.menu().map(row => row.textContent), ['Design']);
+  assert.deepEqual(page.menu().map(row => row.textContent), ['Design', 'Atrium']);
   assert.equal(page.$('.hosted-dashboard').hidden, true);
   assert.deepEqual([page.board.mounts, page.board.unmounts], [1, 1]);
   assert.equal(page.$('[data-pane=assistant] [data-next-message]').value, 'draft intact');
@@ -174,7 +175,7 @@ test('a republished catalog runs the new version when reopened, a rollback the o
     refused();
     page.openMenu();
     await flush();
-    assert.deepEqual(page.menu().map(row => row.textContent), ['Design', 'Try again']);
+    assert.deepEqual(page.menu().map(row => row.textContent), ['Design', 'Atrium', 'Try again']);
     assert.equal(page.$('.hosted-dashboard').hidden, true, 'the open board of the old catalog is closed');
     assert.equal(body(), '');
     page.openMenu();
@@ -217,4 +218,37 @@ test('a hosted view is refused until the host says identity mode, and closing ei
   frame.dispatchEvent(new page.window.Event('load'));
   assert.equal(page.$('.hosted-body [data-modeler-state]').dataset.modelerState, 'loaded');
   back();
+});
+
+test('opening Atrium with a current roster needs no lane inventory', async t => {
+  const page = openPage(t);
+  await flush();
+  page.openMenu();
+  await flush();
+  page.menu().find(row => row.textContent === 'Atrium').click();
+  await flush();
+  const { connected, lanes, sessions } = page.board.atrium();
+  assert.equal(connected, true);
+  assert.equal(lanes.length, 0);
+  assert.equal(sessions[0].stream_id, 'fixture:assistant');
+});
+
+test('a lost connection keeps the Atrium rooms until the next lanes arrive', async t => {
+  const page = openPage(t);
+  await flush();
+  page.openMenu();
+  await flush();
+  page.menu().find(row => row.textContent === 'Atrium').click();
+  await flush();
+  const sessions = [{ stream_id: 'fixture:assistant', visibility: 'default', session_kind: 'assistant_composite' }];
+  const lane = { lane_id: 'wl-1', title: 'Lane', state: 'active', members: [], visible_chat: { available: 'none' } };
+  const seen = async frame => {
+    page.frames.forEach(fn => fn(frame));
+    await flush();
+    const { connected, lanes } = page.board.atrium();
+    return [connected, lanes.length];
+  };
+  assert.deepEqual(await seen({ type: 'snapshot', connected: true, state_version: 2, sessions, work_lanes: { lanes: [lane] } }), [true, 1]);
+  assert.deepEqual(await seen({ type: 'status', connected: false, state_version: 3 }), [false, 1]);
+  assert.deepEqual(await seen({ type: 'snapshot', connected: true, state_version: 4, sessions }), [true, 1]);
 });

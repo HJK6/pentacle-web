@@ -360,6 +360,7 @@ const designViewer = createDesignViewer(designCard, {
 designCard.querySelector('.design-bar').dataset.grab = 'dash';
 // Catalog dashboards are this host's private catalog entries: hosted views open in the
 // classic hosted panel, web-adapter boards mount through the catalog loader.
+const { loadAtrium } = require('./atrium/loader');
 const hostedCard = node('section', 'card hosted-dashboard', stage);
 hostedCard.setAttribute('aria-label', 'Hosted dashboard');
 hostedCard.dataset.pane = 'dash';
@@ -1357,7 +1358,7 @@ function renderPopover() {
   if (state.popover === 'dashboards') {
     const visible = layout.fits(state.layout, innerWidth).cards.includes('dash');
     const choices = dashboardChoices(innerWidth, visible ? state.layout.dash : null, { hosted: hostedDashboards.state, hiddenBoards: dashboardVisibility?.hidden_boards });
-    for (const { name, active, hostedId, adapterId, retry } of choices) {
+    for (const { name, active, atrium, hostedId, adapterId, retry } of choices) {
       const row = button(name, '', retry ? 'dashboard-choice dashboard-retry' : 'dashboard-choice');
       row.textContent = name;
       if (retry) {
@@ -1367,6 +1368,7 @@ function renderPopover() {
         row.onclick = () => {
           closePopover();
           if (active) closeDashboard();
+          else if (atrium) openCatalog('atrium:');
           else if (hostedId) openCatalog('hosted:' + hostedId);
           else if (adapterId) openCatalog('adapter:' + adapterId);
           else openDesign();
@@ -1525,14 +1527,30 @@ function syncLayout(admitted = null) {
   const catalogEntry = catalogId ? hostedDashboards.find(catalogId) : null;
   const catalogTarget = catalogSlotTarget(state.layout.dash);
   // A mounted board stays until `followCatalog` lets it go.
-  const openSlot = catalogId && [hostedMounted?.slot, catalogSlot(catalogEntry, catalogTarget)].includes(state.layout.dash) ? state.layout.dash : null;
+  const atrium = visible.cards.includes('dash') && state.layout.dash === 'atrium:';
+  const openSlot = atrium ? 'atrium:' : catalogId && [hostedMounted?.slot, catalogSlot(catalogEntry, catalogTarget)].includes(state.layout.dash) ? state.layout.dash : null;
   if ((hostedMounted?.slot ?? null) !== openSlot) {
     hostedMounted?.unmount();
     hostedMounted = null;
     if (openSlot) {
-      hostedTitle.textContent = catalogEntry.name;
+      hostedTitle.textContent = atrium ? 'Atrium' : catalogEntry.name;
       hostedCard.hidden = false;
-      hostedMounted = { slot: openSlot, runs: catalogEntry.url || catalogEntry.code, unmount: mountCatalogEntry(catalogEntry, catalogTarget) };
+      hostedMounted = atrium ? { slot: openSlot, unmount: loadAtrium(hostedCard, {
+        storage,
+        read: () => ({
+          sessions: sessions().filter(s => !isClosed(s) && !hiddenClosed.has(s.stream_id))
+            .map(s => ({ ...s, working: working(s) })),
+          // The last lanes stay through a lost connection, so nobody leaves their room.
+          lanes: laneInventory.lanes,
+          connected: listCurrent,
+        }),
+        subscribe: listener => {
+          laneListeners.add(listener);
+          const off = store.subscribe(listener);
+          return () => { laneListeners.delete(listener); off?.(); };
+        },
+        openLane: id => { if (laneInventory.lanes.some(lane => lane.lane_id === id)) openLaneTarget(id); },
+      }) } : { slot: openSlot, runs: catalogEntry.url || catalogEntry.code, unmount: mountCatalogEntry(catalogEntry, catalogTarget) };
     }
   }
   hostedCard.hidden = !hostedMounted;

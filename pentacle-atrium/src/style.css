@@ -1,0 +1,13 @@
+.atrium { position:relative; width:100%; height:100%; background:#030616; overflow:hidden;
+  container-type:size }
+.atrium canvas { position:absolute; inset:0; width:100%; height:100%; object-fit:contain }
+/* The same centred 16:9 box the canvas is fitted into. */
+.atrium .atrium-doors { position:absolute; inset:0; margin:auto; width:min(100cqw, 177.778cqh); height:min(100cqh, 56.25cqw);
+  pointer-events:none }
+.atrium .atrium-doors button { position:absolute; box-sizing:border-box; margin:0; padding:0; border:0; border-radius:4px;
+  background:none; cursor:pointer; pointer-events:auto; -webkit-tap-highlight-color:#ffffff22 }
+.atrium .atrium-doors button:hover { background:#ffffff14 }
+.atrium .atrium-doors button:focus-visible { outline:3px solid #ffe7a8; outline-offset:-3px }
+.atrium .atrium-note { pointer-events:none; position:absolute; top:3%; left:50%; transform:translateX(-50%); border-radius:8px;
+  padding:4px 12px; font:500 clamp(16px,1.4vw,32px) system-ui; color:#f9f7ed; background:#10172ce6 }
+.atrium .atrium-note:empty { display:none }
