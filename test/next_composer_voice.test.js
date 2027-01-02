@@ -11,7 +11,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 8; i++) await flush(); };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
-function fixture(t, { recorder, upload, transcribe, env: extra = {} } = {}) {
+function fixture(t, { recorder, upload, transcribe, drafts, env: extra = {} } = {}) {
   const dom = new JSDOM('<div id="host"></div><div id="thread"></div>', { pretendToBeVisual: true });
   const document = dom.window.document;
   const timers = new Map();
@@ -38,7 +38,7 @@ function fixture(t, { recorder, upload, transcribe, env: extra = {} } = {}) {
     sendTurn(streamId, text, attachments, options) { calls.push(['send', streamId, text, options.meta]); return 'optimistic-fixture'; },
   };
   const controller = mountComposer({ host: document.querySelector('#host'), transcript: document.querySelector('#thread'),
-    streamId: 'fixture:chat', cc, chatStore, env, recorder: recorder || synthetic });
+    streamId: 'fixture:chat', cc, chatStore, env, recorder: recorder || synthetic, ...(drafts && { drafts }) });
   t.after(async () => { await controller.dispose(); dom.window.close(); });
   const $ = selector => document.querySelector(selector);
   return {
@@ -69,6 +69,15 @@ test('while recording, live bars follow the level and the message row is put awa
   assert.equal(u.$('[data-next-voice-panel]').hidden, true);
   assert.equal(u.timers.size, 0);
   assert.equal(u.named('upload').length, 0);
+});
+
+test('a chat that was spoken to is marked, also after the take was discarded', async t => {
+  const drafts = new Map(), u = fixture(t, { drafts });
+  assert.ok(!drafts.get('fixture:chat')?.recorded);
+  await u.start();
+  assert.equal(drafts.get('fixture:chat').recorded, true);
+  u.$('[data-next-voice-cancel]').click(); await settle();
+  assert.equal(drafts.get('fixture:chat').recorded, true);
 });
 
 test('a second tap on send while the take is leaving sends it once', async t => {

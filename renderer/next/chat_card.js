@@ -15,8 +15,7 @@ const { holdTyping } = require('./terminal_library');
 const { mountWorkingRow, modelAndEffort, loadingRing } = require('./chat_status');
 const { mountThreadStatus } = require('./thread_summary_view');
 const { setLaneHue } = require('./thread_filing');
-let machineSigil;
-try { ({ machineSigil } = require('./machine_sigil.ts')); } catch (_) { /* jsdom can provide the already bundled component */ }
+const { machineGlyph } = require('../machine_glyph');
 const NEW_CHAT = '__new__';
 const COPY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 9h8a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-8A1.5 1.5 0 0 1 9 18.5v-8A1.5 1.5 0 0 1 10.5 9zM15 6V5.5A1.5 1.5 0 0 0 13.5 4h-8A1.5 1.5 0 0 0 4 5.5v8A1.5 1.5 0 0 0 5.5 15H6"/></svg>';
 const TICK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
@@ -25,7 +24,7 @@ const TICK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke
 // store remains the source for transcript/status, and drafts stay per stream or thread.
 function mountChatCard(stage, { key, slot, icons, node, button, sessions, store, cc, config,
   drafts, directDrafts, history, paintTranscript, attachTranscript, transcriptPlace, catalogLoader,
-  hostPresentation, loadTerminal, onClose, onFullScreen, onStarted, onUse, onSwitch, nameFor, recorderOptions, onMode,
+  hostPresentation, loadTerminal, onClose, onFullScreen, onStarted, onUse, onSwitch, nameFor, recorderOptions, onMode, machineIcons = () => null,
   onRename, onDelete, canEdit, isPending, knownHosts = () => [], replaceView }) {
   const env = stage.ownerDocument.defaultView;
   const card = node('section', 'card chat-card', stage);
@@ -185,8 +184,7 @@ function mountChatCard(stage, { key, slot, icons, node, button, sessions, store,
       if (mark) machine.replaceChildren(mark); else machine.innerHTML = icons.threads;
     } else if (!machine.hidden) {
       const label = hostPresentation.hostLabel(config, host); machine.title = label; machine.setAttribute('role', 'img'); machine.setAttribute('aria-label', label);
-      const sigil = (machineSigil || env.PentacleCosmic?.machineSigil)?.(hostPresentation.hostSigil(config, host, roster), {size: 22, color: 'currentColor'});
-      machine.replaceChildren(...(sigil ? [sigil] : []));
+      machine.replaceChildren(machineGlyph(machine.ownerDocument, hostPresentation.hostSigil(config, host, roster, machineIcons()), { size: 22 }));
     }
     if (mode !== 'new' && s) {
       titleName.textContent = thread?.id && summaryModel.title ? summaryModel.title : getSessionName(s);

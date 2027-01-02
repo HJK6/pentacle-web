@@ -3,6 +3,7 @@
 const { decodeThreadShow } = require('../../pentacle-chat-core/src/services/threadTimeline.ts');
 const { leadsByThread } = require('./thread_replace');
 const { NOT_SENT } = require('./draft_claim');
+const { unusedKey } = require('./unused_chats');
 const present = value => typeof value === 'string' && !!value.trim();
 const same = (a, b) => present(a?.stream_id) && present(a.generation)
   && a.stream_id === b?.stream_id && a.generation === b?.generation;
@@ -36,6 +37,7 @@ function createThreadChat({ namespace, store, cc }) {
       const prior = await tx.get(bindingKey(reply.thread_id));
       if (prior && !same(prior, reply.chat)) throw new Error('Thread binding changed');
       await tx.put(bindingKey(reply.thread_id), reply.chat);
+      if (!prior) await tx.put(unusedKey(namespace, reply.thread_id), true);
     });
     return { id: reply.thread_id, async complete() {
       await store.transact(async tx => { if (await tx.get(key) === requestId) await tx.put(key, null); });

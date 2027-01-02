@@ -1,8 +1,9 @@
 'use strict';
 
 const { sliderPosition } = require('./reading_width');
+const { MACHINE_ICONS, machineGlyph } = require('../machine_glyph');
 
-function mountSettingsFields(host, { reading, microphone }) {
+function mountSettingsFields(host, { reading, microphone, machines }) {
   const doc = host.ownerDocument;
   const block = doc.createElement('section');
   block.className = 'next-width-setting';
@@ -67,7 +68,57 @@ function mountSettingsFields(host, { reading, microphone }) {
   current.onclick = () => { expanded = !expanded; paintMicrophone(); };
   paintMicrophone();
 
-  return { paintMicrophone, destroy() { reading.guide(false); block.remove(); mic.remove(); } };
+  // One row for each machine. Its icons open under it, and the service tells every client the choice.
+  const hosts = doc.createElement('section');
+  hosts.className = 'next-machine-setting';
+  host.append(hosts);
+  let openMachine = null, lastMachines = '';
+  function paintMachines() {
+    const rows = machines.view;
+    hosts.hidden = rows.length === 0;
+    const signature = JSON.stringify([rows, openMachine]);
+    if (signature === lastMachines) return;
+    lastMachines = signature;
+    const focused = hosts.contains(doc.activeElement) ? doc.activeElement.dataset : null;
+    hosts.innerHTML = '<div class="next-machine-heading">Machines</div>';
+    for (const { id, label, color, icon } of rows) {
+      const row = doc.createElement('button');
+      row.type = 'button';
+      row.className = 'next-machine-choice';
+      row.dataset.machine = id;
+      row.style.setProperty('--host', color);
+      row.setAttribute('aria-expanded', String(openMachine === id));
+      row.append(machineGlyph(doc, icon, { size: 22 }), doc.createElement('span'));
+      row.lastChild.textContent = label;
+      row.onclick = () => { openMachine = openMachine === id ? null : id; paintMachines(); };
+      hosts.append(row);
+      if (openMachine !== id) continue;
+      const grid = doc.createElement('div');
+      grid.className = 'next-machine-icons';
+      grid.style.setProperty('--host', color);
+      grid.setAttribute('role', 'radiogroup');
+      grid.setAttribute('aria-label', label);
+      for (const item of MACHINE_ICONS) {
+        const choice = doc.createElement('button');
+        choice.type = 'button';
+        choice.title = item.label;
+        choice.dataset.machine = id;
+        choice.dataset.icon = item.key;
+        choice.setAttribute('role', 'radio');
+        choice.setAttribute('aria-label', item.label);
+        choice.setAttribute('aria-checked', String(item.key === icon));
+        choice.append(machineGlyph(doc, item.key, { size: 26 }));
+        choice.onclick = () => machines.choose(id, item.key);
+        grid.append(choice);
+      }
+      hosts.append(grid);
+    }
+    if (focused) [...hosts.querySelectorAll('button')]
+      .find(button => button.dataset.machine === focused.machine && button.dataset.icon === focused.icon)?.focus();
+  }
+  paintMachines();
+
+  return { paintMicrophone, paintMachines, destroy() { reading.guide(false); block.remove(); mic.remove(); hosts.remove(); } };
 }
 
 module.exports = { mountSettingsFields };

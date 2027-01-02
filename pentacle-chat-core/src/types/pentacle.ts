@@ -791,6 +791,8 @@ export interface PentacleStreamState {
   drafts: Record<string, PentacleEvent>;
   hosts: Record<string, PentacleHostStatus>;
   machineStats: Record<string, PentacleMachineStats>;
+  // The icon chosen for each host. Null until a daemon that stores choices answers.
+  machineIcons?: Record<string, string> | null;
   sessions: PentacleSessionSummary[];
   specStatuses?: PentacleSpecStatusCapability[];
   limits?: PentacleLimit[];

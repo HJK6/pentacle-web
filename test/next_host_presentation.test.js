@@ -53,3 +53,9 @@ test('the Limits popover shows an idle machine as 0%, not as unknown', () => {
     { now: () => 1000 });
   assert.equal(view.querySelector('.hrow:not(.hd) .num').textContent, '0%');
 });
+
+test('a chosen icon wins over the palette, and an unknown one does not', () => {
+  const config = { chatStream: { hosts: ['local', 'other'], hostMap: { local: 'Studio' } } };
+  assert.equal(host.hostSigil(config, 'local', undefined, { studio: 'owl' }), 'owl');
+  assert.equal(host.hostSigil(config, 'other', undefined, { studio: 'owl', other: 'rune' }), 'sun');
+});

@@ -9,6 +9,7 @@ export * from './services/pentacleEventUtils';
 export * from './services/pentacleEventBuckets';
 export * from './services/pentacleEventInterpreter';
 export * from './services/pentacleHosts';
+export * from './services/machineIcons';
 export * from './services/pentacleEventFlowDiagnostics';
 export * from './services/optimisticMatch';
 export * from './services/pentacleStreamReducer';

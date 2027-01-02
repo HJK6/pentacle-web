@@ -406,6 +406,7 @@ function createCcHandlers({
       const protectedError = protectedAssistantRenameError(host, sessionName);
       return protectedError || command(() => chatStreamClient.renameSession({ host, sessionName, displayName, source: 'manual' }));
     });
+    target.handle('chat-stream:machine-icon', (_event, machine, icon) => command(() => chatStreamClient.setMachineIcon({ machine, icon })));
     target.handle('chat-stream:close', (_event, host, sessionName, options) => command(() => chatStreamClient.closeSession({ ...options, host, sessionName })));
     target.handle('chat-stream:kill', (_event, args) => command(() => chatStreamClient.killSessionRpc(args)));
     target.handle('chat-stream:consent-key', (_event,args)=>command(()=>chatStreamClient.consentKey(args||{})));

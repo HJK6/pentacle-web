@@ -140,6 +140,14 @@ daemon does not advertise `archive_protocol: "thread_archive_v1"`.
 After a lost answer, Delete repeats the same request while the thread
 is unchanged. A thread that was reopened since gets a new one.
 
+A New thread that this browser started and that you leave without a word is
+taken back: the page sends the Delete request with `only_empty: true`, and the
+service refuses it if anything was written or another device has read the
+thread. Nothing is sent while unsent words, files or a recording wait in this
+browser, or while another page of it shows the thread. What a closed page left
+behind is asked for when the thread list opens. It needs the Web Locks of the
+browser. An older service refuses the field, and the thread stays.
+
 Change agent sends one
 `thread.replace.v1` request and then only shows what `thread.show` reports. While the
 change runs, the row above the composer counts from the daemon's start time. A
@@ -344,7 +352,7 @@ a reload resets open cards and the pane layout. `renderer/next/update_notice.js`
 holds the comparison: an unknown build never shows the control, a failed check
 keeps the last answer, and a host rolled back to the page's build withdraws it.
 
-### Reading width, microphone and scrollbars
+### Reading width, microphone, machines and scrollbars
 
 **Settings → Text width** sets one reading-column cap for Assistant and
 chat transcripts, their composers and voice displays, status views and
@@ -360,6 +368,11 @@ all Next conversations. If only that input remains, the picker hides but
 the selection stays active. If the input disappears or the browser says
 it cannot be found, Next forgets it and the following recording uses the
 default. Permission and busy errors do not reset a choice.
+
+**Machines** lists each machine with its icon. Choose a machine, then one of
+the fifteen icons. The service stores the choice and sends it to every
+browser and phone. The section needs a service that can store it. Chats show
+machine icons once there are two machines.
 
 Native thumbs are quiet at rest and clearer on hover or for 900 ms after
 scrolling. They widen under the pointer and take the theme accent when

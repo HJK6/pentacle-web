@@ -468,3 +468,15 @@ test('passive exact show exposes a reply route fact for the assistant without gr
   assert.deepEqual(replyRoute(legacy,id),{kind:'append',binding:wire.show.append_target});
   await assert.rejects(rpc.append({sender},scope,wire.append_request),/authority/);
 });
+
+test('a thread is archived as unused only with a plain yes', async () => {
+  const sender = {}, sent = [], lead = { stream_id: 'fixture:agent', generation: 'one' };
+  const rpc = createThreadRpc({ authority: { isCurrent: () => true }, client: { _ws: {}, _socketGeneration: 1,
+    async sendCommand(frame, type, { requestId }) { sent.push(frame); return { type: type + '.ok', thread_id: frame.thread_id, request_id: requestId }; } } });
+  const frame = { type: 'thread_ledger.thread.archive.v1', thread_id: 'thr', request_id: 'r', expected_revision: 'r1', expected_lead: lead };
+  for (const only_empty of [false, null, 'yes', 1])
+    await assert.rejects(rpc.change({ sender }, 'scope', { ...frame, only_empty }), /Invalid thread change/);
+  await rpc.change({ sender }, 'scope', { ...frame, only_empty: true });
+  await rpc.change({ sender }, 'scope', frame);
+  assert.deepEqual(sent, [{ ...frame, only_empty: true }, frame]);
+});

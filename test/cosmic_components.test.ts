@@ -36,6 +36,7 @@ import {
   KIND_ACCENT,
   MACHINES,
 } from '../renderer/src/cosmic_components';
+import machineIcons from '../pentacle-chat-core/machine_icons.json';
 
 function paths(el: Element): string[] {
   return Array.from(el.querySelectorAll('path')).map((p) => p.getAttribute('d') || '');
@@ -54,52 +55,7 @@ function rgb(hex: string): string {
 // (and this test) diffs these against MachineSigil.tsx etc.
 // ---------------------------------------------------------------------------
 
-const DJINNI_PATHS = [
-  'M4 26 C9 29 13 30 18 30.5 C28 31 40 31 46 30.5 C50.5 31.5 51.5 35.5 48 38.5 C44 42.5 36 44.5 30 44.5 C22 44.5 14 41.5 11 37.5 C8 33.5 6 30 4 26 Z',
-  'M25.5 30.5 C25.5 23 38.5 23 38.5 30.5',
-  'M29.5 23.4 C29.5 21.4 34.5 21.4 34.5 23.4',
-  'M47 31 C57 29 59.5 39.5 51 41.5 C48.3 42.1 47.7 39.8 49.6 38.8',
-  'M30 44.5 L29.2 49 M34 44.5 L34.8 49',
-  'M26 51.5 C27 49 37 49 38 51.5',
-];
-
-const MAGE_PATHS = [
-  'M26 6 C24.5 12 22 18 19 23 L33 23 C30 18 27.5 12 26 6 Z',
-  'M15 23.5 C20 27 32 27 37 23.5',
-  'M22.6 30.4 C22 38 24 43 26 45 C28 43 30 38 29.4 30.4',
-  'M20 32 C17 43 15.4 50 14.5 55.4 L37.5 55.4 C36.6 49 34.6 40 32 32',
-  'M26 45 L26 55.2',
-  'M17 46.5 C24 49.4 31 49.4 35.4 46.5',
-  'M32 39 C37 37.6 41 38 44 39.4',
-  'M45.6 13 L43.6 56',
-  'M46 4.4 L46 7.4 M51.6 10.4 L48.8 10.4 M50 6.4 L48.1 8.2',
-];
-
-const SUN_BODY_PATHS = [
-  'M32 16 C36 23 41 27 41 35 A9 9 0 1 1 23 35 C23 29 26 26 28 22 C29.5 27 31 28.5 32 30 C34.5 25 32 20 32 16 Z',
-  'M32 31 C34 33 34.5 36 33 38 A3.2 3.2 0 1 1 29.6 35.5 C29.6 34 30.8 33 32 31 Z',
-];
-
-const FLOWER_PATHS = [
-  'M27 22 Q29 20 31 22 M33 22 Q35 20 37 22',
-  'M30 23.5 L29.5 26 M32 23.5 L32 26.5 M34 23.5 L34.5 26',
-  'M32 30 L32 58',
-  'M32 48 C40 45 45 51 44 58',
-  'M32 40 C25 38 21 43 22 49',
-];
-
 const SPARK_PATH = 'M12 1.5 L13.8 9.3 L21.5 11.1 L13.8 12.9 L12 20.7 L10.2 12.9 L2.5 11.1 L10.2 9.3 Z';
-
-// Independent re-derivation of MachineSigil.tsx's MageStar helper.
-function expectedMageStar(cx: number, cy: number, r: number): string {
-  const pts: string[] = [];
-  for (let i = 0; i < 8; i += 1) {
-    const a = (i * Math.PI) / 4;
-    const rr = i % 2 ? r * 0.4 : r;
-    pts.push(`${cx + rr * Math.sin(a)},${cy - rr * Math.cos(a)}`);
-  }
-  return `M${pts.join(' L')} Z`;
-}
 
 // ---------------------------------------------------------------------------
 // machineSigil
@@ -126,60 +82,19 @@ test('machineSigil defaults color to the kind accent', () => {
   assert.equal(g2.getAttribute('stroke'), '#abcdef');
 });
 
-test('machineSigil(djinni) ports every path verbatim + accent dot', () => {
-  const el = machineSigil('djinni');
-  assert.deepEqual(paths(el), DJINNI_PATHS);
-  const circle = el.querySelector('circle')!;
-  assert.equal(circle.getAttribute('cx'), '32');
-  assert.equal(circle.getAttribute('cy'), '18.4');
-  assert.equal(circle.getAttribute('fill'), KIND_ACCENT.djinni);
-  assert.equal(circle.getAttribute('stroke'), 'none');
-});
-
-test('machineSigil(mage) ports paths + the MageStar + two circles', () => {
-  const el = machineSigil('mage');
-  const got = paths(el);
-  // The MageStar path is computed; assert it matches an independent derivation.
-  const star = expectedMageStar(25, 15, 2.6);
-  assert.ok(got.includes(star), 'mage star path present');
-  // and every literal mage path is present, in order, around the star.
-  for (const d of MAGE_PATHS) assert.ok(got.includes(d), `mage path present: ${d}`);
-  // star is filled with the accent, stroke none
-  const starEl = Array.from(el.querySelectorAll('path')).find((p) => p.getAttribute('d') === star)!;
-  assert.equal(starEl.getAttribute('fill'), KIND_ACCENT.mage);
-  assert.equal(starEl.getAttribute('stroke'), 'none');
-  // two circles: the head (stroke only) + the staff orb (filled accent)
-  const circles = Array.from(el.querySelectorAll('circle'));
-  assert.equal(circles.length, 2);
-  assert.equal(circles[0].getAttribute('r'), '3.3');
-  assert.equal(circles[1].getAttribute('fill'), KIND_ACCENT.mage);
-});
-
-test('machineSigil(sun) emits 12 rays + two body paths with tinted fills', () => {
-  const el = machineSigil('sun');
-  const lines = el.querySelectorAll('line');
-  assert.equal(lines.length, 12, '12 rays (0..330 step 30)');
-  assert.deepEqual(paths(el), SUN_BODY_PATHS);
-  const [halo, core] = Array.from(el.querySelectorAll('path'));
-  assert.equal(halo.getAttribute('fill'), `${KIND_ACCENT.sun}22`);
-  assert.equal(core.getAttribute('fill'), KIND_ACCENT.sun);
-  assert.equal(core.getAttribute('stroke'), 'none');
-  // first ray geometry (a=0): r1=20 -> (52,32), long -> r2=30 -> (62,32)
-  assert.equal(lines[0].getAttribute('x1'), '52');
-  assert.equal(lines[0].getAttribute('y1'), '32');
-  assert.equal(lines[0].getAttribute('x2'), '62');
-});
-
-test('machineSigil(flower) emits 6 petals + center + face/stem paths', () => {
-  const el = machineSigil('flower');
-  const ellipses = el.querySelectorAll('ellipse');
-  assert.equal(ellipses.length, 6, '6 petals (0..300 step 60)');
-  assert.equal(ellipses[0].getAttribute('transform'), 'rotate(0 32 24)');
-  assert.equal(ellipses[1].getAttribute('transform'), 'rotate(60 32 24)');
-  assert.deepEqual(paths(el), FLOWER_PATHS);
-  const center = el.querySelector('circle')!;
-  assert.equal(center.getAttribute('r'), '6');
-  assert.equal(center.getAttribute('fill'), `${KIND_ACCENT.flower}22`);
+test('machineSigil draws every shape of the shared table in the kind accent', () => {
+  for (const kind of Object.keys(KIND_ACCENT) as Array<keyof typeof KIND_ACCENT>) {
+    const drawn = Array.from(machineSigil(kind).querySelectorAll('g > *'));
+    const { glyph } = machineIcons.icons.find((icon) => icon.key === kind)!;
+    assert.equal(drawn.length, glyph.length, kind);
+    glyph.forEach(([tag, { paint, ...shape }]: any, index) => {
+      assert.equal(drawn[index].tagName, tag);
+      for (const [name, value] of Object.entries(shape)) assert.equal(drawn[index].getAttribute(name), String(value));
+      assert.equal(drawn[index].getAttribute('fill'), paint ? KIND_ACCENT[kind] : null);
+      assert.equal(drawn[index].getAttribute('stroke'), paint === 'solid' ? 'none' : null);
+      assert.equal(drawn[index].getAttribute('fill-opacity'), paint === 'tint' ? '0.133' : null);
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------
