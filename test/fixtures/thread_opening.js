@@ -52,15 +52,17 @@ async function openings(t) {
       },
       // Every frame from the click until nothing has changed for a while.
       async frames(title) {
-        for (let last = -1, end = Date.now() + 15000; ;) {
+        for (let last = '', end = Date.now() + 15000; ;) {
           await page.waitForTimeout(300);
           const { marks, reads, scopes } = await page.evaluate(() => JSON.parse(JSON.stringify(window.proof)));
           // Until the new thread is painted, the frames still show the one before.
           const from = marks.findIndex(mark => !mark.rows || mark.rows === FULL[title][0]);
-          const settled = marks.length === last && !scopes && reads.length && reads.every(read => read.answered);
+          // An answer is painted a moment after it came, so it has to be older than one look as well.
+          const answered = reads.filter(read => read.answered).length, seen = [marks.length, reads.length, answered, scopes || 0].join();
+          const settled = seen === last && !scopes && reads.length && answered === reads.length;
           if (settled && from >= 0) return { frames: marks.slice(from), reads };
           assert.ok(Date.now() < end, title + ' did not settle in 15 seconds, still open: ' + (reads.filter(read => !read.answered).map(read => read.name).concat(scopes ? 'account' : []).join(', ') || 'no read') + ', on the screen: ' + JSON.stringify(marks.at(-1)));
-          last = marks.length;
+          last = seen;
         }
       },
     };
