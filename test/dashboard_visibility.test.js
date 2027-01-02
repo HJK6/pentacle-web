@@ -10,14 +10,14 @@ const hosted = { entries: [
 const labels = hiddenBoards => dashboardChoices(1440, null, { hosted, hiddenBoards }).map(row => row.name);
 
 test('a desk update changes the existing Web list including bundled Design without changing link targets', () => {
-  assert.deepEqual(labels(['design', 'weather']), ['Music']);
-  assert.deepEqual(labels(['weather', 'music', 'design']), []);
-  assert.deepEqual(labels([]), ['Design', 'Weather', 'Music']);
+  assert.deepEqual(labels(['design', 'weather']), ['Atrium', 'Music']);
+  assert.deepEqual(labels(['weather', 'music', 'design', 'atrium']), []);
+  assert.deepEqual(labels([]), ['Design', 'Atrium', 'Weather', 'Music']);
   assert.deepEqual(hosted.entries.map(b => b.id), ['weather', 'music']);
 });
 
 test('no dashboard selection keeps all available Web choices in order', () => {
-  assert.deepEqual(labels(undefined), ['Design', 'Weather', 'Music']);
+  assert.deepEqual(labels(undefined), ['Design', 'Atrium', 'Weather', 'Music']);
 });
 
 test('only the verified Web operator receives this host’s snapshot and live list', async () => {

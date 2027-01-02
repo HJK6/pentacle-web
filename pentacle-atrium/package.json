@@ -1,0 +1,11 @@
+{
+  "name": "atrium-display",
+  "version": "0.2.0",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "esbuild src/index.js --bundle --global-name=Atrium --loader:.webp=dataurl --target=chrome110 --minify --outfile=dist/atrium.js",
+    "test": "node --test"
+  },
+  "devDependencies": { "esbuild": "0.25.12" }
+}

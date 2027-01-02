@@ -27,6 +27,7 @@ const { createThreadChat } = require('./thread_chat');
 const { threadOpeningView } = require('./thread_opening');
 const { replyRoute } = require('./assistant_thread_labels');
 const { renderLedgerDelivery } = require('./chat');
+const { emptyComposerPicture } = require('./composer');
 
 const bindingPair = value => [value?.stream_id, value?.generation];
 const filingBindingKey = show => show && JSON.stringify([show.state, bindingPair(show.lead), bindingPair(show.chat),
@@ -1037,6 +1038,8 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       historyError: !!state.error && !combined, historyWaiting: held || (!state.started && !state.error && !state.denied),
       historyRevoked: state.denied, switchPosition, historyPosition: state.cachedPosition, hasOlder: state.hasOlder, loadingOlder: state.loading,
     }), { filingOnly, waiting: state.listWaiting, denied: state.listDenied });
+    if (state.selected && state.started && !held && !native && !lastShow?.chat && !state.denied && !state.error && selectedAuthorized(state.selected))
+      activeComposer?.keepRoom?.(shownTitle(state));
     if (state.selected && selectedAuthorized(state.selected)) onSummary?.(state.selected, summaryModel(state), summaryActions);
   }
   const browseCache = cacheFor?.(initial);
@@ -1064,9 +1067,11 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
     let closed = false, composer = null;
     const threadId = thread.id, ready = selectedReady;
     // The box of a thread left a moment ago stands at once, as a picture. The real one takes its place when it can take words.
-    const picture = !addressedRoute && !session.opening(threadId)?.chat && session.opening(threadId)?.composer || null;
-    if (picture) { hostNode.before(picture); hostNode.hidden = true; }
-    const swap = () => { picture?.remove(); if (!closed) { hostNode.hidden = false; composer?.fit?.(); } };
+    const kept = !addressedRoute && !session.opening(threadId)?.chat && session.opening(threadId)?.composer || null;
+    let picture = kept, swapped = false;
+    const showPicture = () => { hostNode.before(picture); hostNode.hidden = true; };
+    if (picture) showPicture();
+    const swap = () => { swapped = true; picture?.remove(); if (!closed) { hostNode.hidden = false; composer?.fit?.(); } };
     const refreshHistory = () => { void session.refreshLatest(); };
     let started = false;
     const activate = async () => {
@@ -1165,7 +1170,14 @@ async function mountThreadPanel(host, { cc, boundary, questionController, resolv
       if (filling?.id === threadId) { filling.composed = true; if (!isFilling(session.snapshot())) refresh(session.snapshot()); }
     });
     reveal();
-    const control = { reveal, picture() { return composer ? composer.picture() : picture; }, async dispose() { closed = true; picture?.remove(); if (activeComposer === control) { activeComposer = null; ledgerBox = null; } await composer?.dispose(); },
+    const control = { reveal,
+      // Messages that stand before the box can take words leave its room free.
+      keepRoom(title) {
+        if (picture || swapped || closed || addressedRoute) return;
+        picture = emptyComposerPicture(hostNode, { placeholder: `Message ${title}`, media: selectionRecord && lastShow?.media_protocol === 'thread_media_v1' });
+        showPicture();
+      },
+      picture() { return composer ? composer.picture() : kept; }, async dispose() { closed = true; picture?.remove(); if (activeComposer === control) { activeComposer = null; ledgerBox = null; } await composer?.dispose(); },
       async refreshStatuses() { await composer?.refreshStatuses?.(); },
       setPlaceholder(value) { composer?.setPlaceholder?.(value); },
       recording() { return composer?.recording?.(); },

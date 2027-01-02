@@ -8,6 +8,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const chat = require('../config/pentacle-chat-core-pin.json');
 const daemon = require('../config/pentacle-daemon-pin.json');
+const atrium = require('../config/pentacle-atrium-pin.json');
 const root = path.resolve(__dirname, '..');
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
 
@@ -42,6 +43,8 @@ function verify(daemonRoot, upstream) {
   const design = git(root, 'ls-files', 'lib/design_*').split('\n').filter(file => file !== 'lib/design_routes.cjs');
   assert.ok(design.includes('lib/design_verify_worker.cjs'));
   for (const file of design) assert.equal(git(root, 'rev-parse', 'HEAD:' + file), git(upstream, 'rev-parse', 'HEAD:' + file), file);
+  // The Atrium display is an unchanged copy, so its tree is the upstream commit's tree.
+  assert.equal(git(root, 'rev-parse', 'HEAD:' + atrium.path), atrium.tree);
   const lock = require('../package-lock.json').packages;
   for (const name of ['chat-core', 'pentacle-chat-core']) {
     assert.equal(lock[''].dependencies[name], 'file:./pentacle-chat-core');

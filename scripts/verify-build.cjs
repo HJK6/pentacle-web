@@ -20,13 +20,19 @@ function verify(root, expected) {
     return dist.files.get(file).toString();
   };
   const bundle = text('next/bundle.js');
-  // The terminal is loaded on demand. Both URLs must be embedded in this
+  // The terminal and Atrium are loaded on demand. Their URLs must be embedded in this
   // particular entry bundle, and stale chunks must fail the exact file check.
-  for (const ext of ['js', 'css']) {
-    const chunks = new Set([...bundle.matchAll(/\/next\/(terminal-[A-Z0-9]{8}\.(js|css))\b/g)]
-      .filter(match => match[2] === ext).map(match => 'next/' + match[1]));
-    assert.equal(chunks.size, 1, 'expected one terminal ' + ext + ' URL');
+  for (const name of ['terminal', 'atrium']) for (const ext of ['js', 'css']) {
+    const chunks = new Set([...bundle.matchAll(/\/next\/((terminal|atrium)-[A-Z0-9]{8}\.(js|css))\b/g)]
+      .filter(match => match[2] === name && match[3] === ext).map(match => 'next/' + match[1]));
+    assert.equal(chunks.size, 1, 'expected one ' + name + ' ' + ext + ' URL');
     required.add([...chunks][0]);
+    // Atrium's two pictures are named only in its own script.
+    if (name === 'atrium' && ext === 'js') {
+      const pictures = new Set([...text([...chunks][0]).matchAll(/\/next\/((?:castle|ship)-[A-Z0-9]{8}\.webp)\b/g)].map(match => 'next/' + match[1]));
+      assert.equal(pictures.size, 2, 'expected two Atrium pictures');
+      for (const picture of pictures) required.add(picture);
+    }
   }
   for (const file of ['next/index.html', 'next/design-embed.html', 'next/dashboard-embed.html', 'next/style.css', 'next/report.css']) {
     for (const [, ref] of text(file).matchAll(/(?:src="|href="|url\(['"]?)([^'")\s]+)/g)) {

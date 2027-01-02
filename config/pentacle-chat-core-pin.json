@@ -4,7 +4,7 @@
   "path": "pentacle-chat-core",
   "tree": "021250e966b6ccbd4004d41de55bdc96040a26e4",
   "repository": "HJK6/pentacle",
-  "commit": "0bc985a52e6e7867d27c5e4f44c5a0587b40829c",
+  "commit": "daf905e86d9f06b3fe14b577ae5355b74a9b96f4",
   "upstream_tree": "fb17771d068dc7fdb11ad74c9f48b4b7a72657e7",
   "test_fixtures": [
     "acceptance-cases.json",

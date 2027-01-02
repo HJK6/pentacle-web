@@ -1506,7 +1506,7 @@ try {
   assetCommentAdd(args) {
     const a = args && typeof args === 'object' ? args : {};
     const payload = assetMessage('asset.comment.add', a);
-    for (const key of ['section_id', 'block_id', 'part', 'run_index', 'excerpt', 'body', 'author', 'parent_comment_id', 'comment_id']) {
+    for (const key of ['section_id', 'block_id', 'part', 'run_index', 'excerpt', 'body', 'author', 'parent_comment_id', 'comment_id', 'anchor', 'client_ref']) {
       if (a[key] !== undefined) payload[key] = a[key];
     }
     return this.sendCommand(payload, 'asset');

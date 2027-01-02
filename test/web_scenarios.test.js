@@ -9,7 +9,7 @@ const { waitForWrapLayout } = require('./e2e/lib/wrap_paste_scenario');
 
 test('the full production browser gate retains its reviewed scenarios and order', () => {
   const expected = fs.readFileSync(path.join(__dirname, 'fixtures/web_scenarios.txt'), 'utf8').trim().split('\n');
-  assert.equal(new Set(expected).size, 118);
+  assert.equal(new Set(expected).size, 120);
   assert.deepEqual(SCENARIOS.map(([name]) => name), expected);
   for (const [name, run] of SCENARIOS) assert.equal(typeof run, 'function', name);
 });

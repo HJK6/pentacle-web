@@ -1173,7 +1173,8 @@ test('an inventory carrying a project draws that lane inside its project group a
 });
 
 test('expected waits: an all-waiting goal follows actionable goals and its item sits in Waiting beside raw Blocked', () => {
-  const until = '2027-01-08T19:00:00Z';
+  // Always thirty days ahead: less than a week away the page names the weekday instead.
+  const until = new Date(Date.now() + 30 * 86_400_000).toISOString();
   const waitGoal = 'g_' + 'b'.repeat(24), nextGoal = 'g_' + 'c'.repeat(24);
   const wait = { state: 'waiting', until, reason: 'Thirty-day comparison.', by: 'the operator', registered_at: '2026-12-16T19:00:00Z' };
   const waiting = { spec_id: 'spec_demo__observe', goal_id: waitGoal, title: 'Observe', status: 'blocked',
@@ -1204,7 +1205,7 @@ test('expected waits: an all-waiting goal follows actionable goals and its item 
     [['queued', [nextGoal]], ['waiting', [waitGoal]]]);
   const waitRow = root.querySelector(`[data-goal-id="${waitGoal}"]`);
   assert.equal(waitRow.querySelector('.next-lanes-im').dataset.kind, 'waiting');
-  assert.match(waitRow.querySelector('.next-lanes-day').textContent, /^Jan \d+$/, 'a waiting goal names its next check');
+  assert.match(waitRow.querySelector('.next-lanes-day').textContent, /^[A-Z][a-z]{2} \d+$/, 'a waiting goal names its next check');
   control.destroy();
   dom.window.close();
 

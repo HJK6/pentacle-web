@@ -1,5 +1,5 @@
 'use strict';
-// Design is the only dashboard shipped with public Pentacle; every other dashboard
+// Design and Atrium ship with public Pentacle; every other dashboard
 // is private and host-local (docs/dashboards_view.md#packaging-and-access).
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -47,10 +47,10 @@ const IDENTIFIERS = ['createComposerViewer', 'createForgeViewer', 'createForeclo
 const NAMES_REMOVED = new Set(['test/next_dashboard_packaging.test.js', 'test/private_dashboard_modules.test.js',
   'test/e2e/lib/next_dashboards_design_only_scenario.cjs']);
 
-test('the menu bundles Design alone when no catalog is configured', () => {
+test('the desktop menu offers Atrium alongside Design without a catalog', () => {
   const { dashboardChoices } = require('../renderer/next/dashboard_choices');
   for (const width of [390, 1440]) {
-    assert.deepEqual(dashboardChoices(width, null, { hosted: null }).map(row => row.name), ['Design']);
+    assert.deepEqual(dashboardChoices(width, null, { hosted: null }).map(row => row.name), width < 600 ? ['Design'] : ['Design', 'Atrium']);
   }
 });
 

@@ -34,11 +34,13 @@ next-design-review-set
 next-design-home-in-review
 next-design-sections-phone
 next-design-embed-set
+next-design-comments
 next-picture
 next-picture-narrow
 next-themes-composed
 next-hosted-dashboards
 next-dashboards-design-only
+next-atrium
 next-dashboard-links
 next-settings-width
 next-settings-mic
