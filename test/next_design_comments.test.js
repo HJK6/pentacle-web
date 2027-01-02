@@ -1152,6 +1152,14 @@ test('no pin is placed or drawn over a recorded picture still loading or failed;
   assert.equal(ui.backend.writes().length, 0);
 });
 
+test('before a screen is chosen nothing is said about a picture', async t => {
+  const ui = workspace(t, [reviewNotice('q1', ['s0', 's1'])]);
+  await ui.open(['s0', 's1']);
+  await ui.comment();
+  assert.equal(ui.$('.design-screen.is-current'), null);
+  assert.equal(ui.$('.design-comments-error').hidden, true);
+});
+
 test('each screen carries its picture state; a picture on its way shows the ring alone, and one that failed says so with Try again', async t => {
   const ui = workspace(t, [reviewNotice('q1', ['s0', 's1'])]);
   ui.pictures.mode = 'hold';

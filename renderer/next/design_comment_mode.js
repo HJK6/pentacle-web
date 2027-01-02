@@ -300,7 +300,7 @@ function mountCommentMode({ doc, switchHost, panelHost, handle, drawable, screen
   // One line under the list: what was not saved, or a picture that did not load, with Try again where that helps.
   function paintError() {
     if (!commenting || orphan()) { error.hidden = true; return; }
-    const picture = canvas()?.picture(current());
+    const view = current(), picture = view && canvas()?.picture(view);
     let message = handle.error();
     retry = null;
     if (!message && unsent) message = NOT_SAVED;
