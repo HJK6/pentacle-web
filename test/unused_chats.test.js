@@ -101,6 +101,19 @@ for (const kind of ['words in the chat', 'words in the thread', 'a picture', 'so
     assert.equal(b.sent.length, 1);
   });
 
+test('a new thread that is opened again while the page still looks stays', async t => {
+  const plain = browserLocks(); let go;
+  const looked = new Promise(resolve => { go = resolve; });
+  const locks = { request: (name, options, work) => plain.request(name, options,
+    options.ifAvailable ? async lock => { await looked; return work(lock); } : work) };
+  const b = await browser(t, { locks }), page = await b.page({ initialThreadId: id });
+  await page.back(); await page.open();
+  go(); await settle();
+  assert.deepEqual(b.sent, []);
+  await page.back();
+  assert.equal(b.sent.length, 1);
+});
+
 test('a thread that another page of this browser shows stays', async t => {
   const b = await browser(t), first = await b.page({ initialThreadId: id }), second = await b.page();
   assert.deepEqual(b.sent, [], 'the list of the second page does not take it');

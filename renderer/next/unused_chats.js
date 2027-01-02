@@ -34,6 +34,7 @@ function createUnusedChats({ cc, env, namespace, store, nextId, waiting, onGone 
         if (show.state !== 'finished' && show.merged_into === null) {
           const lead = shownLead(show);
           if (!canArchive(show) || !show.revision || await waiting(id, lead)) return;
+          if (shown?.id === id) return; // They came straight back.
           try {
             await sendChange(cc, namespace, { type: ARCHIVE, thread_id: id, request_id: nextId(),
               expected_revision: show.revision, expected_lead: lead, only_empty: true });
